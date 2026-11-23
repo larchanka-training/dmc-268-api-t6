@@ -66,7 +66,7 @@ These files are byte-identical between the two repos, marked with a
   `skills/planning-and-task-breakdown/**`, `skills/pr-review/**`, `skills/qa/**`
 - `agents/*.md`
 - outside `.agents/`: `.github/pull_request_template.md` (SYNC marker on its first line),
-  `.github/scripts/check_md_links.py`
+  `.github/scripts/check_md_links.py`, `.github/scripts/check_pr_hygiene.py`
 
 The marker takes the form the file type allows: `.md` — the `<!-- SYNC: … -->` line
 (after the H1 in a skill file); `.py` / `.sh` — a `# SYNC: …` comment after the shebang or
