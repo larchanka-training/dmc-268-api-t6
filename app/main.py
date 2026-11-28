@@ -808,6 +808,7 @@ def to_metrics_summary_dto(item: MetricsSummary) -> MetricsSummaryDto:
         ],
         workspaces=[
             WorkspaceDailyBudgetDto(
+                id=workspace.id,
                 name=workspace.name,
                 daily_budget_usd=float(workspace.daily_budget_usd),
                 spent_today_usd=float(workspace.spent_today_usd),
