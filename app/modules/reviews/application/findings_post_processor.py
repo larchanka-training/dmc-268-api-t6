@@ -864,7 +864,10 @@ def _pack_review_body(
     allowed = frozenset(path for path in checked_paths if is_supported_path(path)) - unnamed_paths
     names_withheld = bool(allowed and _names_withheld(coverage))
     sorted_paths = () if names_withheld else tuple(sorted(allowed))
-    finding_lines = [_render_body_only_finding(item, unnamed_paths) for item in body_only]
+    # Render highest-priority body-only findings first (#325). The stored
+    # ``body_only`` tuple stays in assembly order; only this list is sorted.
+    ranked_body_only = sorted(body_only, key=_quality)
+    finding_lines = [_render_body_only_finding(item, unnamed_paths) for item in ranked_body_only]
     path_count = len(sorted_paths)
 
     def assemble(listed_paths: int, finding_count: int) -> str:
