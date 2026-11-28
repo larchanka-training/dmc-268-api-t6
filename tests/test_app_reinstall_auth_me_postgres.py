@@ -39,9 +39,6 @@ def _run[T](coro: Coroutine[object, object, T]) -> T:
 def test_reinstall_with_a_new_installation_id_keeps_one_workspace_in_auth_me(
     portal_env: Env,
 ) -> None:
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
     async def retire_and_reinstall(
         factory: async_sessionmaker[AsyncSession],
     ) -> tuple[tuple[object, ...], int]:
@@ -65,16 +62,25 @@ def test_reinstall_with_a_new_installation_id_keeps_one_workspace_in_auth_me(
         assert workspace_count is not None
         return identity, int(workspace_count)
 
-    with api(portal_env, AuthScope(42, (WS_A,))) as (client, factory):
-        identity, workspace_count = _run(retire_and_reinstall(factory))
-        assert identity == (WS_A,)
-        assert workspace_count == 2
-        app.dependency_overrides[get_auth_scope] = lambda: AuthScope(42, identity)
-        listed = client.get("/api/auth/me")
-        assert listed.status_code == 200
-        assert listed.json()["workspaces"] == [
-            {"id": str(WS_A), "name": "W", "installationId": 29},
-        ]
+    # `api()` builds TestClient and disposes the engine with a bare asyncio.run.
+    # On Windows that loop is Proactor unless the policy is a selector, and
+    # psycopg refuses it. `_run`'s loop_factory does not cover those calls.
+    previous_policy = asyncio.get_event_loop_policy()
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    try:
+        with api(portal_env, AuthScope(42, (WS_A,))) as (client, factory):
+            identity, workspace_count = _run(retire_and_reinstall(factory))
+            assert identity == (WS_A,)
+            assert workspace_count == 2
+            app.dependency_overrides[get_auth_scope] = lambda: AuthScope(42, identity)
+            listed = client.get("/api/auth/me")
+            assert listed.status_code == 200
+            assert listed.json()["workspaces"] == [
+                {"id": str(WS_A), "name": "W", "installationId": 29},
+            ]
+    finally:
+        asyncio.set_event_loop_policy(previous_policy)
 
 
 class _FreshGitHub:
