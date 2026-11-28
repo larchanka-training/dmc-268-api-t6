@@ -201,14 +201,12 @@ class VerifierWindow(Protocol):
     def max_prompt_tokens(self) -> int: ...
 
 
-def _candidate_xml(
-    cand: CandidateFindingItem, *, shown_block_ids: Set[str] | None
-) -> str:
+def _candidate_xml(cand: CandidateFindingItem, *, shown_block_ids: Set[str] | None) -> str:
     """One candidate as the verifier sees it.
 
     ``shown_block_ids`` drops evidence the fit did not keep (CVS §5.2): a ref to a block
     that is not in the prompt is not something the model can copy. ``None`` keeps every
-    ref, which is what the fit itself counts.
+    ref. The mandatory floor passes an empty set, because it shows no code yet.
     """
     finding = cand.finding
     suggestion = (
@@ -250,9 +248,8 @@ def _candidate_xml(
 
 
 def _candidates_xml(parts: list[str]) -> str:
-    return (
-        f'<candidate_findings count="{len(parts)}">\n' + "\n".join(parts) + "\n</candidate_findings>"
-    )
+    findings = "\n".join(parts)
+    return f'<candidate_findings count="{len(parts)}">\n{findings}\n</candidate_findings>'
 
 
 def _verifier_code_context(
@@ -627,9 +624,10 @@ class VerifierPromptBuilder:
             conventions_rendered = builder.render_conventions(context.conventions)
             mandatory_blocks.append(conventions_rendered)
 
-        # 3. Candidate findings. A trial's token count names only the evidence refs whose
-        # blocks that trial still shows, which is the user message that trial would send.
-        cand_xml_list = [_candidate_xml(cand, shown_block_ids=None) for cand in candidates]
+        # 3. Candidate findings. The mandatory floor has no code blocks, so it omits evidence
+        # refs the same way the empty trial does. A later trial names only the refs whose
+        # blocks that trial still shows.
+        cand_xml_list = [_candidate_xml(cand, shown_block_ids=set()) for cand in candidates]
         candidate_blocks: list[ManifestBlock] = []
         for cand, cand_xml in zip(candidates, cand_xml_list, strict=True):
             finding = cand.finding
@@ -697,9 +695,7 @@ class VerifierPromptBuilder:
                 shown_ids = {file_block_id(file.path) for file in files}
                 shown_ids.update(block.block_id for block in excerpts)
                 shown_ids.update(block.block_id for block in retrieved)
-                parts = [
-                    _candidate_xml(cand, shown_block_ids=shown_ids) for cand in candidates
-                ]
+                parts = [_candidate_xml(cand, shown_block_ids=shown_ids) for cand in candidates]
                 return system_tokens + counter.count(
                     user_message(files, excerpts, retrieved, _candidates_xml(parts))
                 )
@@ -724,9 +720,7 @@ class VerifierPromptBuilder:
         shown_block_ids = {file_block_id(file.path) for file in fitted_files}
         shown_block_ids.update(block.block_id for block in shown_excerpts)
         shown_block_ids.update(block.block_id for block in shown_retrieved)
-        sent_parts = [
-            _candidate_xml(cand, shown_block_ids=shown_block_ids) for cand in candidates
-        ]
+        sent_parts = [_candidate_xml(cand, shown_block_ids=shown_block_ids) for cand in candidates]
         if manifest_counter is not None:
             candidate_blocks = [
                 replace(block, tokens=manifest_counter.count(part))
