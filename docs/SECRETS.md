@@ -48,7 +48,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | `POSTGRES_PASSWORD` | нет | `<APP_DIR>/.env` на хосте | пароль PostgreSQL. Если не задан, `deploy.sh` генерирует его при первом выкате и хранит в `.env` (0600). После инициализации тома пароль не менять: Postgres его не перечитывает |
 | `BITBUCKET_CREDENTIAL_KEYS` | для Bitbucket Cloud | `bitbucket.env` → `api`, `worker`, `webhook-worker` | JSON keyring для шифрования токенов и webhook secrets; список ключей должен сохранять старые key IDs до миграции ciphertext |
 
-Секреты приложения. GitHub не принимает имена секретов и variables с префиксом `GITHUB_` (HTTP 422), поэтому секреты App заведены как `GH_*`, а в контейнере у них имена из `.env.example`. Сопоставление делает шаг «Bundle application secrets» в `deploy-staging`; тем же путём идут organization secret `AI_DMC268_T6`, organization variable `AI_DMC268_URL` и `vars.GH_APP_BOT_LOGIN`, `vars.PORTAL_URL`, `vars.LLM_MODEL`, `vars.LLM_FALLBACK_MODEL`, `vars.LLM_VERIFIER_MODEL`, `vars.LLM_VERIFIER_FALLBACK_MODEL`. Последние четыре задаются на уровне repository и могут быть переопределены в Environment `staging`. Незаданное значение в контейнер не попадает совсем, а не приходит пустой строкой.
+Секреты приложения. GitHub не принимает имена секретов и variables с префиксом `GITHUB_` (HTTP 422), поэтому секреты App заведены как `GH_*`, а в контейнере у них имена из `.env.example`. Сопоставление делает шаг «Bundle application secrets» в `deploy-staging`; тем же путём идут organization secret `AI_DMC268_T6`, organization variable `AI_DMC268_URL` и `vars.GH_APP_BOT_LOGIN`, `vars.PORTAL_URL`, `vars.LLM_MODEL`, `vars.LLM_FALLBACK_MODEL`, `vars.LLM_VERIFIER_MODEL`, `vars.LLM_VERIFIER_FALLBACK_MODEL`, secret keyring `GITLAB_CREDENTIAL_KEYS` и variables `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, `GITLAB_PRIVATE_ORIGINS`, `GITLAB_WEBHOOK_INTAKE_ENABLED`. Последние четыре задаются на уровне repository и могут быть переопределены в Environment `staging`. Незаданное значение в контейнер не попадает совсем, а не приходит пустой строкой.
 
 **Ограничение на значения:** без одинарной кавычки `'` и без trailing backslash. Значения пишутся в env-файл в одинарных кавычках (§3, п. 5). В CI такие значения отклоняет шаг **Validate application bundle and GitLab configuration** до первого SCP/SSH: Deploy ещё не запускался, automatic rollback пропускается, job остаётся красным. Исправьте source config и повторите reviewed workflow. При ручном запуске `deploy.sh` проверяет те же ограничения до изменений приложения. На первом выкате после #35, пока в `.env` хоста нет `RABBITMQ_PASSWORD`, ручной `rollback.sh` без `DEPLOY_RUN` при откате на образ падает с `RABBITMQ_PASSWORD is required`. Завершающий перевод строки значения срезается; разбору PEM это безразлично.
 
@@ -204,8 +204,7 @@ Environment `staging` перекрывает одноимённую repository v
 ### Installed GitLab — защищённая конфигурация и управление (#169)
 
 `GitLabRuntimeSettings` используется trusted CLI, webhook replay и review worker.
-Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и
-`GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission
+Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и `GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission
 нуждается только в БД и digest webhook secret; ключ расшифрования в API не требуется.
 
 | Переменная | Кто читает | Контракт |
@@ -811,7 +810,7 @@ callback; в PostgreSQL хранится только хеш локальног�
 
 1. Settings → Environments → **staging**.
 2. Secrets: `STAGING_SSH_KEY` (только для Terraform-хоста), при желании `POSTGRES_PASSWORD`, секреты приложения из §1. Текущий deployment contract для GitHub передаёт `GH_APP_ID`, `GH_APP_PRIVATE_KEY` и variable `GH_APP_BOT_LOGIN` как полный App config в `webhook-worker`; частичный набор закрывает startup и `up --wait` приводит к rollback. Полное отсутствие App config теперь отключает GitHub replay, но не запрещает отдельно настроенный GitLab-only runtime. GitLab runtime provision идёт через отдельный `gitlab.env` и profile-only operator (см. §1); API admission по умолчанию выключен. `worker` без App ID и ключа стартует, GitHub sweep/publication отключены. Без секретов `api` (`GH_WEBHOOK_SECRET`, `GH_CLIENT_ID`, `GH_CLIENT_SECRET`, `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`) отключается соответствующая функция: без `GH_WEBHOOK_SECRET` `POST /webhooks/github` отвечает 503, без `GH_CLIENT_ID`, `GH_CLIENT_SECRET` или `AUTH_JWT_PRIVATE_KEY` вход отвечает 503, без `AUTH_JWT_PUBLIC_KEY` — каждый эндпоинт с авторизацией.
-3. Variables: хост, SSH-порт, SHA256 SSH fingerprint, SSH-пользователь, логин бота App `GH_APP_BOT_LOGIN` (обязателен, п. 2), опционально health URL, имя БД и `PORTAL_URL` (ссылка на Run).
+3. Variables: хост, SSH-порт, SHA256 SSH fingerprint, SSH-пользователь, логин бота App `GH_APP_BOT_LOGIN` (обязателен, п. 2), опционально health URL, имя БД и `PORTAL_URL` (ссылка на Run). GitLab keyring — secret `GITLAB_CREDENTIAL_KEYS`; variables `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, `GITLAB_PRIVATE_ORIGINS` и `GITLAB_WEBHOOK_INTAKE_ENABLED` (§1).
 
    Fingerprint после `terraform apply` (формат appleboy — строка `SHA256:…` из вывода):
 
