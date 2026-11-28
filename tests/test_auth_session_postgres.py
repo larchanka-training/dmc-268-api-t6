@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import selectors
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -240,6 +241,7 @@ def test_current_identity_omits_a_workspace_with_only_deleted_installations(
     other_provider = UUID("00000000-0000-4000-8000-000000000514")
     github_retired_live_other = UUID("00000000-0000-4000-8000-000000000515")
     retired_other = UUID("00000000-0000-4000-8000-000000000516")
+    bare = UUID("00000000-0000-4000-8000-000000000517")
 
     async def exercise() -> tuple[UUID, ...]:
         async with factory.begin() as session:
@@ -251,7 +253,8 @@ def test_current_identity_omits_a_workspace_with_only_deleted_installations(
                     "INSERT INTO workspaces (id, name, daily_budget_usd) VALUES "
                     "(:live, 'live', 0), (:retired, 'retired', 0), "
                     "(:mixed, 'mixed', 0), (:other, 'other', 0), "
-                    "(:both, 'both', 0), (:retired_other, 'retired-other', 0)"
+                    "(:both, 'both', 0), (:retired_other, 'retired-other', 0), "
+                    "(:bare, 'bare', 0)"
                 ),
                 {
                     "live": live,
@@ -260,6 +263,7 @@ def test_current_identity_omits_a_workspace_with_only_deleted_installations(
                     "other": other_provider,
                     "both": github_retired_live_other,
                     "retired_other": retired_other,
+                    "bare": bare,
                 },
             )
             await session.execute(
@@ -297,7 +301,7 @@ def test_current_identity_omits_a_workspace_with_only_deleted_installations(
                 text(
                     "INSERT INTO github_user_workspace_access (github_user_id, workspace_id) "
                     "VALUES (511, :live), (511, :retired), (511, :mixed), (511, :other), "
-                    "(511, :both), (511, :retired_other)"
+                    "(511, :both), (511, :retired_other), (511, :bare)"
                 ),
                 {
                     "live": live,
@@ -306,6 +310,7 @@ def test_current_identity_omits_a_workspace_with_only_deleted_installations(
                     "other": other_provider,
                     "both": github_retired_live_other,
                     "retired_other": retired_other,
+                    "bare": bare,
                 },
             )
         async with SqlAlchemyAuthSessionUnitOfWork(factory) as uow:
@@ -313,15 +318,11 @@ def test_current_identity_omits_a_workspace_with_only_deleted_installations(
             return workspace_ids
 
     try:
-        import selectors
-
         assert asyncio.run(
             exercise(),
             loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
-        ) == (live, mixed, other_provider, github_retired_live_other)
+        ) == (live, mixed, other_provider, github_retired_live_other, bare)
     finally:
-        import selectors
-
         asyncio.run(
             engine.dispose(),
             loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),

@@ -103,9 +103,8 @@ class SqlAlchemyAuthSessionStore:
         )
         if profile is None:
             raise RuntimeError("refresh session has no user profile")
-        # A deleted installation is not a second workspace. A workspace with no
-        # retired installation (none at all) stays, including one whose only
-        # live installation is not GitHub.
+        # Drop a workspace whose installations are all deleted; a workspace
+        # without installations stays.
         live_installation = (
             select(ProviderInstallation.id)
             .where(
