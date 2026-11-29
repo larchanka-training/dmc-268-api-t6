@@ -59,7 +59,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | `api.env` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`, `GITLAB_WEBHOOK_INTAKE_ENABLED`, `BITBUCKET_WEBHOOK_BASE_URL` | `api` |
 | `gitlab.env` | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` | `worker`, `webhook-worker`, profile-only `gitlab-admin` и `credential-key-rotation` |
 | `app.env` | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | `worker`, `webhook-worker` |
-| `worker.env` | `LLM_API_KEYS`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL`, `PORTAL_URL` (опциональные ключи — только при непустом значении) | `worker` |
+| `worker.env` | `LLM_API_KEYS`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL`, `PORTAL_URL`, `API_PUBLIC_URL` (опциональные ключи — только при непустом значении) | `worker` |
 | `webhook-worker.env` | `GITHUB_APP_BOT_LOGIN` | `webhook-worker` |
 | `bitbucket.env` | `BITBUCKET_CREDENTIAL_KEYS`, `BITBUCKET_ACTIVE_KEY_ID` | `api`, `worker`, `webhook-worker`, profile-only `credential-key-rotation` |
 
@@ -117,6 +117,7 @@ rm jwt.pem jwt.pub
 | `WORKER_REPLICAS` | нет | целое `1`..`5`, иначе `1`: число реплик `worker`. Действует со следующего выката; другое значение останавливает выкат до изменений на хосте. Для prod задаётся отдельно в Environment `production` (§1, «Environment `production`»); на уровне repository и organization не задавать |
 | `GH_APP_BOT_LOGIN` | обязателен для GitHub replay; частичный App config закрывает startup | `dmc268-t6-reviewer[bot]` — логин бота App. В контейнере `GITHUB_APP_BOT_LOGIN`, только у `webhook-worker` (`app/webhook_worker.py`). Префикс `GH_`, потому что GitHub не принимает `GITHUB_` и у variables; берётся из `vars.`, а не из `secrets.` |
 | `PORTAL_URL` | для ссылки на Run в staging check-run | `https://staging-ui.dmc268-t6.axyi.ru` — публичный UI-origin. Читается из `vars.PORTAL_URL`, записывается только в `worker.env` → review-worker (`worker`); в `api` и `webhook-worker` не передаётся; [проверка и восстановление](#portal_url) |
+| `API_PUBLIC_URL` | нет | Публичный origin API для картинки бейджа в описании PR (#455). Только `worker.env`. Пустое или отсутствующее значение пропускает запись описания; непустое проверяется как `PORTAL_URL` и при ошибке останавливает review-worker. См. [API_PUBLIC_URL](#api_public_url) |
 | `BITBUCKET_ACTIVE_KEY_ID` | для Bitbucket Cloud | ID ключа в `BITBUCKET_CREDENTIAL_KEYS`, записывается в `bitbucket.env` трёх процессов; без него новые ciphertext не создаются |
 | `BITBUCKET_WEBHOOK_BASE_URL` | для Bitbucket Cloud | Публичный HTTPS origin API, записывается только в `api.env`; не содержит path/query |
 | `LLM_MODEL` | нет, переопределение repository | `mistral-small-4` (OQ-2, SD §15). В контейнере только у `worker`; обычное значение задано на уровне repository |
@@ -171,6 +172,18 @@ Environment `staging` перекрывает одноимённую repository v
 `worker.env`. Правка только файла на хосте живёт до следующего CI-выката;
 сохранение такого файла применимо к ручному `deploy.sh` без `APP_SECRETS_B64`,
 а не заменяет исправление GitHub variable для CI.
+
+### API_PUBLIC_URL
+
+`API_PUBLIC_URL` — необязательный публичный origin API для картинки бейджа в
+описании pull request (#455). Читается из `vars.API_PUBLIC_URL` и, как
+`PORTAL_URL`, попадает только в `worker.env` review-worker. Пустое или
+отсутствующее значение не записывается: worker стартует и не вызывает GitHub
+для правки описания. Непустое значение проверяется тем же правилом, что
+`PORTAL_URL` (абсолютный HTTP/HTTPS URL с непустым хостом); ошибка останавливает
+review-worker при старте с `RuntimeError`, в тексте которого есть
+`API_PUBLIC_URL` и нет самого значения. Значение staging этим изменением не
+задаётся: пока variable пуста, бейдж в описание не вставляется.
 
 ### LLM-шлюз — переменные приложения (#33)
 
@@ -696,6 +709,7 @@ Prod-выкат (`deploy-prod.yml`, job `deploy-prod`) идёт в Environment `
 | `GH_CLIENT_ID`, `GH_CLIENT_SECRET` | secret | `api` | да |
 | `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY` | secret, новая пара | `api` | да |
 | `PORTAL_URL` | variable, `https://ui.<APP_DOMAIN>` | `worker` | нет; ссылки работают, когда появится prod UI (ui#185) |
+| `API_PUBLIC_URL` | variable, `https://api.<APP_DOMAIN>` | `worker` | нет; пусто — бейдж в описание PR не вставляется (#455) |
 | `WORKER_REPLICAS` | variable, целое 1..5 | `worker` (число реплик) | нет; без неё одна. Только в Environment: на уровне repository или organization её увидел бы и staging |
 | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, `GITLAB_PRIVATE_ORIGINS`, `GITLAB_WEBHOOK_INTAKE_ENABLED`, `BITBUCKET_CREDENTIAL_KEYS`, `BITBUCKET_ACTIVE_KEY_ID`, `BITBUCKET_WEBHOOK_BASE_URL` | secret и variables | как на staging | нет; на старте выключены. Те же имена, значения свои: значения staging не копировать (`BITBUCKET_WEBHOOK_BASE_URL=https://api.<APP_DOMAIN>`, свои keyring-и) |
 
@@ -861,10 +875,11 @@ Rollback ничего из GitHub не шлёт повторно: пароли P
 
 Число реплик `worker` привязано к релизу: выкат записывает его в `.deploy-state` вместе с образом, а rollback возвращает число предыдущего релиза и пишет его в `.env` (нет записи — число из `.env`, иначе `1`). Следующий выкат снова берёт значение variable.
 
-Это относится и к `PORTAL_URL`: workflow включает `vars.PORTAL_URL` в массив
-`names` бандла `APP_SECRETS_B64`, а `WORKER_ENV_KEYS` в `env-file.sh` разрешает
-его только для `worker.env`. Ручной и автоматический rollback сохраняют текущее
-значение этого файла, даже если неуспешный выкат уже записал новый URL.
+Это относится и к `PORTAL_URL` и `API_PUBLIC_URL`: workflow включает
+`vars.PORTAL_URL` и `vars.API_PUBLIC_URL` в массив `names` бандла
+`APP_SECRETS_B64`, а `WORKER_ENV_KEYS` в `env-file.sh` разрешает их только для
+`worker.env`. Ручной и автоматический rollback сохраняют текущее значение этого
+файла, даже если неуспешный выкат уже записал новый URL.
 
 ---
 
