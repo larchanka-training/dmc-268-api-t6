@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeGuard, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -538,7 +538,15 @@ def coerce_dropped_findings(
     raw_items: object,
 ) -> tuple[ProcessedFinding, ...]:
     """Validate and normalize pre-publication dropped findings into ProcessedFinding items."""
-    from app.modules.reviews.application.findings_post_processor import ProcessedFinding
+    from app.modules.reviews.application.findings_post_processor import (
+        DropReason,
+        ProcessedFinding,
+    )
+
+    valid_drop_reasons: frozenset[str] = frozenset(get_args(DropReason))
+
+    def _is_drop_reason(value: object) -> TypeGuard[DropReason]:
+        return isinstance(value, str) and value in valid_drop_reasons
 
     if raw_items is None:
         return ()
@@ -560,7 +568,7 @@ def coerce_dropped_findings(
             raise InvalidReviewOutput(
                 f"Invalid dropped finding entry at index {idx} for run_id={run_id}"
             )
-        if not isinstance(d_reason, str) or not d_reason or not isinstance(pos, int):
+        if not _is_drop_reason(d_reason) or not isinstance(pos, int):
             raise InvalidReviewOutput(
                 f"Invalid dropped finding metadata at index {idx} for run_id={run_id}"
             )

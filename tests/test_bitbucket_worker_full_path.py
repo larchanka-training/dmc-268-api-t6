@@ -35,6 +35,7 @@ from app.modules.reviews.application.handle_review_run import ClaimedAttempt
 from app.modules.reviews.application.policy_errors import PolicyError
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta
 from app.modules.reviews.application.publish_run_review import (
     PublicationIdentity,
@@ -45,7 +46,6 @@ from app.modules.reviews.application.rag_context import CachedBlobSource
 from app.modules.reviews.application.rag_index import RagReadiness
 from app.modules.reviews.application.review_context import BuildReviewContext, ContextLevel
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
     vcs_file_from_snapshot,
 )
@@ -320,7 +320,7 @@ def test_bitbucket_full_mocked_review_never_uses_github_or_gitlab(
             uow_factory=lambda: Uow(store), source_factory=lambda pins: Source()
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=Tree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Tree(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=trace,
     )
@@ -663,7 +663,7 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
                 return (RequestBudgetContext if context_budget_exceeded else BuildReviewContext)(
                     source=revision_source,
                     parser=Parser(),
-                    counter=EstimatedTokenCounter(),
+                    counter=LegacyTokenCounter(),
                     retriever=graph if context_byte_case == "rag" else None,
                     rag_blobs=CachedBlobSource(
                         repository_id=selected.repository_id,

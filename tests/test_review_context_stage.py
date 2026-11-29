@@ -29,6 +29,7 @@ from app.modules.reviews.application.policy_errors import PolicyError, PolicyErr
 from app.modules.reviews.application.policy_snapshot import PolicySnapshot
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import FileStatus, PullRequestMeta
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
@@ -38,7 +39,6 @@ from app.modules.reviews.application.review_context import (
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
     context_summary,
 )
@@ -602,7 +602,7 @@ def test_binary_file_of_the_change_is_not_read_through_an_import() -> None:
     )
     stage = _stage(Trace(), policy=Policy(rules=None), snapshots=[app, _binary("src/models.py")])
     stage._context_builder = lambda run: BuildReviewContext(
-        source=Sources(), parser=Parser(), counter=EstimatedTokenCounter()
+        source=Sources(), parser=Parser(), counter=LegacyTokenCounter()
     )
 
     payload = asyncio.run(stage.run(_RUN))
@@ -1089,7 +1089,7 @@ def test_context_stage_propagates_control_but_preserves_optional_fallback(failur
     stage = _stage(
         trace,
         context_builder=lambda run: Broken(
-            source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
         ),
     )
     if failure in {"optional", "request_budget", "response_budget"}:
@@ -1127,7 +1127,7 @@ def test_real_build_records_degraded_budget_codes_in_context_build(
     stage = _stage(
         trace,
         context_builder=lambda run: BuildReviewContext(
-            source=DegradedSource(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=DegradedSource(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         payloads=payloads,
     )
@@ -1173,7 +1173,7 @@ def test_context_stage_preserves_required_authority_failure_from_real_builder(
     stage = _stage(
         trace,
         context_builder=lambda run: BuildReviewContext(
-            source=Unavailable(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Unavailable(), parser=Parser(), counter=LegacyTokenCounter()
         ),
     )
     with pytest.raises(RequiredSourceUnavailable) as caught:
@@ -1218,7 +1218,7 @@ def test_real_stage_diff_identity_uses_persisted_provider() -> None:
                 uow_factory=lambda: Uow(store), source_factory=lambda pins: Policy()
             ),
             context_builder=lambda run: BuildReviewContext(
-                source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+                source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
             ),
         )
         await stage.begin(_RUN)
@@ -1327,7 +1327,7 @@ def test_real_gitlab_stage_uses_policy_start_mergebase_old_and_fork_head_sources
                     ),
                 ),
                 context_builder=lambda run: BuildReviewContext(
-                    source=revision, parser=Parser(), counter=EstimatedTokenCounter()
+                    source=revision, parser=Parser(), counter=LegacyTokenCounter()
                 ),
             )
             await stage.begin(_RUN)
@@ -1444,7 +1444,7 @@ def test_stage_saves_no_context_payload_on_a_skip_or_a_caught_build_failure(case
         stage = _stage(
             trace,
             context_builder=lambda run: _AllIgnoredByTheBuild(
-                source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+                source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
             ),
             payloads=payloads,
         )

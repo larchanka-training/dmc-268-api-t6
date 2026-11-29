@@ -893,3 +893,52 @@ def test_incomplete_discovery_stops_before_model_or_new_cache_save(
         )
     assert error.value.error_code == "diff_fetch_failed"
     assert model.calls == [] and store.saved == [] and source.calls == ["agents", "tree"]
+
+
+def test_gateway_conventions_snapshot_path_blocks_unsafe_path_before_gateway() -> None:
+    from app.modules.reviews.application.llm import RunCallContext
+    from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
+    from app.modules.reviews.infrastructure.llm.models import GatewayConventionsModel
+
+    snapshot = _conventions_snapshot("Use uv.\n")
+
+    class RecordingGateway:
+        def __init__(self) -> None:
+            self.tasks: list[object] = []
+
+        def max_prompt_tokens(self, engine: object = None) -> int:
+            return 4000
+
+        def call_timeout_s(self, engine: object = None) -> float:
+            return 90.0
+
+        def token_counter(self) -> HeuristicTokenCounter:
+            return HeuristicTokenCounter(3.0)
+
+        async def generate(self, task: object, run: object) -> object:
+            self.tasks.append(task)
+            return object()
+
+    gateway = RecordingGateway()
+    run_ctx = RunCallContext(
+        run_id=RUN_ID,
+        workspace_id=uuid4(),
+        attempt=1,
+        engine="fast",
+        deadline=datetime(2026, 10, 23, 18, 0, tzinfo=UTC),
+    )
+    model = GatewayConventionsModel(gateway, run_ctx)  # type: ignore[arg-type]
+    req = ConventionsRequest(
+        system="conventions",
+        rules=(),
+        agents_md=None,
+        repo_tree=("../secret.py",),
+        repo_files=(),
+        languages={},
+        changed_files=("app/main.py",),
+        snapshot=snapshot,
+    )
+    with pytest.raises(PolicyError) as exc_info:
+        asyncio.run(model.draft_conventions(request=req))
+    assert exc_info.value.code is PolicyErrorCode.CONTEXT_VIOLATION
+    assert gateway.tasks == []

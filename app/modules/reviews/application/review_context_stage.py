@@ -110,13 +110,6 @@ _RAG_BUILD_FAILED = "context_build_failed"
 _IGNORED_FILE_REASONS = frozenset({"ignored", "generated"})
 
 
-class EstimatedTokenCounter:
-    """Four characters per token, rounded up: an estimate until the model counter is wired."""
-
-    def count(self, text: str) -> int:
-        return -(-len(text) // 4)
-
-
 def _service_excluded_names(
     stored: list[DiffSnapshot],
     coverage: RunCoverage,

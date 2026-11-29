@@ -503,6 +503,35 @@ def test_validate_v2_attribution_all_branches() -> None:
         ok, err = validate_v2_attribution(f_rule_ok, manifest_with_all_policies, pr_meta=pr_meta)
         assert ok and err is None
 
+    manifest_empty_policies = CallManifest(
+        call_id=UUID("00000000-0000-0000-0000-000000000001"),
+        stage="review",
+        recovery_kind="none",
+        blocks=(
+            left_block_ok,
+            ManifestBlock(
+                block_id="policy-rules",
+                source_role=SourceRole.POLICY_DOCUMENT,
+                source_kind="repository_rules",
+                shown_line_count=0,
+            ),
+            ManifestBlock(
+                block_id="policy-agents",
+                source_role=SourceRole.POLICY_DOCUMENT,
+                source_kind="project_conventions_document",
+                shown_line_count=0,
+            ),
+        ),
+    )
+    for empty_rule in (".review/rules.md", "AGENTS.md"):
+        f_empty_rule = make_finding(
+            [EvidenceRef(block_id="left_ok", start_line=1, end_line=1)],
+            rule_name=empty_rule,
+        )
+        ok, err = validate_v2_attribution(f_empty_rule, manifest_empty_policies, pr_meta=pr_meta)
+        assert not ok and "evidence_source_disallowed" in str(err)
+        assert "shows no lines" in str(err)
+
     # LEFT block with diff_old_sha=None fails closed with revision_mismatch
     pr_meta_no_old = PullRequestMeta(
         title="PR",

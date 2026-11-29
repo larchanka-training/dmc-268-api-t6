@@ -24,13 +24,13 @@ from app.modules.auth.application.scope import AuthScope
 from app.modules.reviews.application.check_runs import check_run_view
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, StoreDiffSnapshot
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
     NoReviewableText,
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_trace import TransactionalRunTrace
@@ -260,7 +260,7 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                         source_factory=lambda _pins: Policy(),
                     ),
                     context_builder=lambda _run: BuildReviewContext(
-                        source=RevisionSource(), parser=Parser(), counter=EstimatedTokenCounter()
+                        source=RevisionSource(), parser=Parser(), counter=LegacyTokenCounter()
                     ),
                     trace=trace,
                     payloads=trace,

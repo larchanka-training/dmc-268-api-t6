@@ -13,13 +13,13 @@ import pytest
 from app.modules.reviews.application.check_runs import RunProviderCheckpoint, failure_reason
 from app.modules.reviews.application.diff_map import DiffMap, VcsProviderName, build_diff_map
 from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
     ReviewContextPayload,
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     vcs_file_from_snapshot,
 )
 from app.modules.reviews.application.run_failures import (
@@ -75,7 +75,7 @@ class CapturingBuild(BuildReviewContext):
     """The real context build; it keeps every diff map the stage hands it."""
 
     def __init__(self, diff_maps: list[DiffMap]) -> None:
-        super().__init__(source=Repository(), parser=Parser(), counter=EstimatedTokenCounter())
+        super().__init__(source=Repository(), parser=Parser(), counter=LegacyTokenCounter())
         self._diff_maps = diff_maps
 
     async def execute(self, *, diff_map: DiffMap, **kwargs: Any) -> ReviewContextPayload:

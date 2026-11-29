@@ -28,6 +28,7 @@ from app.modules.reviews.application.graph_retriever import (
     GraphTarget,
 )
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.rag_index import (
     OpenReviewIndex,
     RagReadiness,
@@ -42,7 +43,6 @@ from app.modules.reviews.application.review_context import (
     ReviewContextPayload,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     context_summary,
 )
 from app.modules.reviews.application.run_failures import RunCancelled, RunFailure, RunSkipped
@@ -247,7 +247,7 @@ def test_index_readiness_is_recorded_before_the_skip_of_an_all_ignored_payload()
         trace,
         rag=gate,
         context_builder=lambda run: AllIgnored(
-            source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
         ),
     )
 
@@ -291,7 +291,7 @@ def test_control_raised_by_the_build_ends_the_attempt_without_the_index_step(
         trace,
         rag=gate,
         context_builder=lambda run: Broken(
-            source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
         ),
     )
 

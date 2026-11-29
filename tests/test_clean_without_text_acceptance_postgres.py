@@ -19,13 +19,13 @@ from app.modules.reviews.application.get_run import GetRunDetail
 from app.modules.reviews.application.get_run_diff import StoreDiffSnapshot
 from app.modules.reviews.application.list_pulls import ListRepositoryPulls
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
     ContextStatus,
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_trace import TransactionalRunTrace
@@ -138,7 +138,7 @@ def test_actual_stage_persisted_empty_proof_controls_http_and_recovery_result(
                     source_factory=lambda pins: Policy(rules=None),
                 ),
                 context_builder=lambda run: BuildReviewContext(
-                    source=RevisionSource(), parser=Parser(), counter=EstimatedTokenCounter()
+                    source=RevisionSource(), parser=Parser(), counter=LegacyTokenCounter()
                 ),
                 trace=trace,
                 payloads=trace,

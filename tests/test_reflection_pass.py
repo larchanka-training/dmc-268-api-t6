@@ -2958,3 +2958,31 @@ async def test_verifier_invalid_output_stays_terminal() -> None:
         await _verify_with_failure(LlmCallFailed(LlmErrorCode.INVALID_OUTPUT, "bad"))
 
     assert "verification_invalid_output" not in RETRYABLE_ERROR_CODES
+
+
+@pytest.mark.parametrize("status", ["supported", "contradicted", "insufficient_context"])
+def test_verifier_validates_evidence_refs_for_every_decision_status(status: str) -> None:
+    context = _query_context()
+    candidate = make_candidate("c-1", rule_name=None)
+    model = FakeVerifierModel(
+        {
+            "decisions": [
+                {
+                    "candidate_id": "c-1",
+                    "status": status,
+                    "reason": "Cites unshown line.",
+                    "evidence_refs": [
+                        {
+                            "block_id": file_block_id("app/query.py"),
+                            "start_line": 999,
+                            "end_line": 999,
+                        }
+                    ],
+                    "requirement_refs": [],
+                }
+            ]
+        }
+    )
+
+    with pytest.raises(VerificationInvalidOutputError, match="not shown in verifier manifest"):
+        asyncio.run(ReflectionPass(model).verify(candidates=(candidate,), context=context))

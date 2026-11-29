@@ -123,6 +123,7 @@ from app.modules.reviews.application.process_run import (
     RunDiffProvider,
     RunVcsInput,
 )
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta, ReviewContext
 from app.modules.reviews.application.publish_cancellation_signals import (
     PublishCancellationSignals,
@@ -138,7 +139,6 @@ from app.modules.reviews.application.rag_index import OpenReviewIndex
 from app.modules.reviews.application.reflection_pass import ReflectionPass
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_output import (
@@ -692,7 +692,7 @@ def review_context_stage_factory(
             return BuildReviewContext(
                 source=source,
                 parser=SubprocessSourceParser(),
-                counter=EstimatedTokenCounter(),
+                counter=LegacyTokenCounter(),
                 cache=None
                 if redis is None
                 else RedisAstFactsCache(redis, repository_id=run.repository_id),

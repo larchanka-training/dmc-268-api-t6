@@ -40,6 +40,7 @@ from app.modules.reviews.application.process_run import (
     RunConventionsInput,
     RunVcsInput,
 )
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import (
     FileStatus,
     PromptBuilder,
@@ -51,7 +52,6 @@ from app.modules.reviews.application.prompt_builder import (
 from app.modules.reviews.application.reflection_pass import ReflectionPass, VerifierPrompt
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_path import ReviewBinding
@@ -295,7 +295,7 @@ def test_removed_files_behind_a_mask_reach_neither_prompt_by_name_or_content() -
             uow_factory=lambda: Uow(store), source_factory=lambda pins: Policy()
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=Trace(),
     )
@@ -467,7 +467,7 @@ def _alias_run(status: FileStatus, old_name: str) -> AliasRun:
             uow_factory=lambda: Uow(store), source_factory=lambda pins: Policy()
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=revision, parser=parser, counter=EstimatedTokenCounter()
+            source=revision, parser=parser, counter=LegacyTokenCounter()
         ),
         trace=Trace(),
     )

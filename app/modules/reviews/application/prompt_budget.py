@@ -502,7 +502,7 @@ def fit_review_context(
     files = context.changed_files
     order = sorted(
         range(len(files)),
-        key=lambda index: (-_priority(files[index], context.rules), files[index].path),
+        key=lambda index: (-file_priority(files[index], context.rules), files[index].path),
     )
     kept: dict[int, ChangedFile] = {}
 
@@ -673,7 +673,7 @@ class _Fits(Protocol):
     def __call__(self, extra: dict[int, ChangedFile], /) -> bool: ...
 
 
-def _priority(file: ChangedFile, rules: tuple[ReviewRule, ...]) -> float:
+def file_priority(file: ChangedFile, rules: tuple[ReviewRule, ...]) -> float:
     """SD §9 step 1: kind weight × log(changed lines + 1) × 1.5 under a custom rule."""
     changed = sum(1 for line in file.lines if line.type != "context")
     weight = _kind_weight(file.path) * math.log(changed + 1)
