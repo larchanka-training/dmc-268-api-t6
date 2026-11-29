@@ -1,4 +1,4 @@
-"""Snapshot worker, retry, stored-name, and no-text partial scenarios."""
+"""Snapshot worker, retry, publication pair, stored-name, and no-text partial scenarios."""
 
 from __future__ import annotations
 
@@ -262,6 +262,60 @@ def test_a_v4_run_in_flight_when_v5_is_seeded_keeps_the_v4_prompt(portal_env: En
     assert (rag_request["index_status"], rag_request["indexed_commit_sha"]) == ("ready", C1)
     assert rag_response == {"outcome": "not_ready", "reason": "prompt_version"}
     _assert_snapshot_path(observed, attempt=1, rag=True)
+
+
+def _final_result(env: Env, run_id: UUID) -> tuple[Any, ...]:
+    """The attempt that stored the run's final review result, and that result."""
+
+    async def read() -> tuple[Any, ...]:
+        engine = env.engine()
+        try:
+            [row] = await _rows(
+                async_sessionmaker(engine),
+                "SELECT source_attempt, result FROM final_review_results WHERE run_id=:id",
+                run_id,
+            )
+            return row
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(read())
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("version", [4, 5])
+def test_a_snapshot_path_run_publishes_with_the_pair_of_its_creation(
+    portal_env: Env, version: int, retry: bool
+) -> None:
+    # The run is created under warning/1, not the defaults all/10. The Repository moves to
+    # critical/3 before the first attempt, which prepares the snapshot, and to all/2 before
+    # the retry. The attempt that publishes stores the run's pair in final_review_results;
+    # review.postprocess records only the candidate phase. The threshold comes through the
+    # review prompt input and the verifier, the cap through the post-processing input.
+    observed = _observe(
+        portal_env,
+        version=version,
+        retry=retry,
+        settings=(("warning", 1), ("critical", 3), ("all", 2)),
+    )
+
+    source_attempt, result = _final_result(portal_env, observed.run_id)
+    assert (source_attempt, result["severity_threshold"], result["max_inline"]) == (
+        2 if retry else 1,
+        "warning",
+        1,
+    )
+    assert observed.outcomes == ["ack"] * (2 if retry else 1)
+    assert len(observed.queue.retries) == (1 if retry else 0)
+    _assert_snapshot_path(
+        observed,
+        attempt=2 if retry else 1,
+        earlier=("policy.load", "vcs.fetch_diff") if retry else (),
+        review_fallback=retry,
+        version=version,
+        summarized=not retry,
+    )
 
 
 _LONG_NAME = "d/" * 549 + "x.py"
