@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field, replace
+import json
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
 
 from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.findings_post_processor import ProcessedReviewOutput
+from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
 from app.modules.reviews.application.prompt_builder import PullRequestMeta
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer
@@ -30,6 +32,7 @@ from app.modules.reviews.application.store_review_output import (
 )
 from app.modules.reviews.application.vcs_diff import (
     MAX_BLOB_BYTES,
+    BlobTooLargeError,
     FetchedVcsReviewInput,
     FetchVcsReviewInput,
     PullRequestLocator,
@@ -281,6 +284,21 @@ class EmptyAdditionProvider:
         return b""
 
 
+class SnapshotRepository:
+    """Round-trip only durable fields through JSON, as a repository port fake."""
+
+    rows = "[]"
+
+    async def store_diff_snapshots(
+        self, run_id: UUID, code_change_id: UUID, head_sha: str, snapshots: list[DiffSnapshot]
+    ) -> list[DiffSnapshot]:
+        self.rows = json.dumps([asdict(item) for item in snapshots])
+        return [DiffSnapshot(**item) for item in json.loads(self.rows)]
+
+    async def get_run_diff(self, run_id: UUID) -> list[DiffSnapshot]:
+        return [DiffSnapshot(**item) for item in json.loads(self.rows)]
+
+
 class OversizedBlobProvider(EmptyAdditionProvider):
     """VCS fake returning one byte over ``MAX_BLOB_BYTES`` for blob fetches."""
 
@@ -292,6 +310,17 @@ class OversizedBlobProvider(EmptyAdditionProvider):
         return b"x" * (MAX_BLOB_BYTES + 1)
 
 
+class TooLargeBlobErrorProvider(EmptyAdditionProvider):
+    """VCS fake raising ``BlobTooLargeError`` on blob fetches."""
+
+    async def get_blob(
+        self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
+    ) -> bytes:
+        await checkpoint()
+        self.blob_requests.append(sha)
+        raise BlobTooLargeError("blob exceeds limit")
+
+
 async def fetch_gitlab_empty_added(
     *, collapsed: bool
 ) -> tuple[FetchedVcsReviewInput, list[httpx.Request]]:
@@ -300,8 +329,7 @@ async def fetch_gitlab_empty_added(
     from app.modules.integrations.gitlab.infrastructure.run_http import GitLabRunHttp
     from app.modules.reviews.infrastructure.gitlab_vcs import HttpGitLabVcsProvider
     from tests.gitlab_http_fakes import Stream
-    from tests.test_gitlab_run_http import INPUT, POLICY, Credentials
-    from tests.test_gitlab_vcs import Router
+    from tests.gitlab_run_fakes import INPUT, POLICY, Credentials, Router
 
     router = Router()
     router.canonical["changes_count"] = "1"

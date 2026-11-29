@@ -18,8 +18,7 @@ from app.modules.reviews.application.get_run_file_lines import (
 from app.modules.reviews.application.process_run import ReviewRunProcessor, RunVcsInput
 from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsFile
 from app.modules.reviews.infrastructure.blob_cache import InMemoryBlobCache
-from tests.clean_without_text_fakes import EmptyAdditionProvider
-from tests.test_clean_without_text import SnapshotRepository
+from tests.clean_without_text_fakes import EmptyAdditionProvider, SnapshotRepository
 from tests.trigger_uow import processing_uow
 from tests.vcs_facts import EMPTY_BLOB_SHA as _EMPTY_BLOB
 

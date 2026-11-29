@@ -29,6 +29,7 @@ from app.modules.reviews.application.vcs_diff import (
 from tests.clean_without_text_fakes import (
     EmptyAdditionProvider,
     OversizedBlobProvider,
+    TooLargeBlobErrorProvider,
     fetch_gitlab_empty_added,
     finalize,
 )
@@ -363,10 +364,22 @@ def _omitted_snapshot(
     )
 
 
-def test_oversized_blob_over_max_bytes_reaches_summary_body_and_check_run_text() -> None:
+@pytest.mark.parametrize(
+    ("provider_cls", "size", "expect_blob_fetch"),
+    [
+        pytest.param(EmptyAdditionProvider, 1_048_577, False, id="size_metadata"),
+        pytest.param(TooLargeBlobErrorProvider, None, True, id="blob_too_large_error"),
+        pytest.param(OversizedBlobProvider, None, True, id="oversized_blob_bytes"),
+    ],
+)
+def test_oversized_blob_over_max_bytes_reaches_summary_body_and_check_run_text(
+    provider_cls: type[EmptyAdditionProvider],
+    size: int | None,
+    expect_blob_fetch: bool,
+) -> None:
     blob_sha = "f" * 40
-    provider = OversizedBlobProvider(
-        files=(VcsFile("huge.bin", "modified", blob_sha, None, 0, 0, 0, None),)
+    provider = provider_cls(
+        files=(VcsFile("huge.bin", "modified", blob_sha, None, 0, 0, 0, None, size=size),)
     )
     fetched = asyncio.run(
         FetchVcsReviewInput(provider, checkpoint=provider_checkpoint).execute(
@@ -375,6 +388,7 @@ def test_oversized_blob_over_max_bytes_reaches_summary_body_and_check_run_text()
             "b" * 40,
         )
     )
+    assert provider.blob_requests == ([blob_sha] if expect_blob_fetch else [])
     snapshot = _omitted_snapshot(fetched, {"huge.bin": "too_large"})
     _assert_reason_summary_body_and_check_run(
         snapshot, "Превышен лимит размера, содержимое не проверено"

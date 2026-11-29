@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -22,7 +21,11 @@ from app.modules.reviews.application.vcs_diff import (
     VcsFile,
     is_proven_empty_addition,
 )
-from tests.clean_without_text_fakes import EmptyAdditionProvider, fetch_gitlab_empty_added
+from tests.clean_without_text_fakes import (
+    EmptyAdditionProvider,
+    SnapshotRepository,
+    fetch_gitlab_empty_added,
+)
 from tests.installation_onboarding_fakes import provider_checkpoint
 from tests.trigger_uow import processing_uow
 from tests.vcs_facts import EMPTY_BLOB_SHA as _EMPTY_BLOB
@@ -81,21 +84,6 @@ def test_fetch_excludes_proven_empty_addition_without_blob_request(patch: str | 
 )
 def test_missing_or_contradictory_evidence_never_proves_empty(file: VcsFile) -> None:
     assert is_proven_empty_addition(replace(file, git_mode="100644")) is False
-
-
-class SnapshotRepository:
-    """Round-trip only durable fields through JSON, as a repository port fake."""
-
-    rows = "[]"
-
-    async def store_diff_snapshots(
-        self, run_id: UUID, code_change_id: UUID, head_sha: str, snapshots: list[DiffSnapshot]
-    ) -> list[DiffSnapshot]:
-        self.rows = json.dumps([asdict(item) for item in snapshots])
-        return [DiffSnapshot(**item) for item in json.loads(self.rows)]
-
-    async def get_run_diff(self, run_id: UUID) -> list[DiffSnapshot]:
-        return [DiffSnapshot(**item) for item in json.loads(self.rows)]
 
 
 @pytest.mark.parametrize("patch", [None, ""])
