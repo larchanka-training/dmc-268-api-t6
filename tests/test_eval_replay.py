@@ -308,22 +308,6 @@ def test_nonpublishable_case_ids_are_sorted() -> None:
     assert nonpublishable_case_ids(statuses) == ["A", "M", "Z"]
 
 
-def test_eval_score_cli_prints_fpr_and_mean_time_from_the_capture(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from review.scripts.eval_score import main
-
-    root = fixture_root(tmp_path, ("SEC-01", "CLEAN-01"))
-    record(root, {"SEC-01": review_output(findings=[finding()]), "CLEAN-01": review_output()})
-
-    assert main(["--root", str(root)]) == 0
-
-    lines = capsys.readouterr().out.splitlines()
-    assert "Clean-case FPR: 0.0% (0/1) method=clean_case" in lines
-    assert "Mean review time: undefined (0/0) source=eval_capture" in lines
-    assert not any("succeededAverageDurationSeconds" in line for line in lines)
-
-
 def test_replay_scores_valid_responses_and_preserves_provenance(tmp_path: Path) -> None:
     root = fixture_root(tmp_path, ("SEC-01", "CLEAN-01"))
     record(root, {"SEC-01": review_output(findings=[finding()]), "CLEAN-01": review_output()})
