@@ -591,7 +591,7 @@ workflow до него уже меняет Compose-файлы и edge-прокс
 
 | Ревизия | Что удаляет downgrade | Что даёт повторный upgrade |
 |---|---|---|
-| `20261110_0062` (#311) | таблицу `rules_simulations` с индексами `uq_rules_simulations_one_active_per_user`, `ix_rules_simulations_repository_id` и типы `rules_simulation_mode`, `rules_simulation_status`; симуляции песочницы правил (вставленный код и правила, статусы) теряются | пустая таблица; прежние симуляции не восстанавливаются, `GET` по их `id` отвечает `404` |
+| `20261110_0070` (#311) | таблицу `rules_simulations` с индексами `uq_rules_simulations_one_active_per_user`, `ix_rules_simulations_repository_id` и типы `rules_simulation_mode`, `rules_simulation_status`; симуляции песочницы правил (вставленный код и правила, статусы) теряются | пустая таблица; прежние симуляции не восстанавливаются, `GET` по их `id` отвечает `404` |
 | `20261117_0069` (#550) | колонки `workspaces.status`, `deleted_at`, `deleted_by` и тип `workspace_status`: удалённые workspace со статусом `deleted` снова станут активными (`status = 'active'`, `deleted_at = NULL`). Стёртые при удалении строки `github_user_workspace_access` и аннулированный баланс в `credit_ledger` не восстанавливаются | создаёт колонки `status` (default `active`), `deleted_at`, `deleted_by`; удалённые ранее workspace остаются активными, их tombstone-статус не восстанавливается |
 | `20261114_0068` (#249) | таблицы `auth_agent_tokens` и `auth_agent_device_flows`: все выданные агентские токены и открытые device flow удаляются | создаёт пустые таблицы; прежние токены и открытые подтверждения не восстанавливаются |
 | `20261113_0067` (#435) | возвращает предикат `ix_run_actions_postprocess_run_index` к `review.postprocess`: чтение итогов `review.finalize` больше не использует этот частичный индекс; данные не теряются | индекс снова охватывает `review.finalize` и `review.postprocess`; обычный `CREATE INDEX` на время построения блокирует запись в `run_actions` |
@@ -649,7 +649,7 @@ installation_available`: `enabled=true` при `installation_available=false` с
 `20261027_0052`, ревизии `20261103_0053`–`20261104_0058` (#477),
 `20261106_0059` (#529), `20261106_0060` (#548), `20261106_0061` (#544),
 `20261109_0064` (#456), `20261109_0065`–`20261109_0066` и `20261113_0067` (#435),
-`20261114_0068` (#249), `20261117_0069` (#550), `20261110_0062` (#311);
+`20261114_0068` (#249), `20261117_0069` (#550), `20261110_0070` (#311);
 полный актуальный состав — таблица.
 
 Более глубокий downgrade **до `20261007_0028`** дополнительно откатывает
