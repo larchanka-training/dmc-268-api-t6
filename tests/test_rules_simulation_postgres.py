@@ -113,6 +113,24 @@ async def _add_bob(factory: async_sessionmaker[Any]) -> None:
         await session.commit()
 
 
+async def _set_status(
+    factory: async_sessionmaker[Any],
+    simulation_id: UUID,
+    status: str,
+    finished_at: datetime | None = None,
+) -> None:
+    """Move a stored simulation on, as the Part 4 worker will: to running or finished."""
+    async with factory() as session:
+        await session.execute(
+            text(
+                "UPDATE rules_simulations SET status = CAST(:status AS rules_simulation_status), "
+                "finished_at = :finished_at WHERE id = :id"
+            ),
+            {"status": status, "finished_at": finished_at, "id": simulation_id},
+        )
+        await session.commit()
+
+
 def test_a_simulation_is_stored_queued_with_its_input_and_read_back(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         created = await _create(factory, _ALICE, _T0).execute(_request())
@@ -225,6 +243,71 @@ def test_a_create_after_the_deadline_fails_the_overdue_one_itself(portal_env: En
             (first.id, "failed", "deadline_exceeded"),
             (second.id, "queued", None),
         ]
+
+    _run(portal_env, scenario)
+
+
+def test_a_running_simulation_is_active_until_its_deadline(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        first = await _create(factory, _ALICE, _T0).execute(_request())
+        assert first is not None
+        await _set_status(factory, first.id, "running")
+        deadline = _T0 + timedelta(minutes=10)
+
+        with pytest.raises(ActiveRulesSimulationExists) as caught:
+            await _create(factory, _ALICE, deadline - timedelta(seconds=1)).execute(_request())
+        before = await _get(factory, _ALICE, deadline - timedelta(seconds=1)).execute(first.id)
+        at = await _get(factory, _ALICE, deadline).execute(first.id)
+        second = await _create(factory, _ALICE, deadline).execute(_request())
+
+        assert caught.value.simulation_id == first.id
+        assert before is not None and before.status is RulesSimulationStatus.RUNNING
+        assert at is not None
+        assert (at.status, at.error_code, at.finished_at) == (
+            RulesSimulationStatus.FAILED,
+            "deadline_exceeded",
+            deadline,
+        )
+        assert second is not None and second.status is RulesSimulationStatus.QUEUED
+
+    _run(portal_env, scenario)
+
+
+def test_a_create_after_the_deadline_fails_an_overdue_running_one(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        first = await _create(factory, _ALICE, _T0).execute(_request())
+        assert first is not None
+        await _set_status(factory, first.id, "running")
+
+        second = await _create(factory, _ALICE, _T0 + timedelta(minutes=10)).execute(_request())
+        statuses = [(row.id, row.status, row.error_code) for row in await _rows(factory)]
+
+        assert second is not None
+        assert statuses == [
+            (first.id, "failed", "deadline_exceeded"),
+            (second.id, "queued", None),
+        ]
+
+    _run(portal_env, scenario)
+
+
+def test_a_succeeded_simulation_is_neither_active_nor_failed_later(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        first = await _create(factory, _ALICE, _T0).execute(_request())
+        assert first is not None
+        finished = _T0 + timedelta(seconds=30)
+        await _set_status(factory, first.id, "succeeded", finished_at=finished)
+
+        second = await _create(factory, _ALICE, _T0 + timedelta(minutes=1)).execute(_request())
+        read = await _get(factory, _ALICE, _T0 + timedelta(minutes=11)).execute(first.id)
+
+        assert second is not None and second.status is RulesSimulationStatus.QUEUED
+        assert read is not None
+        assert (read.status, read.error_code, read.finished_at) == (
+            RulesSimulationStatus.SUCCEEDED,
+            None,
+            finished,
+        )
 
     _run(portal_env, scenario)
 
