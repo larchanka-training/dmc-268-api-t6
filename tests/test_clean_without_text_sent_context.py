@@ -12,6 +12,11 @@ from uuid import UUID
 
 import pytest
 
+from app.modules.reviews.application.check_runs import (
+    CheckRunReport,
+    CheckRunTarget,
+    check_run_view,
+)
 from app.modules.reviews.application.execute_review import (
     ExecuteReviewRun,
     ReviewPromptInput,
@@ -30,7 +35,14 @@ from app.modules.reviews.application.prompt_builder import (
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass
 from app.modules.reviews.application.review_context import ReviewContextPayload
-from app.modules.reviews.application.review_output import VerifiedReviewOutput
+from app.modules.reviews.application.review_output import (
+    DroppedCandidateRecord,
+    ReviewFinding,
+    VerifiedReviewOutput,
+    incomplete_review_paths,
+)
+from app.modules.reviews.application.run_coverage import CoverageStatus
+from app.modules.reviews.application.saved_review_result import read_saved_review_result
 from app.modules.reviews.application.store_review_output import StoreReviewOutput
 from app.modules.reviews.application.verdict import SeverityThresholdValue
 from app.modules.reviews.infrastructure.llm.models import GatewayReviewModel
@@ -562,8 +574,6 @@ def test_outer_context_loss_survives_both_reflection_returns_without_carrier_los
 
 @pytest.mark.parametrize("loss", ["omitted", "prefix_cut", "original_truncated", "sent_truncated"])
 def test_each_independent_patch_loss_withholds_reviewability(loss: str) -> None:
-    from app.modules.reviews.application.review_output import incomplete_review_paths
-
     lines = (DiffLine(1, "added", "one"), DiffLine(2, "added", "two"))
     original = ChangedFile("src/app.py", "added", lines)
     sent = original
@@ -582,6 +592,26 @@ def test_each_independent_patch_loss_withholds_reviewability(loss: str) -> None:
     assert incomplete_review_paths((sent,), (sent,)) == ()
 
 
+def _assert_partial_drop_check_run(saved: dict[str, Any]) -> None:
+    assert saved["verdict"] is None
+    assert "не удалось подтвердить замечание в доступном контексте" in saved["summary"]["problem"]
+    result = read_saved_review_result(saved, head_sha="a" * 40, severities=())
+    assert result is not None and result.coverage.status is CoverageStatus.PARTIAL
+    view = check_run_view(
+        CheckRunReport(
+            CheckRunTarget(17, "octo/repo", "a" * 40, _RUN),
+            "succeeded",
+            1,
+            verdict=result.verdict,
+            coverage_status=result.coverage.status.value,
+            saved_summary=result.summary,
+        )
+    )
+    assert view.title == "AI-ревью: проверка неполная"
+    assert view.conclusion == "neutral"
+    assert "не удалось подтвердить замечание в доступном контексте" in view.summary
+
+
 @pytest.mark.parametrize(
     "reason",
     [
@@ -595,14 +625,6 @@ def test_each_independent_patch_loss_withholds_reviewability(loss: str) -> None:
 def test_technical_candidate_drop_downgrades_complete_coverage_without_leaking_path(
     reason: str,
 ) -> None:
-    from app.modules.reviews.application.check_runs import (
-        CheckRunReport,
-        CheckRunTarget,
-        check_run_view,
-    )
-    from app.modules.reviews.application.run_coverage import CoverageStatus
-    from app.modules.reviews.application.saved_review_result import read_saved_review_result
-
     repository = _CheckpointRepository(coverage([code_snapshot()]))
     committed: list[str] = []
     queue = Queue(committed)
@@ -731,32 +753,12 @@ def test_technical_candidate_drop_downgrades_complete_coverage_without_leaking_p
         assert saved["coverage"]["reasons"] == [
             {"path": None, "reason": reason, "change_type": None}
         ]
-    assert saved["verdict"] is None
-    assert "не удалось подтвердить замечание в доступном контексте" in saved["summary"]["problem"]
+        assert "src/app.py" not in str(saved["coverage"])
     assert "**Verdict:** clean" not in repository.body
-    result = read_saved_review_result(saved, head_sha="a" * 40, severities=())
-    assert result is not None and result.coverage.status is CoverageStatus.PARTIAL
-    view = check_run_view(
-        CheckRunReport(
-            CheckRunTarget(17, "octo/repo", "a" * 40, _RUN),
-            "succeeded",
-            1,
-            verdict=result.verdict,
-            coverage_status=result.coverage.status.value,
-            saved_summary=result.summary,
-        )
-    )
-    assert view.title == "AI-ревью: проверка неполная"
-    assert view.conclusion == "neutral"
-    assert "не удалось подтвердить замечание в доступном контексте" in view.summary
+    _assert_partial_drop_check_run(saved)
 
 
 def test_anchor_not_visible_pre_dropped_on_complete_coverage_still_downgrades() -> None:
-    from app.modules.reviews.application.review_output import (
-        DroppedCandidateRecord,
-        ReviewFinding,
-    )
-
     repository = Repository(coverage([code_snapshot()]))
     committed: list[str] = []
     queue = Queue(committed)
@@ -797,8 +799,7 @@ def test_anchor_not_visible_pre_dropped_on_complete_coverage_still_downgrades() 
         {"path": None, "reason": "anchor_not_visible", "change_type": None}
     ]
     assert "private/hidden.py" not in str(saved["coverage"])
-    assert saved["verdict"] is None
-    assert "не удалось подтвердить замечание в доступном контексте" in saved["summary"]["problem"]
+    _assert_partial_drop_check_run(saved)
 
 
 @pytest.mark.parametrize("benign_reason", ["lint_pattern", "duplicate", "severity_threshold"])
