@@ -22,10 +22,10 @@ import markdown_it
 from markdown_it import MarkdownIt
 
 from app.modules.reviews.application.diff_map import (
-    _FILE_COUNT_MISMATCH,
-    _UNKNOWN_LINE_COUNTS,
     ChangeType,
     DiffMap,
+    IncompleteReason,
+    derive_incomplete_reasons,
     is_supported_path,
     with_inventory_completeness,
 )
@@ -480,9 +480,8 @@ def resolve_unknown_line_counts(
         if not excluded_by_policy:
             unresolved = True
             break
-    reasons: list[str] = []
-    if _FILE_COUNT_MISMATCH in diff_map.incomplete_reasons:
-        reasons.append(_FILE_COUNT_MISMATCH)
-    if unresolved:
-        reasons.append(_UNKNOWN_LINE_COUNTS)
-    return with_inventory_completeness(diff_map, incomplete_reasons=tuple(reasons))
+    reasons = derive_incomplete_reasons(
+        file_count_mismatch=IncompleteReason.FILE_COUNT_MISMATCH in diff_map.incomplete_reasons,
+        unknown_line_counts=unresolved,
+    )
+    return with_inventory_completeness(diff_map, incomplete_reasons=reasons)

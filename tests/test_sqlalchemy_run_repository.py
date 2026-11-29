@@ -378,6 +378,7 @@ def test_sqlalchemy_run_repository_reads_snapshots_for_the_run_head_sha() -> Non
                     changes=2,
                     omission_reason=None,
                     summary_only=False,
+                    unknown_line_counts=False,
                 ),
             ),
             (
@@ -394,6 +395,7 @@ def test_sqlalchemy_run_repository_reads_snapshots_for_the_run_head_sha() -> Non
                     changes=0,
                     omission_reason="generated",
                     summary_only=False,
+                    unknown_line_counts=False,
                 ),
             ),
         ]
@@ -719,6 +721,7 @@ def test_get_post_processing_input_returns_none_allowed_v2_rules_for_legacy_run(
         omission_reason=None,
         review_patch=review_patch,
         summary_only=False,
+        unknown_line_counts=False,
     )
 
     class FakeScalarsResult:

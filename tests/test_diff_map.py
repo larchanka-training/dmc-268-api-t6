@@ -17,6 +17,7 @@ from app.modules.reviews.application.diff_map import (
     build_diff_map,
     diagnostic_text,
     is_supported_path,
+    with_inventory_completeness,
 )
 from app.modules.reviews.application.prompt_builder import FileStatus, PullRequestMeta
 from app.modules.reviews.application.publication_coordinates import gitlab_line_code
@@ -413,3 +414,32 @@ def test_diagnostic_text_is_bounded_and_never_cuts_an_escape() -> None:
     # The bound counts characters, not UTF-8 bytes: a Cyrillic letter is two bytes.
     assert diagnostic_text("я" * 1024) == "я" * 1024
     assert diagnostic_text("я" * 1025) == "я" * 1024 + "…"
+
+
+def test_digest_tracks_every_incomplete_reason_and_updates_when_reasons_shrink() -> None:
+    collapsed = VcsFile(
+        "vendor/lib.go",
+        "modified",
+        _BLOB,
+        None,
+        0,
+        0,
+        0,
+        None,
+        unknown_line_counts=True,
+    )
+    both = build_diff_map(
+        _pull_request(files_changed=2),
+        (collapsed,),
+        provider=VcsProviderName.GITLAB,
+        repository_id=_REPOSITORY_ID,
+        diff_old_sha=_MERGE_BASE,
+    )
+    resolved_to_mismatch_only = with_inventory_completeness(
+        both, incomplete_reasons=("file_count_mismatch",)
+    )
+
+    assert both.incomplete_reasons == ("file_count_mismatch", "unknown_line_counts")
+    assert resolved_to_mismatch_only.file_list_complete is False
+    assert resolved_to_mismatch_only.incomplete_reasons == ("file_count_mismatch",)
+    assert resolved_to_mismatch_only.digest != both.digest

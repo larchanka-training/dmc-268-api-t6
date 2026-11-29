@@ -25,8 +25,24 @@ MAX_PATH_SEGMENTS = 128
 # Characters of escaped text that ``diagnostic_text`` keeps; characters, not UTF-8 bytes.
 MAX_DIAGNOSTIC_CHARS = 1024
 
-_FILE_COUNT_MISMATCH = "file_count_mismatch"
-_UNKNOWN_LINE_COUNTS = "unknown_line_counts"
+
+class IncompleteReason(StrEnum):
+    """Why a DiffMap inventory is incomplete before or after policy resolution."""
+
+    FILE_COUNT_MISMATCH = "file_count_mismatch"
+    UNKNOWN_LINE_COUNTS = "unknown_line_counts"
+
+
+def derive_incomplete_reasons(
+    *, file_count_mismatch: bool, unknown_line_counts: bool
+) -> tuple[IncompleteReason, ...]:
+    """Return ordered inventory incompleteness reasons for the diff map and its digest."""
+    reasons: list[IncompleteReason] = []
+    if file_count_mismatch:
+        reasons.append(IncompleteReason.FILE_COUNT_MISMATCH)
+    if unknown_line_counts:
+        reasons.append(IncompleteReason.UNKNOWN_LINE_COUNTS)
+    return tuple(reasons)
 
 
 class VcsProviderName(StrEnum):
@@ -219,11 +235,10 @@ def build_diff_map(
     diff_old_sha: str | None,
 ) -> DiffMap:
     """Build the map from one complete provider read; no network and no database."""
-    reasons: list[str] = []
-    if len(files) != pull_request.meta.files_changed:
-        reasons.append(_FILE_COUNT_MISMATCH)
-    if any(file.unknown_line_counts for file in files):
-        reasons.append(_UNKNOWN_LINE_COUNTS)
+    reasons = derive_incomplete_reasons(
+        file_count_mismatch=len(files) != pull_request.meta.files_changed,
+        unknown_line_counts=any(file.unknown_line_counts for file in files),
+    )
     return build_diff_map_from_facts(
         files=files,
         provider=provider,
@@ -232,19 +247,8 @@ def build_diff_map(
         policy_base_sha=pull_request.base_sha,
         head_sha=pull_request.head_sha,
         diff_old_sha=diff_old_sha,
-        file_list_complete=not reasons,
-        incomplete_reasons=tuple(reasons),
+        incomplete_reasons=reasons,
     )
-
-
-def _digest_incomplete_reasons(
-    file_list_complete: bool, diff_files: tuple[DiffFile, ...]
-) -> list[str]:
-    if file_list_complete:
-        return []
-    if any(file.unknown_line_counts for file in diff_files):
-        return [_UNKNOWN_LINE_COUNTS]
-    return [_FILE_COUNT_MISMATCH]
 
 
 def _diff_map_digest(
@@ -256,6 +260,7 @@ def _diff_map_digest(
     head_sha: str,
     diff_old_sha: str | None,
     file_list_complete: bool,
+    incomplete_reasons: tuple[str, ...],
     diff_files: tuple[DiffFile, ...],
 ) -> str:
     payload = {
@@ -268,7 +273,7 @@ def _diff_map_digest(
         "head_sha": head_sha,
         "diff_old_sha": diff_old_sha,
         "file_list_complete": file_list_complete,
-        "incomplete_reasons": _digest_incomplete_reasons(file_list_complete, diff_files),
+        "incomplete_reasons": list(incomplete_reasons),
         "files": [_file_digest_entry(file) for file in diff_files],
     }
     return _digest(payload)
@@ -296,6 +301,7 @@ def with_inventory_completeness(
             head_sha=diff_map.head_sha,
             diff_old_sha=diff_map.diff_old_sha,
             file_list_complete=complete,
+            incomplete_reasons=incomplete_reasons,
             diff_files=diff_map.files,
         ),
     )
@@ -310,8 +316,7 @@ def build_diff_map_from_facts(
     policy_base_sha: str,
     head_sha: str,
     diff_old_sha: str | None,
-    file_list_complete: bool,
-    incomplete_reasons: tuple[str, ...] | None = None,
+    incomplete_reasons: tuple[str, ...],
 ) -> DiffMap:
     """Build from actual durable identities and inventory facts, without provider metadata."""
     identity: list[str | int] = [
@@ -321,11 +326,7 @@ def build_diff_map_from_facts(
         head_sha,
     ]
     diff_files = tuple(_build_file(identity, file) for file in files)
-    resolved_reasons = (
-        tuple(_digest_incomplete_reasons(file_list_complete, diff_files))
-        if incomplete_reasons is None
-        else incomplete_reasons
-    )
+    file_list_complete = not incomplete_reasons
     return DiffMap(
         schema_version=DIFF_MAP_SCHEMA_VERSION,
         parser_version=DIFF_MAP_PARSER_VERSION,
@@ -336,7 +337,7 @@ def build_diff_map_from_facts(
         head_sha=head_sha,
         diff_old_sha=diff_old_sha,
         file_list_complete=file_list_complete,
-        incomplete_reasons=resolved_reasons,
+        incomplete_reasons=incomplete_reasons,
         files=diff_files,
         digest=_diff_map_digest(
             provider=provider,
@@ -346,6 +347,7 @@ def build_diff_map_from_facts(
             head_sha=head_sha,
             diff_old_sha=diff_old_sha,
             file_list_complete=file_list_complete,
+            incomplete_reasons=incomplete_reasons,
             diff_files=diff_files,
         ),
     )

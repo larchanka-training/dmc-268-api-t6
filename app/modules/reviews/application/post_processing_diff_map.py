@@ -9,6 +9,7 @@ from app.modules.reviews.application.diff_map import (
     DiffMap,
     VcsProviderName,
     build_diff_map_from_facts,
+    derive_incomplete_reasons,
     vcs_provider_name,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
@@ -30,6 +31,11 @@ def diff_map_from_snapshots(
     vcs_provider = (
         provider if isinstance(provider, VcsProviderName) else vcs_provider_name(provider)
     )
+    has_unknown_counts = any(item.unknown_line_counts for item in snapshots)
+    reasons = derive_incomplete_reasons(
+        file_count_mismatch=not file_list_complete and not has_unknown_counts,
+        unknown_line_counts=not file_list_complete and has_unknown_counts,
+    )
     return build_diff_map_from_facts(
         files=tuple(snapshot_vcs_file(item) for item in snapshots),
         provider=vcs_provider,
@@ -38,5 +44,5 @@ def diff_map_from_snapshots(
         policy_base_sha=base_sha,
         head_sha=head_sha,
         diff_old_sha=diff_old_sha,
-        file_list_complete=file_list_complete,
+        incomplete_reasons=reasons,
     )
