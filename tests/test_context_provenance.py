@@ -173,11 +173,11 @@ def test_file_without_reviewable_hunk_has_no_hunk_provenance() -> None:
         replace(file, omission_reason=DiffOmissionReason.UNSUPPORTED_PATH),
         replace(file, patch_state=PatchState.MISSING),
     ):
-        with pytest.raises(ValueError, match="complete diff"):
+        with pytest.raises(ValueError, match="reviewable hunk lines"):
             hunk_source_refs(diff_map, blocked, file.hunks[0])
 
     empty_hunk = replace(file.hunks[0], rows=())
-    with pytest.raises(ValueError, match="complete diff"):
+    with pytest.raises(ValueError, match="reviewable hunk lines"):
         hunk_source_refs(diff_map, file, empty_hunk)
 
 
