@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from review.scripts.validate_findings import validate_review_output_v2
@@ -33,6 +34,16 @@ def table(report: Path, header: str) -> list[list[str]]:
 def carries(cell: str, value: str) -> bool:
     """The cell is the value, or the value followed by a parenthesised remark."""
     return cell == value or cell.startswith(value + " (")
+
+
+def ratio(counts: dict[str, int]) -> str:
+    """The gate's ``{"numerator": n, "denominator": d}`` as the ``n/d`` the reports print."""
+    return f"{counts['numerator']}/{counts['denominator']}"
+
+
+def static_drift_warnings(runs: Iterable[str]) -> list[str]:
+    """The gate's warning per run: the static inputs changed on main after the recording."""
+    return [f"{run}: Static input digest mismatch; refresh the complete baseline" for run in runs]
 
 
 def valid_answers(directory: Path) -> list[str]:

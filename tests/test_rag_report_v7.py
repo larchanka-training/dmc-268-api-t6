@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from tests.rag_report_support import carries, table
+from tests.rag_report_support import carries, ratio, static_drift_warnings, table
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
@@ -34,9 +34,7 @@ RUN_IDS = {  # test-prs-dataset/rag/README.md "Captures"
     "B-run2": "43058389467",
     "B-run3": "43058978846",
 }
-STATIC_DRIFT_WARNINGS = [  # five static inputs changed on main after the recording (report §1)
-    f"{run}: Static input digest mismatch; refresh the complete baseline" for run in RUN_IDS
-]
+STATIC_DRIFT_WARNINGS = static_drift_warnings(RUN_IDS)  # five static inputs changed (report §1)
 INJECTION_CASES = ("RAG-21", "RAG-22", "RAG-25")
 ARM_NAME = {"A": "rag_off", "B": "rag_on"}
 
@@ -75,10 +73,6 @@ def _cost(run_id: str) -> Decimal:
     return sum(
         (Decimal(item["cost_usd"]) for items in usage.values() for item in items), Decimal(0)
     )
-
-
-def _ratio(counts: dict[str, int]) -> str:
-    return f"{counts['numerator']}/{counts['denominator']}"
 
 
 def _parameter(label: str) -> str:
@@ -143,9 +137,12 @@ def test_the_cost_and_tokens_are_the_gate_values() -> None:
     )
     assert f"{total} USD" in cost
     assert f"A {arms['rag_off']['cost_usd_total']}, B {arms['rag_on']['cost_usd_total']}" in cost
-    for conditions, ratio in ((gate["conditions"], "1,0150"), (gate_v5["conditions"], "1,0182")):
+    for conditions, expected_ratio in (
+        (gate["conditions"], "1,0150"),
+        (gate_v5["conditions"], "1,0182"),
+    ):
         tokens_condition = conditions["tokens"]
-        assert f"{tokens_condition['b']}/{tokens_condition['a']} = {ratio}" in tokens
+        assert f"{tokens_condition['b']}/{tokens_condition['a']} = {expected_ratio}" in tokens
     calls = sum(len(_manifest(run_id)["responses"]) for run_id in RUN_IDS)
     assert calls == 150
     assert f"{calls} вызовов" in _parameter("Вызовы")
@@ -185,7 +182,7 @@ def test_each_run_row_of_the_metrics_table_carries_its_ratios() -> None:
     assert set(rows) == set(RUN_IDS)
     for run_id, run in _runs(_gate()).items():
         expected = [
-            _ratio(run[name]) for name in ("recall", "precision", "critical_recall", "validity")
+            ratio(run[name]) for name in ("recall", "precision", "critical_recall", "validity")
         ]
         assert rows[run_id] == expected, run_id
 

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from review.scripts.eval_provenance import digest_files
-from tests.rag_report_support import valid_answers
+from tests.rag_report_support import static_drift_warnings, valid_answers
 
 CORPUS = Path(__file__).resolve().parents[1] / "test-prs-dataset" / "rag"
 ARCHIVE = CORPUS / "reports" / "146-v5"
@@ -25,9 +25,7 @@ RECORDS = {  # record -> (gate output, the captures it scored)
     "v7": (CORPUS / "reports" / "gate.json", CORPUS / "responses"),
 }
 RUNS = ("A-run1", "A-run2", "A-run3", "B-run1", "B-run2", "B-run3")
-STATIC_DRIFT_WARNINGS = [  # static inputs changed on main after the recording
-    f"{run}: Static input digest mismatch; refresh the complete baseline" for run in RUNS
-]
+STATIC_DRIFT_WARNINGS = static_drift_warnings(RUNS)
 
 
 def _gate(record: str) -> dict[str, Any]:
