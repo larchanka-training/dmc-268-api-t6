@@ -191,16 +191,15 @@ def context_summary(
     for block in counted:
         tokens[block.level.value] += block.tokens
         tokens_by_role[block.source.role.value] += block.tokens
-    diff = _with_live_base(
-        {
-            "digest": diff_map.digest,
-            "files": len(diff_map.files),
-            "diff_old_sha": diff_map.diff_old_sha,
-            "file_list_complete": diff_map.file_list_complete,
-            "incomplete_reasons": [reason.value for reason in diff_map.incomplete_reasons],
-        },
-        pr_base_sha,
-    )
+    raw_diff: dict[str, Any] = {
+        "digest": diff_map.digest,
+        "files": len(diff_map.files),
+        "diff_old_sha": diff_map.diff_old_sha,
+        "file_list_complete": diff_map.file_list_complete,
+    }
+    if diff_map.incomplete_reasons:
+        raw_diff["incomplete_reasons"] = [reason.value for reason in diff_map.incomplete_reasons]
+    diff = _with_live_base(raw_diff, pr_base_sha)
     return {
         "status": payload.status.value,
         "reason": payload.reason,
@@ -921,8 +920,11 @@ class ReviewContextStage:
             known |= {
                 "diff_old_sha": diff_map.diff_old_sha,
                 "file_list_complete": diff_map.file_list_complete,
-                "incomplete_reasons": [reason.value for reason in diff_map.incomplete_reasons],
             }
+            if diff_map.incomplete_reasons:
+                known["incomplete_reasons"] = [
+                    reason.value for reason in diff_map.incomplete_reasons
+                ]
         response: dict[str, Any] = {
             "status": status.value,
             "reason": status.value if reason is None else reason,

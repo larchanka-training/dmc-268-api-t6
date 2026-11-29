@@ -45,6 +45,28 @@ def derive_incomplete_reasons(
     return tuple(reasons)
 
 
+def parse_incomplete_reasons(
+    diff: dict[str, object], *, complete: bool
+) -> tuple[bool, tuple[IncompleteReason, ...] | None]:
+    """Parse pinned incomplete_reasons JSON against ``file_list_complete``."""
+    if "incomplete_reasons" not in diff:
+        return True, () if complete else None
+    raw = diff["incomplete_reasons"]
+    if not isinstance(raw, list):
+        return False, None
+    parsed: list[IncompleteReason] = []
+    for item in raw:
+        if not isinstance(item, str):
+            return False, None
+        try:
+            parsed.append(IncompleteReason(item))
+        except ValueError:
+            return False, None
+    if len(set(parsed)) != len(parsed) or (not parsed) != complete:
+        return False, None
+    return True, tuple(parsed)
+
+
 class VcsProviderName(StrEnum):
     GITHUB = "github"
     GITLAB = "gitlab"
