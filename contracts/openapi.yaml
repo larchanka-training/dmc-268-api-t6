@@ -2902,7 +2902,7 @@ components:
         One RULES_FORMAT_SPEC §9 diagnostic of `rulesMd`: `code` is a `policy_*` code, `message`
         has no location and quotes nothing of the rules, `line` and `column` are 1-based (the
         column in Unicode scalars) and null when the problem has no position.
-      required: [code, message, line, column, limit, actual]
+      required: [code, message, line, column, retryable, limit, actual]
       properties:
         code:
           type: string
@@ -2915,6 +2915,11 @@ components:
         column:
           type: [integer, "null"]
           minimum: 1
+        retryable:
+          type: boolean
+          description: >-
+            RULES_FORMAT_SPEC §9 `retryable`, as in `RulesDiagnostic`. Always false here: a
+            refused `rulesMd` stays refused until the text changes.
         limit:
           type: [integer, "null"]
           minimum: 0

@@ -776,6 +776,7 @@ def _rules_simulation_rejection(error: RulesSimulationRejected) -> JSONResponse:
                 message=item.message,
                 line=item.line,
                 column=item.column,
+                retryable=item.retryable,
                 limit=item.limit,
                 actual=item.actual,
             )
