@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from app.modules.reviews.application.findings_post_processor import (
-    REVIEW_BODY_CHAR_BUDGET,
     FindingsPostProcessor,
     finalize_stored_review_body,
 )
@@ -99,7 +98,7 @@ def _assert_priority_visible(review_body: str, omitted_body_only_count: int) -> 
     assert hidden
     assert set(hidden) <= set(_INFO_TITLES)
     assert len(listed) + omitted_body_only_count == _BODY_COUNT
-    assert len(review_body) <= REVIEW_BODY_CHAR_BUDGET
+    assert len(review_body) <= 4000
 
 
 def _additional_finding_titles(review_body: str) -> tuple[str, ...]:
