@@ -51,6 +51,8 @@ class RepositoryDto(ApiDto):
     installation_available: bool
     # Like ``enabled``: the stored preference AND ``installation_available`` (#145).
     rag_enabled: bool
+    # The stored preference, off by default. Not masked by the installation (#455).
+    pr_description_badge: bool
     rag_index: RagIndexDto
 
 
@@ -67,6 +69,7 @@ class RepositoryUpdateDto(ApiDto):
     branch_filter: list[str] | None = None
     severity_threshold: SeverityThreshold | None = None
     rag_enabled: bool | None = None
+    pr_description_badge: bool | None = None
 
     @field_validator("branch_filter")
     @classmethod
