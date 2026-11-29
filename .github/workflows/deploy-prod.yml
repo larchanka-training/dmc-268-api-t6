@@ -275,6 +275,8 @@ jobs:
           GITHUB_APP_BOT_LOGIN: ${{ vars.GH_APP_BOT_LOGIN }}
           # Public UI origin for links to individual Runs in review-worker check-run summaries.
           PORTAL_URL: ${{ vars.PORTAL_URL }}
+          # Public API origin for the PR-description badge image (#455). Empty skips the write.
+          API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
           # LLM gateway of the worker: the organization secret and endpoint variable;
           # models are repository variables (the Environment may override).
           # The worker fetches ECB FX over outbound HTTPS at call time; no rate is bundled.
@@ -296,7 +298,7 @@ jobs:
         run: |
           # One opaque line of base64 so multi-line PEM values survive the SSH action and the shell;
           # deploy/scripts/env-file.sh decodes it on the host. Unset secrets are left out entirely.
-          names=(GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_WEBHOOK_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET AUTH_JWT_PRIVATE_KEY AUTH_JWT_PUBLIC_KEY GITHUB_APP_BOT_LOGIN PORTAL_URL LLM_API_KEYS LLM_BASE_URL LLM_MODEL LLM_FALLBACK_MODEL LLM_VERIFIER_MODEL LLM_VERIFIER_FALLBACK_MODEL GITLAB_CREDENTIAL_KEYS GITLAB_ACTIVE_KEY_ID GITLAB_ALLOWED_ORIGINS GITLAB_PRIVATE_ORIGINS GITLAB_WEBHOOK_INTAKE_ENABLED BITBUCKET_CREDENTIAL_KEYS BITBUCKET_ACTIVE_KEY_ID BITBUCKET_WEBHOOK_BASE_URL)
+          names=(GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_WEBHOOK_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET AUTH_JWT_PRIVATE_KEY AUTH_JWT_PUBLIC_KEY GITHUB_APP_BOT_LOGIN PORTAL_URL API_PUBLIC_URL LLM_API_KEYS LLM_BASE_URL LLM_MODEL LLM_FALLBACK_MODEL LLM_VERIFIER_MODEL LLM_VERIFIER_FALLBACK_MODEL GITLAB_CREDENTIAL_KEYS GITLAB_ACTIVE_KEY_ID GITLAB_ALLOWED_ORIGINS GITLAB_PRIVATE_ORIGINS GITLAB_WEBHOOK_INTAKE_ENABLED BITBUCKET_CREDENTIAL_KEYS BITBUCKET_ACTIVE_KEY_ID BITBUCKET_WEBHOOK_BASE_URL)
           bundle="$(
             for name in "${names[@]}"; do
               if [[ -n "${!name}" ]]; then

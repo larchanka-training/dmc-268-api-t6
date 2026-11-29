@@ -226,6 +226,12 @@ class BitbucketPublicationResources(Protocol):
     ) -> AbstractAsyncContextManager[BitbucketPublicationGateway]: ...
 
 
+class PullRequestDescriptionBadge(Protocol):
+    """Best-effort edit of the pull request description after the review is published."""
+
+    async def execute(self, run_id: UUID) -> None: ...
+
+
 class ReviewPublicationStore(CheckRunReports, Protocol):
     async def finish(
         self,
@@ -344,6 +350,7 @@ class PublishRunReview:
         gitlab_publications: GitLabPublicationResources | None = None,
         bitbucket_publications: BitbucketPublicationResources | None = None,
         bitbucket_statuses: BitbucketStatusGateway | None = None,
+        pr_badges: PullRequestDescriptionBadge | None = None,
     ) -> None:
         if gitlab_reviews is not None and gitlab_publications is not None:
             raise ValueError("Configure exactly one GitLab publication gateway")
@@ -358,6 +365,7 @@ class PublishRunReview:
         self._run_url = run_url
         self._sleep = sleep
         self._now = now
+        self._pr_badges = pr_badges
 
     async def execute(self, pointer: ReviewPublishPointer) -> None:
         async with self._uow_factory() as uow:
@@ -606,6 +614,20 @@ class PublishRunReview:
         if completed and route.bitbucket:
             await update_bitbucket_status(
                 self._bitbucket_statuses, pointer.run_id, self._run_url(pointer.run_id)
+            )
+        if completed == "succeeded" and route.tool == GITHUB_PUBLISH_TOOL:
+            await self._insert_pr_description_badge(pointer.run_id)
+
+    async def _insert_pr_description_badge(self, run_id: UUID) -> None:
+        """The review is already stored. A badge failure must not change that outcome."""
+        badge = self._pr_badges
+        if badge is None:
+            return
+        try:
+            await badge.execute(run_id)
+        except Exception:
+            _LOGGER.exception(
+                "Pull request description badge failed after publication run_id=%s", run_id
             )
 
     def _gateway_ready(self, run_id: UUID, route: PublicationRoute) -> bool:

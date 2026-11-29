@@ -32,6 +32,8 @@ class RepositorySettings:
     rag_enabled: bool
     rag_index: RagIndex
     provider: str
+    # The stored preference. Unlike ``rag_enabled`` it is not masked by the installation.
+    pr_description_badge: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ class RepositorySettingsChange:
     branch_filter: tuple[str, ...] | None = None
     severity_threshold: str | None = None
     rag_enabled: bool | None = None
+    pr_description_badge: bool | None = None
 
 
 class UnsupportedRepositorySetting(ValueError):

@@ -77,7 +77,11 @@ def _added_delivery() -> VerifiedGitHubDelivery:
 
 
 def _pull_request_delivery(
-    action: str, *, label: object = None, delivery_id: str = "delivery-label"
+    action: str,
+    *,
+    label: object = None,
+    delivery_id: str = "delivery-label",
+    sender: dict[str, object] | None = None,
 ) -> VerifiedGitHubDelivery:
     payload: dict[str, object] = {
         "action": action,
@@ -97,15 +101,22 @@ def _pull_request_delivery(
     }
     if label is not None:
         payload["label"] = label
+    if sender is not None:
+        payload["sender"] = sender
     return VerifiedGitHubDelivery(delivery_id, "pull_request", payload)
 
 
 @pytest.mark.parametrize(
-    ("action", "expected_enqueue"),
-    [("synchronize", True), ("opened", False), ("edited", False)],
+    ("action", "expected_enqueue", "sender"),
+    [
+        ("synchronize", True, None),
+        ("opened", False, None),
+        ("edited", False, None),
+        ("edited", False, {"type": "Bot", "login": "dmc268-t6-reviewer[bot]"}),
+    ],
 )
 def test_projected_pr_actions_recheck_current_head_only_on_synchronize(
-    action: str, expected_enqueue: bool
+    action: str, expected_enqueue: bool, sender: dict[str, object] | None
 ) -> None:
     current_head = "c" * 40
     projected: list[str] = []
@@ -149,7 +160,9 @@ def test_projected_pr_actions_recheck_current_head_only_on_synchronize(
         )
     )
 
-    result = asyncio.run(adapter.execute(_pull_request_delivery(action).to_receipt()))
+    result = asyncio.run(
+        adapter.execute(_pull_request_delivery(action, sender=sender).to_receipt())
+    )
 
     assert result.status is InstallationDeliveryDispatchStatus.PROJECTED_PR
     assert projected == [action]

@@ -1233,6 +1233,7 @@ async def update_repository(
                 branch_filter=None if body.branch_filter is None else tuple(body.branch_filter),
                 severity_threshold=body.severity_threshold,
                 rag_enabled=body.rag_enabled,
+                pr_description_badge=body.pr_description_badge,
             ),
         )
     except UnsupportedRepositorySetting as error:
