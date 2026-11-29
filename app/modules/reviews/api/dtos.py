@@ -280,6 +280,7 @@ class RulesInputDiagnosticDto(ApiDto):
     message: str
     line: int | None
     column: int | None
+    retryable: bool
     limit: int | None
     actual: int | None
 

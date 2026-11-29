@@ -90,6 +90,7 @@ class RulesInputDiagnostic:
     message: str
     line: int | None
     column: int | None
+    retryable: bool
     limit: int | None
     actual: int | None
 
@@ -100,6 +101,7 @@ class RulesInputDiagnostic:
             message=error.safe_message,
             line=error.line,
             column=error.column,
+            retryable=error.retryable,
             limit=error.limit,
             actual=error.actual,
         )
