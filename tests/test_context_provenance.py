@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -14,7 +15,9 @@ from app.modules.reviews.application.context_provenance import (
 )
 from app.modules.reviews.application.diff_map import (
     DiffMap,
+    DiffOmissionReason,
     DiffSide,
+    PatchState,
     VcsProviderName,
     build_diff_map,
 )
@@ -145,12 +148,37 @@ def test_unknown_old_revision_gives_no_confirmed_old_side_provenance() -> None:
     assert hunk_source_refs(deleted, deleted.files[0], deleted.files[0].hunks[0]) == ()
 
 
-def test_file_without_a_complete_diff_has_no_hunk_provenance() -> None:
+def test_truncated_file_with_surviving_hunk_has_hunk_provenance() -> None:
     diff_map = _diff_map(_file(patch="@@ -1 +1 @@\n-a\n+b", additions=7, deletions=1))
     file = diff_map.files[0]
 
+    right, left = hunk_source_refs(diff_map, file, file.hunks[0])
+
+    assert (right.side, right.path, right.ranges) == (
+        DiffSide.RIGHT,
+        "src/new.py",
+        (LineRange(1, 1),),
+    )
+    assert (left.side, left.path, left.ranges) == (
+        DiffSide.LEFT,
+        "src/new.py",
+        (LineRange(1, 1),),
+    )
+
+
+def test_file_without_reviewable_hunk_has_no_hunk_provenance() -> None:
+    diff_map = _diff_map(_file(patch="@@ -1 +1 @@\n-a\n+b", additions=7, deletions=1))
+    file = diff_map.files[0]
+    for blocked in (
+        replace(file, omission_reason=DiffOmissionReason.UNSUPPORTED_PATH),
+        replace(file, patch_state=PatchState.MISSING),
+    ):
+        with pytest.raises(ValueError, match="complete diff"):
+            hunk_source_refs(diff_map, blocked, file.hunks[0])
+
+    empty_hunk = replace(file.hunks[0], rows=())
     with pytest.raises(ValueError, match="complete diff"):
-        hunk_source_refs(diff_map, file, file.hunks[0])
+        hunk_source_refs(diff_map, file, empty_hunk)
 
 
 def test_line_range_is_one_based_and_ordered() -> None:
