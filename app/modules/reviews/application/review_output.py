@@ -304,7 +304,7 @@ def validate_v2_attribution(
     *,
     pr_meta: PullRequestMeta | None = None,
     policy_snapshot: PolicySnapshot | None = None,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, DropReason | None]:
     """Validate that finding evidence and policy references exist in the call manifest.
 
     With ``policy_snapshot`` a policy document must also have content by the snapshot's
@@ -313,98 +313,46 @@ def validate_v2_attribution(
     for ref in finding.evidence_refs:
         block = manifest.get_block(ref.block_id)
         if block is None:
-            return (
-                False,
-                f"evidence_not_shown: evidence block '{ref.block_id}' not found in manifest",
-            )
+            return False, "evidence_not_shown"
         if block.source_role not in {
             "diff",
             "source_excerpt",
             "ast_excerpt",
             "retrieved_excerpt",
         }:
-            return (
-                False,
-                f"evidence_source_disallowed: evidence block '{ref.block_id}' "
-                f"has invalid role '{block.source_role}'",
-            )
+            return False, "evidence_source_disallowed"
         if block.revision is not None and pr_meta is not None:
-            if block.side == "LEFT":
-                expected_rev = pr_meta.diff_old_sha
-                if not expected_rev or block.revision != expected_rev:
-                    return (
-                        False,
-                        f"revision_mismatch: block LEFT revision '{block.revision}' "
-                        f"does not match PR diff_old_sha '{expected_rev}'",
-                    )
-            else:
-                expected_rev = pr_meta.head_sha
-                # Fail closed like LEFT (D7, #144): without a head no revision passes.
-                if not expected_rev or block.revision != expected_rev:
-                    return (
-                        False,
-                        f"revision_mismatch: block revision '{block.revision}' "
-                        f"does not match PR revision '{expected_rev}'",
-                    )
+            expected_rev = pr_meta.diff_old_sha if block.side == "LEFT" else pr_meta.head_sha
+            # Fail closed like LEFT (D7, #144): without a revision no block passes.
+            if not expected_rev or block.revision != expected_rev:
+                return False, "revision_mismatch"
         if not manifest.is_range_shown(ref.block_id, ref.start_line, ref.end_line):
-            return (
-                False,
-                f"evidence_not_shown: lines {ref.start_line}-{ref.end_line} "
-                f"not shown in block '{ref.block_id}'",
-            )
+            return False, "evidence_not_shown"
 
     # A policy document is citable only when the prompt showed it with content: an empty
     # document keeps a zero-line block in the manifest, a missing one has no block (#130).
     if finding.rule_name == ".review/rules.md":
         rules_blocks = [b for b in manifest.blocks if b.source_kind == "repository_rules"]
-        if not rules_blocks:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but no repository_rules in manifest",
-            )
-        if not any(b.shown_line_count > 0 for b in rules_blocks):
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but repository_rules shows no lines",
-            )
-        if policy_snapshot is not None and not policy_snapshot.has_custom_rules:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but the document has no content",
-            )
+        if (
+            not rules_blocks
+            or not any(b.shown_line_count > 0 for b in rules_blocks)
+            or (policy_snapshot is not None and not policy_snapshot.has_custom_rules)
+        ):
+            return False, "evidence_source_disallowed"
     elif finding.rule_name == "AGENTS.md":
         agents_blocks = [
             b for b in manifest.blocks if b.source_kind == "project_conventions_document"
         ]
-        if not agents_blocks:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but no project_conventions_document in manifest",
-            )
-        if not any(b.shown_line_count > 0 for b in agents_blocks):
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but project_conventions_document shows no lines",
-            )
-        if policy_snapshot is not None and not policy_snapshot.has_agents_doc:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but the document has no content",
-            )
+        if (
+            not agents_blocks
+            or not any(b.shown_line_count > 0 for b in agents_blocks)
+            or (policy_snapshot is not None and not policy_snapshot.has_agents_doc)
+        ):
+            return False, "evidence_source_disallowed"
     elif finding.rule_name and finding.rule_name.startswith("service-defaults:"):
         has_defaults = any(b.source_role == "service_defaults" for b in manifest.blocks)
         if not has_defaults:
-            return (
-                False,
-                f"evidence_source_disallowed: rule_name is '{finding.rule_name}' "
-                "but no service_defaults in manifest",
-            )
+            return False, "evidence_source_disallowed"
 
     return True, None
 

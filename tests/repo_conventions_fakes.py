@@ -14,6 +14,7 @@ from app.modules.reviews.application.conventions import (
     RepositorySnapshot,
     RepositoryTreeInput,
 )
+from app.modules.reviews.infrastructure.llm.gateway import HeuristicTokenCounter
 
 REPOSITORY_ID = UUID("00000000-0000-0000-0000-000000000501")
 PROMPT_VERSION_ID = UUID("00000000-0000-0000-0000-000000000502")
@@ -151,3 +152,21 @@ class FakeUnitOfWorkFactory:
         unit = FakeUnitOfWork(self.store)
         self.units.append(unit)
         return unit
+
+
+class RecordingGateway:
+    def __init__(self) -> None:
+        self.tasks: list[object] = []
+
+    def max_prompt_tokens(self, engine: object = None) -> int:
+        return 4000
+
+    def call_timeout_s(self, engine: object = None) -> float:
+        return 90.0
+
+    def token_counter(self) -> HeuristicTokenCounter:
+        return HeuristicTokenCounter(3.0)
+
+    async def generate(self, task: object, run: object) -> object:
+        self.tasks.append(task)
+        return object()

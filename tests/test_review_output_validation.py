@@ -535,8 +535,7 @@ def test_validate_v2_attribution_all_branches() -> None:
             rule_name=empty_rule,
         )
         ok, err = validate_v2_attribution(f_empty_rule, manifest_empty_policies, pr_meta=pr_meta)
-        assert not ok and "evidence_source_disallowed" in str(err)
-        assert "shows no lines" in str(err)
+        assert not ok and err == "evidence_source_disallowed"
 
     # LEFT block with diff_old_sha=None fails closed with revision_mismatch
     pr_meta_no_old = PullRequestMeta(

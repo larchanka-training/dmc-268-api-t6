@@ -40,6 +40,7 @@ from tests.repo_conventions_fakes import (
     FakeSource,
     FakeStore,
     FakeUnitOfWorkFactory,
+    RecordingGateway,
     draft,
 )
 
@@ -901,23 +902,6 @@ def test_gateway_conventions_snapshot_path_blocks_unsafe_path_before_gateway() -
     from app.modules.reviews.infrastructure.llm.models import GatewayConventionsModel
 
     snapshot = _conventions_snapshot("Use uv.\n")
-
-    class RecordingGateway:
-        def __init__(self) -> None:
-            self.tasks: list[object] = []
-
-        def max_prompt_tokens(self, engine: object = None) -> int:
-            return 4000
-
-        def call_timeout_s(self, engine: object = None) -> float:
-            return 90.0
-
-        def token_counter(self) -> HeuristicTokenCounter:
-            return HeuristicTokenCounter(3.0)
-
-        async def generate(self, task: object, run: object) -> object:
-            self.tasks.append(task)
-            return object()
 
     gateway = RecordingGateway()
     run_ctx = RunCallContext(

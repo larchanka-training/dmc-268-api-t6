@@ -60,7 +60,6 @@ from app.modules.reviews.application.review_context import (
 )
 from app.modules.reviews.application.review_output import (
     DroppedCandidateRecord,
-    DropReason,
     InvalidReviewOutput,
     NoModelAnswer,
     ReviewFinding,
@@ -679,20 +678,11 @@ class ExecuteReviewRun:
                     cand_id,
                     attr_err,
                 )
-                raw_code = attr_err.split(":")[0].strip() if attr_err else ""
-                drop_code: DropReason = (
-                    "revision_mismatch"
-                    if raw_code == "revision_mismatch"
-                    else (
-                        "evidence_source_disallowed"
-                        if raw_code == "evidence_source_disallowed"
-                        else "evidence_not_shown"
-                    )
-                )
+                assert attr_err is not None
                 _dropped_findings.append(
                     DroppedCandidateRecord(
                         finding=finding,
-                        drop_reason=drop_code,
+                        drop_reason=attr_err,
                         position=idx,
                     )
                 )
