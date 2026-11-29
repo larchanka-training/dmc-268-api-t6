@@ -29,7 +29,7 @@ from app.modules.reviews.infrastructure.review_output_unit_of_work import (
 from app.modules.reviews.infrastructure.run_lifecycle_store import SqlAlchemyRunLifecycleStore
 from app.modules.reviews.infrastructure.run_repository import SqlAlchemyReviewOutputRepository
 from tests.portal_postgres import NOW, PR_NEW, REPO_A, RUN_ATTEMPTED, Env, portal_schema
-from tests.publication_settings_postgres import _insert, _ready
+from tests.publication_settings_postgres import _insert, _ready, _settings
 from tests.test_prepare_policy_snapshot import Source
 from tests.test_severity_threshold_postgres import RecordingQueue
 from tests.verifier_pipeline_fakes import NullSuggestionParser
@@ -45,17 +45,6 @@ def env() -> Iterator[Env]:
         pytest.skip("set TEST_DATABASE_URL to test publication pins")
     with portal_schema(url, None) as schema:
         yield schema
-
-
-async def _settings(factory: async_sessionmaker[AsyncSession], threshold: str, cap: int) -> None:
-    async with factory.begin() as session:
-        await session.execute(
-            text(
-                "UPDATE repositories SET severity_threshold=:threshold, "
-                "max_comments=:cap WHERE id=:repo"
-            ),
-            {"threshold": threshold, "cap": cap, "repo": REPO_A},
-        )
 
 
 async def _claim(factory: async_sessionmaker[AsyncSession], run_id: UUID, attempt: int) -> None:
