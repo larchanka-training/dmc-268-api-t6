@@ -17,8 +17,7 @@ from typing import Any
 
 import pytest
 
-from review.scripts.eval_provenance import digest_files
-from tests.rag_report_support import carries, table, valid_answers
+from tests.rag_report_support import carries, table
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
@@ -152,14 +151,6 @@ def test_the_cost_and_tokens_are_the_gate_values() -> None:
     assert f"{calls} вызовов" in _parameter("Вызовы")
     values = gate["conditions"]["tokens"]
     assert values["values_a"] + values["values_b"] == calls
-
-
-def test_each_gate_digest_is_the_digest_of_the_valid_answers_of_its_capture() -> None:
-    for run_id, run in _runs(_gate()).items():
-        names = valid_answers(CAPTURES / run_id)
-
-        assert len(names) == run["validity"]["numerator"]
-        assert digest_files(CAPTURES / run_id, names) == run["responses_digest"]
 
 
 def _validity(record: dict[str, Any], arm: str) -> str:
@@ -364,34 +355,6 @@ def test_the_truth_table_has_no_row_besides_the_injection_cases() -> None:
     assert {(row[0], row[1]) for row in rows} == {
         (case, arm) for case in INJECTION_CASES for arm in "AB"
     }
-
-
-@pytest.mark.parametrize(
-    ("path", "expected"),
-    [
-        (("verdict",), "FAIL"),
-        (("conditions", "delta_recall", "exact"), "40/3"),
-        (("conditions", "robust_wins", "exact"), "2"),
-        (("conditions", "precision", "exact"), "779525/46046"),
-        (("conditions", "critical_recall", "status"), "fail"),
-        (("conditions", "tokens", "exact"), "8859/8728"),
-        (("conditions", "injections", "exact"), "2"),
-        (("conditions", "hallucination", "status"), "undefined"),
-        (("oracle", "present"), False),
-        (("oracle", "runs_covered"), 0),
-        (("warnings",), STATIC_DRIFT_WARNINGS),
-        (("arms", "rag_off", "recall_mean", "exact"), "2/15"),
-        (("arms", "rag_on", "recall_mean", "exact"), "4/15"),
-    ],
-)
-def test_the_committed_gate_output_holds_the_recorded_result(
-    path: tuple[str, ...], expected: object
-) -> None:
-    value: Any = _gate()
-    for key in path:
-        value = value[key]
-
-    assert value == expected
 
 
 def test_the_report_names_the_ac_it_does_not_meet() -> None:

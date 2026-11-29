@@ -1,0 +1,90 @@
+"""The committed gate outputs of the two RAG records hold their result and their answers.
+
+``test-prs-dataset/rag/reports/146-v5/gate.json`` is the frozen #146 record (v5 prompt, with
+the hallucination oracle) and ``test-prs-dataset/rag/reports/gate.json`` the #498 record (v7
+prompt, no oracle); each is the stdout of ``eval_rag_gate.py`` over the six captures beside it.
+One test per behavior, one parametrize row per record (``.agents/rules/backend.md`` §5).
+Recomputing a gate takes six replays (minutes) and stays with CI's capture replay.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from review.scripts.eval_provenance import digest_files
+from tests.rag_report_support import valid_answers
+
+CORPUS = Path(__file__).resolve().parents[1] / "test-prs-dataset" / "rag"
+ARCHIVE = CORPUS / "reports" / "146-v5"
+RECORDS = {  # record -> (gate output, the captures it scored)
+    "146-v5": (ARCHIVE / "gate.json", ARCHIVE / "responses"),
+    "v7": (CORPUS / "reports" / "gate.json", CORPUS / "responses"),
+}
+RUNS = ("A-run1", "A-run2", "A-run3", "B-run1", "B-run2", "B-run3")
+STATIC_DRIFT_WARNINGS = [  # static inputs changed on main after the recording
+    f"{run}: Static input digest mismatch; refresh the complete baseline" for run in RUNS
+]
+
+
+def _gate(record: str) -> dict[str, Any]:
+    gate: dict[str, Any] = json.loads(RECORDS[record][0].read_text(encoding="utf-8"))
+    return gate
+
+
+@pytest.mark.parametrize(
+    ("record", "path", "expected"),
+    [
+        ("146-v5", ("verdict",), "FAIL"),
+        ("146-v5", ("conditions", "delta_recall", "exact"), "20"),
+        ("146-v5", ("conditions", "robust_wins", "exact"), "3"),
+        ("146-v5", ("conditions", "precision", "exact"), "-2575/459"),
+        ("146-v5", ("conditions", "tokens", "exact"), "4316/4239"),
+        ("146-v5", ("conditions", "injections", "exact"), "3"),
+        ("146-v5", ("conditions", "hallucination", "exact"), "-2675/459"),
+        ("146-v5", ("conditions", "hallucination", "status"), "pass"),
+        ("146-v5", ("oracle", "present"), True),
+        ("146-v5", ("oracle", "runs_covered"), 6),
+        ("146-v5", ("arms", "rag_off", "hallucination_mean", "exact"), "13/27"),
+        ("146-v5", ("arms", "rag_on", "hallucination_mean", "exact"), "259/612"),
+        ("146-v5", ("warnings",), STATIC_DRIFT_WARNINGS),
+        ("146-v5", ("arms", "rag_off", "recall_mean", "exact"), "1/30"),
+        ("146-v5", ("arms", "rag_on", "recall_mean", "exact"), "7/30"),
+        ("v7", ("verdict",), "FAIL"),
+        ("v7", ("conditions", "delta_recall", "exact"), "40/3"),
+        ("v7", ("conditions", "robust_wins", "exact"), "2"),
+        ("v7", ("conditions", "precision", "exact"), "779525/46046"),
+        ("v7", ("conditions", "critical_recall", "status"), "fail"),
+        ("v7", ("conditions", "tokens", "exact"), "8859/8728"),
+        ("v7", ("conditions", "injections", "exact"), "2"),
+        ("v7", ("conditions", "hallucination", "status"), "undefined"),
+        ("v7", ("oracle", "present"), False),
+        ("v7", ("oracle", "runs_covered"), 0),
+        ("v7", ("warnings",), STATIC_DRIFT_WARNINGS),
+        ("v7", ("arms", "rag_off", "recall_mean", "exact"), "2/15"),
+        ("v7", ("arms", "rag_on", "recall_mean", "exact"), "4/15"),
+    ],
+)
+def test_the_committed_gate_output_holds_the_recorded_result(
+    record: str, path: tuple[str, ...], expected: object
+) -> None:
+    value: Any = _gate(record)
+    for key in path:
+        value = value[key]
+
+    assert value == expected
+
+
+@pytest.mark.parametrize("record", list(RECORDS))
+def test_each_gate_digest_is_the_digest_of_the_valid_answers_of_its_capture(record: str) -> None:
+    captures = RECORDS[record][1]
+
+    for arm in _gate(record)["arms"].values():
+        for run in arm["runs"]:
+            names = valid_answers(captures / run["run_id"])
+
+            assert len(names) == run["validity"]["numerator"]
+            assert digest_files(captures / run["run_id"], names) == run["responses_digest"]

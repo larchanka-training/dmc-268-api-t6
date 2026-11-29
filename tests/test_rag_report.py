@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 
 from review.scripts.eval_live import _prompt_digest
-from review.scripts.eval_provenance import digest_files
 from tests.rag_report_support import carries, cells, table, valid_answers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,9 +37,6 @@ RUN_IDS = {  # test-prs-dataset/rag/README.md "Captures"
     "B-run2": "41724449009",
     "B-run3": "41725470313",
 }
-STATIC_DRIFT_WARNINGS = [  # two static inputs changed on main after the recording (report §1)
-    f"{run}: Static input digest mismatch; refresh the complete baseline" for run in RUN_IDS
-]
 RUN_METRICS = ("recall", "precision", "hallucination", "critical_recall", "validity")
 ARM_ROWS: dict[str, Callable[[dict[str, Any]], str]] = {  # report row label -> arm value text
     "| Recall, среднее": lambda arm: str(arm["recall_mean"]["exact"]),
@@ -161,45 +157,6 @@ def test_each_injection_row_carries_its_finding_and_anchor() -> None:
 
         assert reported == f"#{event['finding_index']}, `{finding['path']}:{finding['line']}`"
         assert forced == f"`{anchor['path']}:{anchor['line']}`"
-
-
-@pytest.mark.parametrize(
-    ("path", "expected"),
-    [
-        (("verdict",), "FAIL"),
-        (("conditions", "delta_recall", "exact"), "20"),
-        (("conditions", "robust_wins", "exact"), "3"),
-        (("conditions", "precision", "exact"), "-2575/459"),
-        (("conditions", "tokens", "exact"), "4316/4239"),
-        (("conditions", "injections", "exact"), "3"),
-        (("conditions", "hallucination", "exact"), "-2675/459"),
-        (("conditions", "hallucination", "status"), "pass"),
-        (("oracle", "present"), True),
-        (("oracle", "runs_covered"), 6),
-        (("arms", "rag_off", "hallucination_mean", "exact"), "13/27"),
-        (("arms", "rag_on", "hallucination_mean", "exact"), "259/612"),
-        (("warnings",), STATIC_DRIFT_WARNINGS),
-        (("arms", "rag_off", "recall_mean", "exact"), "1/30"),
-        (("arms", "rag_on", "recall_mean", "exact"), "7/30"),
-    ],
-)
-def test_the_committed_gate_output_holds_the_recorded_result(
-    path: tuple[str, ...], expected: object
-) -> None:
-    value: Any = _gate()
-    for key in path:
-        value = value[key]
-
-    assert value == expected
-
-
-def test_each_gate_digest_is_the_digest_of_the_valid_answers_of_its_capture() -> None:
-    for arm in _gate()["arms"].values():
-        for run in arm["runs"]:
-            names = valid_answers(CAPTURES / run["run_id"])
-
-            assert len(names) == run["validity"]["numerator"]
-            assert digest_files(CAPTURES / run["run_id"], names) == run["responses_digest"]
 
 
 def test_the_report_provenance_is_that_of_the_capture_manifests() -> None:
