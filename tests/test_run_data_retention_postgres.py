@@ -572,16 +572,17 @@ def test_the_run_answers_do_not_change_after_the_cleanup(
     assert pull["latestRun"]["verdict"] == verdict
 
 
-_FILES = ("src/a.py", "vendor/big.js")
+_TEXTLESS = [("src/a.py", False), ("vendor/big.js", False)]
+_WITH_TEXT = [("src/a.py", True), ("vendor/big.js", True)]
 
 
 @pytest.mark.parametrize(
-    ("files", "marked", "finished_at", "data_purged", "summary_only", "patched"),
+    ("files", "marked", "finished_at", "data_purged", "summary_only", "expected_diff"),
     [
-        pytest.param(True, False, _OLD, True, False, [False, False], id="purged"),
+        pytest.param(True, False, _OLD, True, False, _TEXTLESS, id="purged"),
         pytest.param(False, False, _OLD, True, False, [], id="purged-without-files"),
-        pytest.param(True, False, _NOW, False, False, [True, True], id="ordinary"),
-        pytest.param(True, True, _NOW, False, True, [True, True], id="summary-only"),
+        pytest.param(True, False, _NOW, False, False, _WITH_TEXT, id="ordinary"),
+        pytest.param(True, True, _NOW, False, True, _WITH_TEXT, id="summary-only"),
         pytest.param(False, False, _NOW, False, False, [], id="without-files"),
     ],
 )
@@ -592,7 +593,7 @@ def test_the_run_detail_and_diff_tell_a_purged_run_apart(
     finished_at: datetime,
     data_purged: bool,
     summary_only: bool,
-    patched: list[bool],
+    expected_diff: list[tuple[str, bool]],
 ) -> None:
     async def prepare(factory: Factory) -> None:
         if files:
@@ -613,9 +614,8 @@ def test_the_run_detail_and_diff_tell_a_purged_run_apart(
     assert detail.json()["summaryOnly"] is summary_only
     # A run without files, purged or not, answers an empty list, never 404.
     assert diff.status_code == 200
-    assert [(item["filename"], item["patch"] is not None) for item in diff.json()] == list(
-        zip(_FILES, patched, strict=False)
-    )
+    # (filename, has text): a purged file answers "patch": null.
+    assert [(item["filename"], item["patch"] is not None) for item in diff.json()] == expected_diff
 
 
 _SOURCE = "print('client code')\n"
