@@ -313,8 +313,8 @@
 |---|---|---|
 | [SYSTEM_DESIGN.md §1 Р-15](../SYSTEM_DESIGN.md#1-решения) | Замена каскадного удаления на сохранение метаданных и tombstone для фискального аудита | `#551` |
 | [SYSTEM_DESIGN.md §6.4](../SYSTEM_DESIGN.md#64-состояния-run) | Правила реконсилера для удаляемого workspace: отмена queued и зависших running с истёкшим lease_until через канонический путь отмены | `#551` |
-| [PIPELINE_SPEC.md §1](../PIPELINE_SPEC.md#1-состояния-прогона) | Переходы реконсилера для удаляемого workspace: T6 (queued в cancelled), T12/T13 (running с истёкшим lease_until в cancelled) через канонический путь отмены | `#551` |
-| [PIPELINE_SPEC.md §6](../PIPELINE_SPEC.md#6-каталог-ошибок-прогона) | Каталог error_code: добавление кодов `workspace_deleted` и `workspace_deletion_timeout` | `#551` |
+| [PIPELINE_SPEC.md §1](../PIPELINE_SPEC.md#1-состояния-и-переходы) | Переходы реконсилера для удаляемого workspace: T6 (queued в cancelled), T12/T13 (running с истёкшим lease_until в cancelled) через канонический путь отмены | `#551` |
+| [PIPELINE_SPEC.md §6](../PIPELINE_SPEC.md#6-каталог-error_code) | Каталог error_code: добавление кодов `workspace_deleted` и `workspace_deletion_timeout` | `#551` |
 | [SYSTEM_DESIGN.md §6.5](../SYSTEM_DESIGN.md#65-вход-и-сессия-d4) | Исключение удалённого `workspace_id` (`status = 'deleted'`) из сессий участников, отзыв доступов | `#550` |
 | [SYSTEM_DESIGN.md §6.9](../SYSTEM_DESIGN.md#69-подключение-репозиториев-установка-github-app-d10) | Разграничение `installation.deleted` и удаления воркспейса, отказ `link()` для tombstone-установок удалённых воркспейсов | `#551` |
 | [SYSTEM_DESIGN.md §10](../SYSTEM_DESIGN.md#10-стратегия-кэширования-контекстов) | Замена «до удаления Workspace (каскад)» на гибридную модель (0 дней очистка кода клиента, 7 лет хранение метаданных для фискального аудита) | `#551` |
