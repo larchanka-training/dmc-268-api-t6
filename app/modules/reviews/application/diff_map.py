@@ -166,7 +166,7 @@ class DiffMap:
     head_sha: str
     diff_old_sha: str | None
     file_list_complete: bool
-    incomplete_reasons: tuple[str, ...]
+    incomplete_reasons: tuple[IncompleteReason, ...]
     files: tuple[DiffFile, ...]
     digest: str
 
@@ -260,7 +260,7 @@ def _diff_map_digest(
     head_sha: str,
     diff_old_sha: str | None,
     file_list_complete: bool,
-    incomplete_reasons: tuple[str, ...],
+    incomplete_reasons: tuple[IncompleteReason, ...],
     diff_files: tuple[DiffFile, ...],
 ) -> str:
     payload = {
@@ -280,7 +280,7 @@ def _diff_map_digest(
 
 
 def with_inventory_completeness(
-    diff_map: DiffMap, *, incomplete_reasons: tuple[str, ...]
+    diff_map: DiffMap, *, incomplete_reasons: tuple[IncompleteReason, ...]
 ) -> DiffMap:
     """Recompute inventory completeness and digest after mask resolution."""
     complete = not incomplete_reasons
@@ -316,7 +316,7 @@ def build_diff_map_from_facts(
     policy_base_sha: str,
     head_sha: str,
     diff_old_sha: str | None,
-    incomplete_reasons: tuple[str, ...],
+    incomplete_reasons: tuple[IncompleteReason, ...],
 ) -> DiffMap:
     """Build from actual durable identities and inventory facts, without provider metadata."""
     identity: list[str | int] = [

@@ -863,3 +863,70 @@ def test_prompt_input_without_repository_settings_preserves_the_all_fallback() -
     result = asyncio.run(repository.get_review_prompt_input(UUID(int=3), conventions))
     assert result is not None
     assert result.severity_threshold == "all"
+
+
+def test_sqlalchemy_run_repository_round_trips_unknown_line_counts_snapshots() -> None:
+    from app.modules.reviews.application.get_run_diff import DiffSnapshot
+    from app.modules.reviews.infrastructure.models import CodeChangeDiff
+
+    run_id = UUID("00000000-0000-0000-0000-000000000001")
+    code_change_id = UUID("00000000-0000-0000-0000-000000000002")
+    installation_id = UUID("00000000-0000-0000-0000-000000000003")
+    head_sha = "a" * 40
+    run_row = SimpleNamespace(
+        id=run_id,
+        code_change_id=code_change_id,
+        head_sha=head_sha,
+        origin_provider_installation_id=installation_id,
+        state=RunState.RUNNING,
+        diff_snapshotted_at=None,
+    )
+    repo_row = SimpleNamespace(
+        provider_installation_id=installation_id,
+        installation_available=True,
+    )
+    inst_row = SimpleNamespace(id=installation_id, deleted_at=None, provider="gitlab")
+
+    class StoreAndReadSession:
+        def __init__(self) -> None:
+            self.stored_rows: list[CodeChangeDiff] = []
+
+        async def execute(self, statement: Select[Any]) -> Any:
+            sql = str(statement.compile())
+            if "FROM code_change_diffs" in sql or "LEFT OUTER JOIN code_change_diffs" in sql:
+                rows = [(run_id, row) for row in self.stored_rows]
+                return SimpleNamespace(all=lambda: rows)
+            if "FOR UPDATE" in sql and "runs.id =" in sql:
+                return SimpleNamespace(one_or_none=lambda: (run_row, repo_row, inst_row))
+            return SimpleNamespace(one_or_none=lambda: None, all=lambda: [])
+
+        def add_all(self, rows: list[CodeChangeDiff]) -> None:
+            self.stored_rows.extend(rows)
+
+        async def flush(self) -> None:
+            return None
+
+    session = StoreAndReadSession()
+    repository = SqlAlchemyRunRepository(
+        allow_unscoped=True,
+        session=cast(AsyncSession, session),
+    )
+    input_snapshot = DiffSnapshot(
+        filename="vendor/collapsed.go",
+        patch=None,
+        blob_sha="d" * 40,
+        status="modified",
+        omission_reason="missing_patch",
+        unknown_line_counts=True,
+    )
+
+    stored = asyncio.run(
+        repository.store_diff_snapshots(run_id, code_change_id, head_sha, [input_snapshot])
+    )
+    assert len(session.stored_rows) == 1
+    assert session.stored_rows[0].unknown_line_counts is True
+    assert stored[0].unknown_line_counts is True
+
+    reloaded = asyncio.run(repository.get_run_diff(run_id))
+    assert reloaded == [input_snapshot]
+    assert reloaded is not None and reloaded[0].unknown_line_counts is True

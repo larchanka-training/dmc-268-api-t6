@@ -45,7 +45,11 @@ from app.modules.reviews.application.check_runs import (
     summary_only_reason_of,
 )
 from app.modules.reviews.application.conventions import ActiveConventionsPrompt
-from app.modules.reviews.application.diff_map import DiffMap, vcs_provider_name
+from app.modules.reviews.application.diff_map import (
+    DiffMap,
+    IncompleteReason,
+    vcs_provider_name,
+)
 from app.modules.reviews.application.findings_post_processor import (
     ProcessedFinding,
     ProcessedReviewOutput,
@@ -814,6 +818,7 @@ async def load_publication_diff_map(
     snapshots: list[DiffSnapshot] | None = None,
     diff_old_sha: str | None = None,
     file_list_complete: bool = True,
+    incomplete_reasons: tuple[IncompleteReason, ...] | None = None,
 ) -> DiffMap | None:
     """Rebuild DiffMap/v1 from durable snapshots for publish bucketing and GitLab coords."""
     row = (
@@ -859,6 +864,7 @@ async def load_publication_diff_map(
         snapshots=snapshots,
         provider=vcs_provider_name(provider),
         file_list_complete=file_list_complete,
+        incomplete_reasons=incomplete_reasons,
     )
 
 
@@ -1147,6 +1153,7 @@ class SqlAlchemyReviewOutputRepository:
             snapshots=durable,
             diff_old_sha=pins.diff_old_sha if pins is not None else None,
             file_list_complete=pins.file_list_complete if pins is not None else True,
+            incomplete_reasons=pins.incomplete_reasons if pins is not None else None,
         )
         if diff_map is None:
             return None

@@ -11,6 +11,7 @@ from app.modules.reviews.application.diff_map import (
     DiffHunk,
     DiffMap,
     DiffOmissionReason,
+    IncompleteReason,
     PatchState,
     RowKind,
     VcsProviderName,
@@ -436,7 +437,7 @@ def test_digest_tracks_every_incomplete_reason_and_updates_when_reasons_shrink()
         diff_old_sha=_MERGE_BASE,
     )
     resolved_to_mismatch_only = with_inventory_completeness(
-        both, incomplete_reasons=("file_count_mismatch",)
+        both, incomplete_reasons=(IncompleteReason.FILE_COUNT_MISMATCH,)
     )
 
     assert both.incomplete_reasons == ("file_count_mismatch", "unknown_line_counts")

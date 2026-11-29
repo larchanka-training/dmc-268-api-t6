@@ -17,6 +17,7 @@ from app.modules.reviews.application.context_provenance import LineRange, Source
 from app.modules.reviews.application.diff_map import (
     DiffMap,
     DiffSide,
+    IncompleteReason,
     VcsProviderName,
 )
 from app.modules.reviews.application.get_run_file_lines import (
@@ -205,7 +206,7 @@ def test_revision_bound_importer_with_changed_content_is_not_a_broken_reference(
     diff_map = replace(
         diff_map,
         file_list_complete=False,
-        incomplete_reasons=("file_count_mismatch",),
+        incomplete_reasons=(IncompleteReason.FILE_COUNT_MISMATCH,),
     )
     repository = BitbucketRepository(
         original.files,

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from app.modules.reviews.application.diff_map import (
     DiffMap,
+    IncompleteReason,
     VcsProviderName,
     build_diff_map_from_facts,
     derive_incomplete_reasons,
@@ -26,16 +27,20 @@ def diff_map_from_snapshots(
     snapshots: Sequence[DiffSnapshot],
     provider: VcsProviderName | str = VcsProviderName.GITHUB,
     file_list_complete: bool = True,
+    incomplete_reasons: tuple[IncompleteReason, ...] | None = None,
 ) -> DiffMap:
     """Build the same DiffMap shape as context.build, without live VCS calls."""
     vcs_provider = (
         provider if isinstance(provider, VcsProviderName) else vcs_provider_name(provider)
     )
-    has_unknown_counts = any(item.unknown_line_counts for item in snapshots)
-    reasons = derive_incomplete_reasons(
-        file_count_mismatch=not file_list_complete and not has_unknown_counts,
-        unknown_line_counts=not file_list_complete and has_unknown_counts,
-    )
+    if incomplete_reasons is not None:
+        reasons = incomplete_reasons
+    else:
+        has_unknown_counts = any(item.unknown_line_counts for item in snapshots)
+        reasons = derive_incomplete_reasons(
+            file_count_mismatch=not file_list_complete and not has_unknown_counts,
+            unknown_line_counts=not file_list_complete and has_unknown_counts,
+        )
     return build_diff_map_from_facts(
         files=tuple(snapshot_vcs_file(item) for item in snapshots),
         provider=vcs_provider,

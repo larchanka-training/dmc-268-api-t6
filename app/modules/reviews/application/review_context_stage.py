@@ -197,6 +197,7 @@ def context_summary(
             "files": len(diff_map.files),
             "diff_old_sha": diff_map.diff_old_sha,
             "file_list_complete": diff_map.file_list_complete,
+            "incomplete_reasons": [reason.value for reason in diff_map.incomplete_reasons],
         },
         pr_base_sha,
     )
@@ -920,6 +921,7 @@ class ReviewContextStage:
             known |= {
                 "diff_old_sha": diff_map.diff_old_sha,
                 "file_list_complete": diff_map.file_list_complete,
+                "incomplete_reasons": [reason.value for reason in diff_map.incomplete_reasons],
             }
         response: dict[str, Any] = {
             "status": status.value,
