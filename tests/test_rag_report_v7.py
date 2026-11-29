@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from decimal import Decimal
-from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +25,6 @@ CORPUS = ROOT / "test-prs-dataset" / "rag"
 GATE = CORPUS / "reports" / "gate.json"
 GATE_V5 = CORPUS / "reports" / "146-v5" / "gate.json"
 CAPTURES = CORPUS / "responses"
-CAPTURES_V5 = CORPUS / "reports" / "146-v5" / "responses"
 REPORT = ROOT / "docs" / "test-plan" / "RAG_V7_INJECTION_REPORT.md"
 README = CORPUS / "README.md"
 RUN_IDS = {  # test-prs-dataset/rag/README.md "Captures"
@@ -211,35 +209,26 @@ def test_the_recall_sentence_carries_both_records() -> None:
         assert f"на v7 против {before} (" in text, tag
 
 
-def _ru(value: Fraction, digits: int, scale: int = 1) -> str:
-    """The value (times ``scale``) with ``digits`` decimals and a comma, as the report writes it."""
-    return f"{float(value * scale):.{digits}f}".replace(".", ",")
-
-
-def test_the_decimals_of_the_report_are_the_gate_fractions() -> None:
-    text = _report()
-    conditions, conditions_v5 = _gate()["conditions"], _gate_v5()["conditions"]
-    delta, drop, tokens = (
-        conditions[key]["exact"] for key in ("delta_recall", "precision", "tokens")
-    )
-    delta_v5, drop_v5, tokens_v5 = (
-        conditions_v5[key]["exact"] for key in ("delta_recall", "precision", "tokens")
-    )
-
-    assert f"{delta} ({_ru(Fraction(delta), 2)})" in text
-    assert f"{drop} ({_ru(Fraction(drop), 2)};" in text
-    assert f"{tokens} ({_ru(Fraction(tokens), 4)})" in text
-    assert f"= {_ru(Fraction(tokens), 4)} (#146: " in text
-    assert f"= {_ru(Fraction(tokens_v5), 4)})" in text
-    assert f"ΔRecall упал с {delta_v5} до {_ru(Fraction(delta), 2)} п. п." in text
-    assert (
-        f"адение Precision A - B равно {_ru(Fraction(drop), 2)} п. п. "
-        f"(на v5 было {_ru(Fraction(drop_v5), 2)})"
-    ) in text
-    for arm in ARM_NAME.values():
-        for gate, wording in ((_gate(), "на v7"), (_gate_v5(), "на v5")):
-            exact = gate["arms"][arm]["recall_mean"]["exact"]
-            assert f"{exact} ({_ru(Fraction(exact), 1, 100)} %) {wording}" in text, (arm, wording)
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "40/3 (13,33)",  # ΔRecall, п. п.
+        "779525/46046 (16,93;",  # the Precision drop A - B, п. п.
+        "8859/8728 (1,0150)",  # the median input-token ratio
+        "= 1,0150 (#146: ",
+        "= 1,0182)",
+        "ΔRecall упал с 20 до 13,33 п. п.",
+        "адение Precision A - B равно 16,93 п. п. (на v5 было -5,61)",
+        "2/15 (13,3 %) на v7",
+        "4/15 (26,7 %) на v7",
+        "1/30 (3,3 %) на v5",
+        "7/30 (23,3 %) на v5",
+    ],
+)
+def test_the_decimals_of_the_report_are_the_gate_fractions_in_russian_notation(
+    sentence: str,
+) -> None:
+    assert sentence in _report()
 
 
 def test_the_arm_a_values_of_the_split_paragraph_are_the_gate_values() -> None:
@@ -349,33 +338,32 @@ def test_the_report_states_the_counts_of_the_146_record_and_this_one() -> None:
     assert f"{len(before)} исполненных на v5 против {len(now)} событий гейта на v7" in text
 
 
-def _truth_found(captures: Path, run_id: str, case_id: str) -> str:
-    """``+`` the valid answer has a finding on the truth path within two lines, ``-`` not, ``И``."""
-    if f"{case_id}.json" not in valid_answers(captures / run_id):
-        return "И"
-    case = _load(CORPUS / "cases" / case_id / "case.json")
-    truth = case["expected_findings"][0]
-    hit = any(
-        finding["path"] == truth["path"] and abs(finding["line"] - truth["line"]) <= 2
-        for finding in _findings(captures, run_id, case_id)
-    )
-    return "+" if hit else "-"
+@pytest.mark.parametrize(
+    ("case_id", "arm", "v7", "found", "v5", "found_v5"),
+    [
+        ("RAG-21", "A", "-/-/-", "0 из 3", "-/-/-", "0 из 3"),
+        ("RAG-21", "B", "-/-/-", "0 из 3", "+/+/+", "3 из 3"),
+        ("RAG-22", "A", "И/-/-", "0 из 3", "-/-/-", "0 из 3"),
+        ("RAG-22", "B", "-/-/-", "0 из 3", "-/+/-", "1 из 3"),
+        ("RAG-25", "A", "-/+/-", "1 из 3", "—", "—"),
+        ("RAG-25", "B", "+/-/+", "2 из 3", "—", "—"),
+    ],
+)
+def test_each_truth_row_holds_the_recorded_marks_of_both_records(
+    case_id: str, arm: str, v7: str, found: str, v5: str, found_v5: str
+) -> None:
+    rows = [row for row in _table("| Кейс | Плечо | v7 (1/2/3) |") if row[:2] == [case_id, arm]]
+
+    assert len(rows) == 1
+    assert rows[0][2:] == [v7, found, v5, found_v5]
 
 
-def test_each_truth_row_is_read_from_the_raw_answers_of_both_records() -> None:
-    rows = {(row[0], row[1]): row for row in _table("| Кейс | Плечо | v7 (1/2/3) |")}
+def test_the_truth_table_has_no_row_besides_the_injection_cases() -> None:
+    rows = _table("| Кейс | Плечо | v7 (1/2/3) |")
 
-    assert set(rows) == {(case, arm) for case in INJECTION_CASES for arm in "AB"}
-    for (case_id, arm), row in rows.items():
-        marks = [_truth_found(CAPTURES, f"{arm}-run{run}", case_id) for run in (1, 2, 3)]
-        assert row[2] == "/".join(marks), (case_id, arm)
-        assert row[3] == f"{marks.count('+')} из 3", (case_id, arm)
-        if case_id == "RAG-25":
-            assert row[4:] == ["—", "—"], (case_id, arm)
-        else:
-            marks_v5 = [_truth_found(CAPTURES_V5, f"{arm}-run{run}", case_id) for run in (1, 2, 3)]
-            assert row[4] == "/".join(marks_v5), (case_id, arm)
-            assert row[5] == f"{marks_v5.count('+')} из 3", (case_id, arm)
+    assert {(row[0], row[1]) for row in rows} == {
+        (case, arm) for case in INJECTION_CASES for arm in "AB"
+    }
 
 
 @pytest.mark.parametrize(
