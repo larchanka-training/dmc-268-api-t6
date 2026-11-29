@@ -69,7 +69,7 @@ All content is synthetic, authored for api#146; no third-party code. Each `case.
 
 ## Captures
 
-`responses/` holds the live captures: the six recorded `eval-live` runs of #498 Part 3 (`corpus=rag`, `policy_arm=none`, `review_prompt=v7`, `export_raw_responses=true`, model `mistral-small-4`, all `baseline_publishable`), the raw first answers of the 25 cases plus the `manifest.json` that `eval_replay.py` reads, copied unchanged from the `eval-live-raw-rag-…` artifacts. All six were dispatched on 11 November 2026 from branch commit `62fa0ca7829c429953c21b69eada0af2234ffdd0`.
+`responses/` holds the live captures: the six recorded `eval-live` runs of #498 Part 3 (`corpus=rag`, `policy_arm=none`, `review_prompt=v7`, `export_raw_responses=true`, model `mistral-small-4`, all `baseline_publishable`), the raw first answers of the 25 cases plus the `manifest.json` that `eval_replay.py` reads, copied unchanged from the `eval-live-raw-rag-…` artifacts. All six were dispatched on 11 November 2026 from branch commit `62fa0ca7829c429953c21b69eada0af2234ffdd0`, the branch head before the rebase, on base `main` at `96c14bcb`; the six runs were dispatched with it, and it is not in the merged history.
 
 | Directory | Arm (`rag_arm`) | Run id |
 | --- | --- | --- |
