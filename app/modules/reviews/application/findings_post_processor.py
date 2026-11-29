@@ -18,6 +18,12 @@ from app.modules.reviews.application.coverage_schema import (
 from app.modules.reviews.application.diff_anchor import Anchor, AnchorRejection, resolve_anchor
 from app.modules.reviews.application.diff_map import DiffMap, is_supported_path
 from app.modules.reviews.application.review_output import (
+    Bucket as Bucket,
+)
+from app.modules.reviews.application.review_output import (
+    DropReason as DropReason,
+)
+from app.modules.reviews.application.review_output import (
     Effort,
     ReviewFinding,
     ReviewFindingV2,
@@ -42,27 +48,6 @@ from app.modules.reviews.application.verdict import (
     severity_counts,
 )
 
-DropReason = Literal[
-    "lint_pattern",
-    "duplicate",
-    "severity_threshold",
-    "unknown_path",
-    "ignored_file",
-    "wrong_side",
-    "left_anchor_unsupported",
-    "line_absent",
-    "cross_hunk_range",
-    "range_gap",
-    "anchor_not_visible",
-    "incomplete_diff",
-    "unsupported_provider_anchor",
-    "evidence_not_shown",
-    "evidence_source_disallowed",
-    "revision_mismatch",
-    "insufficient_context",
-    "contradicted",
-]
-Bucket = Literal["inline", "body_only", "dropped"]
 RiskScore = Literal["High", "Medium", "Low"]
 
 REVIEW_BODY_CHAR_BUDGET = 4000

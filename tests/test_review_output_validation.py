@@ -388,21 +388,27 @@ def test_validate_v2_attribution_all_branches() -> None:
     ok, err = validate_v2_attribution(f, manifest_empty, pr_meta=pr_meta)
     assert not ok and "evidence_not_shown" in str(err)
 
-    # Block has invalid role
-    block_invalid_role = ManifestBlock(
-        block_id="b_invalid",
-        source_role=SourceRole.POLICY_DOCUMENT,
-        source_kind="repository_rules",
-    )
-    manifest_inv = CallManifest(
-        call_id=UUID("00000000-0000-0000-0000-000000000001"),
-        stage="review",
-        recovery_kind="none",
-        blocks=(block_invalid_role,),
-    )
-    f = make_finding([EvidenceRef(block_id="b_invalid", start_line=1, end_line=1)])
-    ok, err = validate_v2_attribution(f, manifest_inv, pr_meta=pr_meta)
-    assert not ok and "evidence_source_disallowed" in str(err)
+    # Block has invalid role (all non-code roles rejected for reviewer evidence_refs)
+    for invalid_role, invalid_kind in (
+        (SourceRole.POLICY_DOCUMENT, "repository_rules"),
+        (SourceRole.SERVICE_DEFAULTS, "service_defaults"),
+        (SourceRole.PR_METADATA, "pr_metadata"),
+        (SourceRole.PREVIOUS_OUTPUT, "previous_model_output"),
+    ):
+        block_invalid_role = ManifestBlock(
+            block_id="b_invalid",
+            source_role=invalid_role,
+            source_kind=invalid_kind,
+        )
+        manifest_inv = CallManifest(
+            call_id=UUID("00000000-0000-0000-0000-000000000001"),
+            stage="review",
+            recovery_kind="none",
+            blocks=(block_invalid_role,),
+        )
+        f = make_finding([EvidenceRef(block_id="b_invalid", start_line=1, end_line=1)])
+        ok, err = validate_v2_attribution(f, manifest_inv, pr_meta=pr_meta)
+        assert not ok and "evidence_source_disallowed" in str(err)
 
     # LEFT revision match vs mismatch
     left_block_ok = ManifestBlock(

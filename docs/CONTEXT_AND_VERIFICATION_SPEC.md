@@ -880,7 +880,7 @@ rename/copy и `unsupported_path`, лимиты, hashes и отсутствие 
 **Текущее состояние.** `verify_pre_send_guard` в
 `app/modules/reviews/application/prompt_budget.py` проверяет только policy/total
 бюджет токенов. Отдельная `verify_provenance_pre_send_guard` вызывается перед
-каждым боевым вызовом review, conventions, repair и fallback и выдаёт
+каждым боевым вызовом review, conventions, verifier (`ReflectionPass.verify_recorded`), repair и fallback и выдаёт
 `policy_context_violation` при нарушении manifest: проверяет роль/kind, путь
 (если указан) и применимые ревизии блоков. Кодовый блок (роль `diff`,
 `source_excerpt`, `ast_excerpt`, `retrieved_excerpt` или kind `source_code`) с
@@ -1040,7 +1040,7 @@ inline-комментариев отправляемого review batch без �
 
 Для каждого кандидата backend создаёт UUID `candidate_id`, хранит исходный digest,
 accepted_call_id и все решения фильтров. ID не вычисляется только по координате.
-После фильтров ID и содержимое заморожены. Ограничение количества inline применяется
+После фильтров ID и содержимое заморожены (на snapshot-пути при неверной атрибуции между проходом 4 и verifier у кандидата снимается только `rule_name` по [RULES_FORMAT_SPEC §8.2](RULES_FORMAT_SPEC.md#82-атрибуция-к-правилу-в-v2-и-снятие-на-пороге)). Ограничение количества inline применяется
 после verifier: поддержанные находки сверх cap идут в тело ревью, не исчезают
 из final findings или severity counts.
 

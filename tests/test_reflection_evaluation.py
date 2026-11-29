@@ -98,18 +98,18 @@ def make_eval_snapshot(
     )
 
 
-_EXPECTED_CANDIDATE_BODIES = frozenset(
-    {
-        "f-string formatting in SQL query allows injection.",
-        "open() call without try/except violates repository rule.",
-        "Loop retains memory indefinitely.",
-        "Function should use CamelCase per rule 2.",
-        "Called method is dangerous.",
-        "Spans across gap",
-        "Body",
-        "Details",
-    }
-)
+_EXPECTED_BODY_BY_CANDIDATE: dict[tuple[str, str], str] = {
+    ("cand-sql-1", "app/users.py"): "f-string formatting in SQL query allows injection.",
+    ("cand-io-1", "app/storage.py"): "open() call without try/except violates repository rule.",
+    ("cand-1", "app/calc.py"): "Loop retains memory indefinitely.",
+    ("cand-inapplicable", "app/calc.py"): "Function should use CamelCase per rule 2.",
+    ("cand-1", "app/service.py"): "Called method is dangerous.",
+    ("cand-gap", "app/service.py"): "Spans across gap",
+    ("cand-role", "app/service.py"): "Body",
+    ("cand-checkid", "app/service.py"): "Body",
+    ("cand-late-policy", "app/service.py"): "Body",
+    ("cand-1", "app/users.py"): "Details",
+}
 
 _EXPECTED_POLICY_SNIPPETS = (
     "Check SQL params.",
@@ -126,6 +126,7 @@ class StubVerifierModel:
         require_code: bool = True,
         require_policy: bool = True,
         require_candidates: bool = True,
+        allow_unshown_evidence: bool = False,
     ) -> None:
         self.response_payload = response_payload
         self.call_count = 0
@@ -133,6 +134,7 @@ class StubVerifierModel:
         self.require_code = require_code
         self.require_policy = require_policy
         self.require_candidates = require_candidates
+        self.allow_unshown_evidence = allow_unshown_evidence
 
     async def verify(
         self, *, system_prompt: str, user_prompt: str, **_: object
@@ -166,13 +168,18 @@ class StubVerifierModel:
                 raise ValueError("Verifier prompt missing required candidate findings")
             for c_el in cands_el.findall("candidate"):
                 c_id = c_el.attrib.get("candidate_id", "")
+                c_path = c_el.attrib.get("path", "")
                 body_text = (c_el.findtext("body") or "").strip()
                 if not body_text:
                     raise ValueError("Candidate finding has empty body in verifier prompt")
-                if body_text not in _EXPECTED_CANDIDATE_BODIES:
-                    raise ValueError(f"Candidate {c_id} body was altered: {body_text!r}")
+                expected_body = _EXPECTED_BODY_BY_CANDIDATE.get((c_id, c_path))
+                if expected_body is None or body_text != expected_body:
+                    raise ValueError(
+                        f"Candidate {c_id} ({c_path}) body mismatch: "
+                        f"expected {expected_body!r}, got {body_text!r}"
+                    )
                 candidates_by_id[c_id] = {
-                    "path": c_el.attrib.get("path", ""),
+                    "path": c_path,
                     "line": int(c_el.attrib.get("line", "0")),
                     "body": body_text,
                     "title": (c_el.findtext("title") or "").strip(),
@@ -243,19 +250,25 @@ class StubVerifierModel:
                 if cited_code not in {"x = 1", "y = 2"}:
                     raise ValueError(f"Unexpected code text {cited_code!r} at line {cand_line_num}")
 
-            for ref in dec.get("evidence_refs", []):
-                ref_block = ref.get("block_id", "")
-                start = ref.get("start_line")
-                end = ref.get("end_line")
-                if (
-                    ref_block in code_lines_by_block
-                    and start == end
-                    and start is not None
-                    and start not in code_lines_by_block[ref_block]
-                ):
-                    raise ValueError(
-                        f"Evidence line {start} not found in <file block_id={ref_block!r}>"
-                    )
+            if not self.allow_unshown_evidence:
+                for ref in dec.get("evidence_refs", []):
+                    ref_block = ref.get("block_id", "")
+                    start = ref.get("start_line")
+                    end = ref.get("end_line")
+                    if (
+                        ref_block in code_lines_by_block
+                        and isinstance(start, int)
+                        and isinstance(end, int)
+                    ):
+                        missing = [
+                            ln
+                            for ln in range(start, end + 1)
+                            if ln not in code_lines_by_block[ref_block]
+                        ]
+                        if missing:
+                            raise ValueError(
+                                f"Evidence lines {missing} missing in <file block_id={ref_block!r}>"
+                            )
 
         return self.response_payload
 
@@ -434,6 +447,69 @@ class TestPositiveEvaluation:
         )
         assert len(supported) == 1
         assert len(rejected) == 0
+
+    @pytest.mark.anyio
+    async def test_multiline_evidence_range_is_checked_line_by_line(self) -> None:
+        """StubVerifierModel verifies every line inside start_line != end_line evidence."""
+        finding = ReviewFindingV2(
+            path="app/users.py",
+            line=42,
+            start_line=40,
+            severity="high",
+            category="security",
+            title="SQL injection vulnerability",
+            body="f-string formatting in SQL query allows injection.",
+            suggestion=None,
+            confidence=0.95,
+            rule_name=None,
+            evidence_refs=[
+                EvidenceRef(block_id=file_block_id("app/users.py"), start_line=40, end_line=42)
+            ],
+        )
+        candidate = CandidateFindingItem("cand-sql-1", finding)
+        context = ReviewContext(
+            system="sys",
+            rules=(),
+            agents_md=None,
+            conventions=RepoConventions((), ()),
+            pr_meta=PullRequestMeta("PR", None, "u", "b", "main", (), 1, 3, 0, False, False),
+            changed_files=(
+                ChangedFile(
+                    "app/users.py",
+                    "modified",
+                    (
+                        DiffLine(40, "added", "def find_user(user_id):"),
+                        DiffLine(
+                            42, "added", "    query = f'SELECT * FROM users WHERE id = {user_id}'"
+                        ),
+                    ),
+                ),
+            ),
+            omitted_files=(),
+            policy_snapshot=make_eval_snapshot(),
+        )
+        model = StubVerifierModel(
+            {
+                "decisions": [
+                    {
+                        "candidate_id": "cand-sql-1",
+                        "status": "supported",
+                        "reason": "Lines 40-42 show SQL interpolation.",
+                        "evidence_refs": [
+                            {
+                                "block_id": file_block_id("app/users.py"),
+                                "start_line": 40,
+                                "end_line": 42,
+                            }
+                        ],
+                        "requirement_refs": [],
+                    }
+                ]
+            }
+        )
+        with pytest.raises(VerificationUnavailableError) as exc_info:
+            await ReflectionPass(model).verify(candidates=(candidate,), context=context)
+        assert "Evidence lines [41] missing" in str(exc_info.value.__cause__)
 
 
 class TestNegativeEvaluation:
@@ -684,7 +760,8 @@ class TestNegativeEvaluation:
                         "requirement_refs": [],
                     }
                 ]
-            }
+            },
+            allow_unshown_evidence=True,
         )
         verifier = ReflectionPass(model)
         with pytest.raises(

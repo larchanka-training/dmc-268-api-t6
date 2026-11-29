@@ -59,6 +59,7 @@ from tests.execute_review_fakes import (
     conventions,
 )
 from tests.policy_snapshot_fakes import (
+    make_policy_document_missing,
     make_policy_document_present,
 )
 
@@ -1576,3 +1577,102 @@ def test_snapshot_review_returns_false_when_candidate_checkpoint_rejects_claim()
         Processor(), Repository(), Model(), Publisher(), reflection_pass=ReflectionPass(Verifier())
     )
     assert asyncio.run(pipeline.execute(RUN_ID)) is False
+
+
+def test_allowed_v2_rules_omits_rules_md_when_snapshot_rules_absent() -> None:
+    snap = replace(
+        _make_test_snapshot(),
+        rules=make_policy_document_missing(".review/rules.md"),
+        agents=make_policy_document_present("AGENTS.md", "Keep functions small."),
+    )
+
+    class Processor:
+        async def prepare(self, run_id: UUID) -> GeneratedConventions | bool | None:
+            return conventions()
+
+    class Repository:
+        async def get_review_prompt_input(
+            self, run_id: UUID, conventions: object
+        ) -> ReviewPromptInput:
+            return ReviewPromptInput(
+                "System.",
+                (),
+                "Keep functions small.",
+                RepoConventions((), ()),
+                (ChangedFile("app/main.py", "modified", (DiffLine(10, "added", "x=1"),)),),
+                (),
+                policy_snapshot=snap,
+            )
+
+    class Model:
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return PullRequestMeta(
+                "Title", None, "author", "feature", "main", (), 1, 1, 0, False, False
+            )
+
+        async def draft_review(self, *, context: ReviewContext) -> ReviewReply:
+            return ReviewReply(
+                {
+                    "findings": [
+                        {
+                            "path": "app/main.py",
+                            "line": 10,
+                            "start_line": None,
+                            "severity": "high",
+                            "category": "correctness",
+                            "title": "Minor style gap",
+                            "body": "Follow AGENTS doc conventions.",
+                            "suggestion": None,
+                            "confidence": 0.9,
+                            "rule_name": "AGENTS.md",
+                            "evidence_refs": [
+                                {"block_id": MAIN_BLOCK_ID, "start_line": 10, "end_line": 10}
+                            ],
+                        }
+                    ],
+                    "summary": {"problem": "One issue.", "done_well": "Clean.", "effort": "small"},
+                },
+                context,
+                PromptBuilder().build_manifest(context, call_id=UUID(int=444), stage="review"),
+            )
+
+    class CapturingPublisher(_AcceptingCheckpointPublisher):
+        def __init__(self) -> None:
+            self.outputs: list[object] = []
+
+        async def execute(self, run_id: UUID, raw_output: object) -> bool:
+            self.outputs.append(raw_output)
+            return True
+
+    publisher = CapturingPublisher()
+
+    class _Verifier:
+        async def verify(
+            self, *, system_prompt: str, user_prompt: str, **_: object
+        ) -> dict[str, object]:
+            ids = re.findall(r'candidate_id="([^"]+)"', user_prompt)
+            return {
+                "decisions": [
+                    {
+                        "candidate_id": cid,
+                        "status": "insufficient_context",
+                        "reason": "Need full module context.",
+                        "evidence_refs": [],
+                        "requirement_refs": [],
+                    }
+                    for cid in ids
+                ]
+            }
+
+    pipeline = ExecuteReviewRun(
+        Processor(),
+        Repository(),
+        Model(),
+        publisher,
+        reflection_pass=ReflectionPass(_Verifier()),
+    )
+    assert asyncio.run(pipeline.execute(RUN_ID)) is True
+    assert len(publisher.outputs) == 1
+    verified = publisher.outputs[0]
+    assert isinstance(verified, VerifiedReviewOutput)
+    assert verified.allowed_v2_rules == frozenset({"AGENTS.md"})

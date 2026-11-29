@@ -33,6 +33,33 @@ if TYPE_CHECKING:
 type Severity = Literal["critical", "high", "medium", "low", "info"]
 type Category = Literal["security", "correctness", "performance", "readability"]
 type Effort = Literal["none", "small", "medium", "large"]
+DropReason = Literal[
+    "lint_pattern",
+    "duplicate",
+    "severity_threshold",
+    "unknown_path",
+    "ignored_file",
+    "wrong_side",
+    "left_anchor_unsupported",
+    "line_absent",
+    "cross_hunk_range",
+    "range_gap",
+    "anchor_not_visible",
+    "incomplete_diff",
+    "unsupported_provider_anchor",
+    "evidence_not_shown",
+    "evidence_source_disallowed",
+    "revision_mismatch",
+    "insufficient_context",
+    "contradicted",
+]
+Bucket = Literal["inline", "body_only", "dropped"]
+_VALID_DROP_REASONS: frozenset[str] = frozenset(get_args(DropReason))
+
+
+def _is_drop_reason(value: object) -> TypeGuard[DropReason]:
+    return isinstance(value, str) and value in _VALID_DROP_REASONS
+
 
 _STRICT = ConfigDict(extra="forbid", strict=True)
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -232,7 +259,7 @@ def validate_v2_coordinates(
     *,
     original_files: tuple[ChangedFile, ...],
     ignored_paths: frozenset[str] = frozenset(),
-) -> tuple[bool, str | None]:
+) -> tuple[bool, DropReason | None]:
     """Validate finding coordinates against pre-fit hunks and post-fit visibility (CVS §6.2).
 
     ``ignored_paths``: the names of changed files the policy stage proved ignored. An anchor
@@ -413,7 +440,7 @@ class DroppedCandidateRecord:
     """One candidate finding dropped during pre-publication passes (CVS §6.2)."""
 
     finding: ReviewFinding | ReviewFindingV2 | Mapping[str, object]
-    drop_reason: str
+    drop_reason: DropReason
     position: int
 
 
@@ -538,15 +565,7 @@ def coerce_dropped_findings(
     raw_items: object,
 ) -> tuple[ProcessedFinding, ...]:
     """Validate and normalize pre-publication dropped findings into ProcessedFinding items."""
-    from app.modules.reviews.application.findings_post_processor import (
-        DropReason,
-        ProcessedFinding,
-    )
-
-    valid_drop_reasons: frozenset[str] = frozenset(get_args(DropReason))
-
-    def _is_drop_reason(value: object) -> TypeGuard[DropReason]:
-        return isinstance(value, str) and value in valid_drop_reasons
+    from app.modules.reviews.application.findings_post_processor import ProcessedFinding
 
     if raw_items is None:
         return ()

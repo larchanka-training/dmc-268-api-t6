@@ -915,3 +915,262 @@ def test_benign_candidate_drops_keep_complete_coverage(benign_reason: str) -> No
     assert saved["verdict"] == expected_verdict
     expected_index = 1 if benign_reason == "duplicate" else 0
     assert saved["dropped"] == [{"index": expected_index, "drop_reason": benign_reason}]
+
+
+def test_builtin_generated_dist_bundle_through_real_stage_drops_as_ignored_file() -> None:
+    from datetime import datetime
+
+    from app.modules.reviews.application.ast_resolution import RevisionTree
+    from app.modules.reviews.application.ast_symbols import (
+        AstFacts,
+        AstFailureReason,
+        ParseRequest,
+    )
+    from app.modules.reviews.application.policy_snapshot import (
+        ExecutionProfile,
+        PromptBindings,
+    )
+    from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
+    from app.modules.reviews.application.prompt_budget import EstimatedTokenCounter
+    from app.modules.reviews.application.review_context import BuildReviewContext
+    from app.modules.reviews.application.review_context_stage import ReviewContextStage
+    from app.modules.reviews.application.review_ignore import parse_review_ignore
+    from app.modules.reviews.application.run_coverage import (
+        CoverageStatus,
+        RunCoverage,
+    )
+    from app.modules.reviews.application.vcs_diff import (
+        PullRequestLocator,
+        VcsFile,
+        VcsPullRequest,
+        is_generated_path,
+    )
+    from tests.policy_snapshot_fakes import make_policy_document_missing
+
+    snapshots = [
+        code_snapshot(),
+        DiffSnapshot(
+            "dist/bundle.ts",
+            "@@ -1 +1 @@\n-old\n+new",
+            "b" * 40,
+            "modified",
+            None,
+            1,
+            1,
+            2,
+            omission_reason="generated",
+        ),
+    ]
+    ignore = parse_review_ignore("")
+    snap = PolicySnapshot(
+        schema_version=1,
+        snapshot_id=UUID(int=9001),
+        run_id=_RUN,
+        repository_id=UUID(int=9002),
+        policy_base_sha="b" * 40,
+        rules=make_policy_document_missing(".review/rules.md"),
+        agents=make_policy_document_missing("AGENTS.md"),
+        ignore_patterns=ignore.patterns,
+        ignore_digest=ignore.digest,
+        parser_profile="rules-markdown/v1",
+        parser_version="4.0.0",
+        matcher_version="review-ignore/v1",
+        limits_version="policy-limits/v1",
+        builtin_exclusions_version="builtin-exclusions/v1",
+        priority_matcher_version="priority-matcher/v1",
+        service_defaults_rule_version_id=UUID(int=9003),
+        defaults_checksum="282d61c2da897152046db742fbd9bfda061ba1c71ce32759d47e042c06b0ff52",
+        prompt_bindings=PromptBindings("c1", "c2", "c3"),
+        execution_profile=ExecutionProfile.fast("m1", "m2"),
+        policy_digest="d" * 64,
+    )
+
+    class _StageRuns:
+        async def get_run_vcs_input(self, run_id: UUID) -> Any:
+            from app.modules.reviews.application.process_run import RunVcsInput
+
+            return RunVcsInput(
+                UUID(int=9004),
+                snap.repository_id,
+                "a" * 40,
+                snap.policy_base_sha,
+                PullRequestLocator(17, "octo/repo", 7),
+            )
+
+        async def get_run_snapshots(self, run_id: UUID) -> list[DiffSnapshot]:
+            return snapshots
+
+        async def get_policy_snapshot(self, run_id: UUID) -> PolicySnapshot | None:
+            return snap
+
+    class _StageVcs:
+        async def get_pull_request(self, locator: Any, *, checkpoint: Any) -> VcsPullRequest:
+            return VcsPullRequest(
+                locator,
+                "a" * 40,
+                "b" * 40,
+                PullRequestMeta("PR", None, "u", "f", "main", (), 2, 2, 2, False, False),
+            )
+
+        async def get_diff(self, pr: VcsPullRequest, *, checkpoint: Any) -> tuple[VcsFile, ...]:
+            return (
+                VcsFile(
+                    "src/app.py", "modified", "d" * 40, None, 1, 1, 2, "@@ -1 +1 @@\n-old\n+new"
+                ),
+                VcsFile("dist/bundle.ts", "modified", "b" * 40, None, 1, 1, 2, None),
+            )
+
+        async def get_merge_base(self, pr: VcsPullRequest, *, checkpoint: Any) -> str:
+            return "c" * 40
+
+        async def get_blob(self, locator: Any, blob_sha: str, *, checkpoint: Any) -> bytes:
+            return b"new\n"
+
+    class _StageSource:
+        async def tree(self, revision: str) -> RevisionTree:
+            return RevisionTree(revision, {}, complete=True)
+
+        async def read_blob(self, blob_sha: str) -> bytes:
+            return b"new\n"
+
+    class _StageParser:
+        async def parse_many(
+            self, requests: tuple[ParseRequest, ...]
+        ) -> dict[str, AstFacts | AstFailureReason]:
+            return {
+                req.key: AstFacts(req.language, "v1", (), (), (), None, False, False, ())
+                for req in requests
+            }
+
+        async def aclose(self) -> None:
+            return None
+
+    class _NoopPolicyStore:
+        async def get_snapshot(self, run_id: UUID) -> PolicySnapshot | None:
+            return snap
+
+        async def ensure_snapshot(self, *args: object, **kwargs: object) -> PolicySnapshot:
+            return snap
+
+    class _NoopPolicyUow:
+        policy = _NoopPolicyStore()
+        snapshots = policy
+
+        async def __aenter__(self) -> _NoopPolicyUow:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+        async def rollback(self) -> None:
+            return None
+
+    class _NoopPolicySource:
+        async def read_rules_and_agents(self, *args: object) -> tuple[Any, Any]:
+            raise AssertionError("snapshot already present")
+
+    class _RecordingTrace:
+        def __init__(self) -> None:
+            self.steps: list[tuple[str, Any]] = []
+
+        async def record(
+            self,
+            run_id: UUID,
+            tool: str,
+            request: dict[str, Any],
+            response: Any,
+            started_at: datetime,
+            duration_ms: int,
+        ) -> None:
+            self.steps.append((tool, response))
+
+    async def _checkpoint() -> None:
+        return None
+
+    trace = _RecordingTrace()
+    stage = ReviewContextStage(
+        runs=_StageRuns(),
+        checkpoint=_checkpoint,
+        vcs=_StageVcs(),
+        merge_base=_StageVcs(),
+        prepare_policy=PreparePolicySnapshot(
+            uow_factory=lambda: _NoopPolicyUow(),  # type: ignore[arg-type]
+            source_factory=lambda _pins: _NoopPolicySource(),  # type: ignore[arg-type,return-value]
+        ),
+        context_builder=lambda _run_id: BuildReviewContext(
+            source=_StageSource(), parser=_StageParser(), counter=EstimatedTokenCounter()
+        ),
+        trace=trace,
+        builtin_excluded=is_generated_path,
+    )
+    payload = asyncio.run(stage.run(_RUN))
+    assert payload is not None
+    assert "dist/bundle.ts" in stage.ignored_file_paths
+
+    cov_raw = trace.steps[-1][1]["coverage"]
+    cov = RunCoverage(
+        status=CoverageStatus(cov_raw["status"]),
+        reviewed_files=cov_raw["reviewed_files"],
+        stored_exclusion_counts=tuple(sorted(cov_raw["exclusion_counts"].items())),
+        diff_digest=cov_raw["diff_digest"],
+    )
+    repository = _CheckpointRepository(cov)
+    committed: list[str] = []
+    store = StoreReviewOutput(
+        lambda: Uow(repository, committed),
+        Queue(committed),
+        worker_id="worker",
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    )
+
+    class Processor:
+        async def prepare(self, run_id: UUID) -> Any:
+            return conventions()
+
+    class Prompts:
+        async def get_review_prompt_input(self, run_id: UUID, saved: Any) -> ReviewPromptInput:
+            return ReviewPromptInput(
+                "Review.",
+                (),
+                None,
+                RepoConventions((), ()),
+                (ChangedFile("src/app.py", "modified", (DiffLine(1, "added", "new"),)),),
+                ("dist/bundle.ts",),
+                policy_snapshot=_make_test_snapshot(),
+            )
+
+    class Model:
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return PullRequestMeta("PR", None, "u", "f", "main", (), 2, 2, 2, False, False)
+
+        async def draft_review(self, *, context: ReviewContext) -> dict[str, object]:
+            value = answer()
+            item = finding("dist/bundle.ts")
+            item["evidence_refs"] = [
+                {"block_id": file_block_id("src/app.py"), "start_line": 1, "end_line": 1}
+            ]
+            value["findings"] = [item]
+            return value
+
+    verifier = FakeVerifierModel({"decisions": []})
+    assert asyncio.run(
+        ExecuteReviewRun(
+            Processor(),
+            Prompts(),
+            Model(),
+            store,
+            context_filter=stage,
+            reflection_pass=ReflectionPass(verifier),
+        ).execute(_RUN)
+    )
+    assert verifier.call_count == 0
+    saved = repository.response
+    assert saved["dropped"] == [{"index": 0, "drop_reason": "ignored_file"}]
+    assert saved["coverage"]["status"] == "complete"
+    assert saved["coverage"]["exclusion_counts"] == {"ignored": 1}
+    assert "dist/bundle.ts" not in repository.body

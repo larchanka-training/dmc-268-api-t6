@@ -60,6 +60,7 @@ from app.modules.reviews.application.review_context import (
 )
 from app.modules.reviews.application.review_output import (
     DroppedCandidateRecord,
+    DropReason,
     InvalidReviewOutput,
     NoModelAnswer,
     ReviewFinding,
@@ -678,7 +679,16 @@ class ExecuteReviewRun:
                     cand_id,
                     attr_err,
                 )
-                drop_code = attr_err.split(":")[0].strip() if attr_err else "evidence_not_shown"
+                raw_code = attr_err.split(":")[0].strip() if attr_err else ""
+                drop_code: DropReason = (
+                    "revision_mismatch"
+                    if raw_code == "revision_mismatch"
+                    else (
+                        "evidence_source_disallowed"
+                        if raw_code == "evidence_source_disallowed"
+                        else "evidence_not_shown"
+                    )
+                )
                 _dropped_findings.append(
                     DroppedCandidateRecord(
                         finding=finding,
@@ -797,7 +807,9 @@ class ExecuteReviewRun:
             _dropped_findings.append(
                 DroppedCandidateRecord(
                     finding=cand.finding,
-                    drop_reason=status,
+                    drop_reason="contradicted"
+                    if status == "contradicted"
+                    else "insufficient_context",
                     position=cand_positions.get(id(cand.finding), 0),
                 )
             )
