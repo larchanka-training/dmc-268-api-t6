@@ -30,9 +30,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -40,7 +39,6 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -71,7 +69,7 @@ from app.worker import (
 from tests.code_index_postgres import C1, C2, _build, _enable, _Index
 from tests.github_vcs_payload_fakes import _pull_payload
 from tests.llm_gateway_fakes import FALLBACK, PRIMARY, completion
-from tests.portal_postgres import REPO_A, REPO_B, Env, portal_schema
+from tests.portal_postgres import REPO_A, REPO_B, Env
 from tests.prompt_assets_fakes import _live_assets, _packaged, _seed, _up_to
 from tests.publication_settings_postgres import _insert, _ready
 from tests.rag_review_context_fakes import (
@@ -132,15 +130,6 @@ _EVIDENCE = [{"block_id": file_block_id(_PATH), "start_line": _ADDED_LINE, "end_
 _ROTATED = "---\nkey: review.conventions\nversion: 99\n---\nA rotated conventions prompt.\n"
 _ROTATED_REVIEW = "---\nkey: review.system\nversion: 98\n---\nA rotated review prompt.\n"
 _ROTATED_VERIFIER = "---\nkey: review.verifier\nversion: 97\n---\nA rotated verifier prompt.\n"
-
-
-@pytest.fixture
-def env() -> Iterator[Env]:
-    url = os.environ.get("TEST_DATABASE_URL")
-    if url is None:
-        pytest.skip("set TEST_DATABASE_URL to run the snapshot path end to end")
-    with portal_schema(url, None) as schema:
-        yield schema
 
 
 @dataclass
