@@ -595,6 +595,7 @@ workflow до него уже меняет Compose-файлы и edge-прокс
 
 | Ревизия | Что удаляет downgrade | Что даёт повторный upgrade |
 |---|---|---|
+| `20261128_0070` (#455) | колонку `repositories.pr_description_badge`: включённая вставка бейджа в описание PR снова выключена | колонка со значением `false`; включённый флаг не восстанавливается |
 | `20261127_0070` (#614) | колонку `code_change_diffs.unknown_line_counts`: отметка collapsed GitLab-файлов с неизвестными счётчиками строк теряется | колонка появляется снова со значением `false`: прежние строки остаются с `false`, отметка collapsed-файлов прошлых run не восстанавливается |
 | `20261117_0069` (#550) | колонки `workspaces.status`, `deleted_at`, `deleted_by` и тип `workspace_status`: удалённые workspace со статусом `deleted` снова станут активными (`status = 'active'`, `deleted_at = NULL`). Стёртые при удалении строки `github_user_workspace_access` и аннулированный баланс в `credit_ledger` не восстанавливаются | создаёт колонки `status` (default `active`), `deleted_at`, `deleted_by`; удалённые ранее workspace остаются активными, их tombstone-статус не восстанавливается |
 | `20261114_0068` (#249) | таблицы `auth_agent_tokens` и `auth_agent_device_flows`: все выданные агентские токены и открытые device flow удаляются | создаёт пустые таблицы; прежние токены и открытые подтверждения не восстанавливаются |
