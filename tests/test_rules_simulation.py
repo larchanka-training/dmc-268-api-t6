@@ -125,6 +125,7 @@ def test_rules_outside_the_format_or_its_limits_are_rejected_with_a_diagnostic(
     assert rejection.code == "rules_invalid"
     [diagnostic] = rejection.diagnostics
     assert (diagnostic.code, diagnostic.line, diagnostic.column) == (code, line, column)
+    assert diagnostic.retryable is False
     assert diagnostic.limit == limit
     if actual is not None:
         assert diagnostic.actual == actual
@@ -361,6 +362,7 @@ def test_a_second_simulation_is_409_with_the_active_id(client: TestClient) -> No
                         ),
                         "line": 2,
                         "column": 5,
+                        "retryable": False,
                         "limit": None,
                         "actual": None,
                     }
