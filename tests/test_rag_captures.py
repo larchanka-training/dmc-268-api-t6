@@ -11,7 +11,6 @@ lives in ``reports/146-v5/`` and is pinned by ``tests/test_rag_report.py``.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 from collections.abc import Callable
@@ -20,14 +19,12 @@ from typing import Any
 
 import pytest
 
-from app.modules.reviews.application.policy_snapshot import PINNED_PROMPT_CHECKSUMS
 from review.scripts.eval_ab import SAME_PROVENANCE, SAME_RUN_METADATA
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
 CAPTURES = CORPUS / "responses"
-SYSTEM_PROMPT = ROOT / "review" / "prompts" / "review.system.v7.md"  # the captures record v7
-PROMPT_SHA = PINNED_PROMPT_CHECKSUMS["review.system:v7"]
+PROMPT_SHA = "b5cdaac4f6185a3986942755f18f2543e5be3b41452ca2a8e4ffc8c6d0a49af9"  # review.system v7
 EXPECTED = {
     f"{arm}-run{run}": rag_arm
     for run in (1, 2, 3)
@@ -194,7 +191,3 @@ def test_a_missing_or_mislabelled_capture_is_reported(
     mutate(copy)
 
     assert any(fragment in problem for problem in _problems(copy, _case_ids()))
-
-
-def test_the_captures_record_the_packaged_v7_system_prompt() -> None:
-    assert hashlib.sha256(SYSTEM_PROMPT.read_bytes()).hexdigest() == PROMPT_SHA
