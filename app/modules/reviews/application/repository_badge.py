@@ -44,6 +44,15 @@ class RepositoryBadgeQueries(Protocol):
         ...
 
 
+class PullRequestBadgeQueries(Protocol):
+    async def latest_succeeded_pull_run(self, full_name: str, number: int) -> BadgeRun | None:
+        """The last succeeded run of this pull request on the one public repository.
+
+        ``None`` for every other case, the same as ``latest_succeeded_run``.
+        """
+        ...
+
+
 class GetRepositoryBadge:
     def __init__(self, queries: RepositoryBadgeQueries) -> None:
         self._queries = queries
@@ -53,11 +62,25 @@ class GetRepositoryBadge:
         full_name = f"{owner}/{repo}"
         if not is_github_repository_full_name(full_name):
             return BadgeStatus.NO_DATA
-        run = await self._queries.latest_succeeded_run(full_name)
-        if run is None:
-            return BadgeStatus.NO_DATA
-        verdict = run_verdict(
-            "succeeded", run.summary_only, run.published_severities, run.saved_result
-        )
         # No fallback to an older run: the badge shows the latest review or nothing.
-        return BadgeStatus.NO_DATA if verdict is None else _STATUS_OF_VERDICT[verdict]
+        return _status_of(await self._queries.latest_succeeded_run(full_name))
+
+
+def _status_of(run: BadgeRun | None) -> BadgeStatus:
+    if run is None:
+        return BadgeStatus.NO_DATA
+    verdict = run_verdict("succeeded", run.summary_only, run.published_severities, run.saved_result)
+    return BadgeStatus.NO_DATA if verdict is None else _STATUS_OF_VERDICT[verdict]
+
+
+class GetPullRequestBadge:
+    """The verdict of this pull request, not of the repository's latest run (#455)."""
+
+    def __init__(self, queries: PullRequestBadgeQueries) -> None:
+        self._queries = queries
+
+    async def execute(self, owner: str, repo: str, number: int) -> BadgeStatus:
+        full_name = f"{owner}/{repo}"
+        if number < 1 or not is_github_repository_full_name(full_name):
+            return BadgeStatus.NO_DATA
+        return _status_of(await self._queries.latest_succeeded_pull_run(full_name, number))

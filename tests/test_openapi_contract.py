@@ -1304,6 +1304,7 @@ def test_browser_contract_documents_auth_configuration_and_provider_failures() -
                 # Static public reads need no auth configuration.
                 if method in HTTP_METHODS and path not in {
                     "/api/badges/github/{owner}/{repo}.svg",
+                    "/api/badges/github/{owner}/{repo}/pulls/{number}.svg",
                     "/api/agent/instructions",
                 }:
                     assert "503" in operation["responses"], (method, path)

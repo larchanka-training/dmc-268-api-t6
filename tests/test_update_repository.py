@@ -140,8 +140,10 @@ def test_rag_on_in_effect_enables_rereads_and_then_commits() -> None:
         (RepositorySettingsChange(enabled=False), True),
         # The installation masks the toggle: an unavailable repository gets no build.
         (RepositorySettingsChange(rag_enabled=True), False),
+        # The description badge is a stored preference. It does not touch the RAG index.
+        (RepositorySettingsChange(pr_description_badge=True), True),
     ],
-    ids=["rag-enabled-absent", "rag-on-unavailable"],
+    ids=["rag-enabled-absent", "rag-on-unavailable", "pr-description-badge"],
 )
 def test_a_body_touches_the_index_only_when_rag_is_in_effect(
     change: RepositorySettingsChange, rag_in_effect: bool
