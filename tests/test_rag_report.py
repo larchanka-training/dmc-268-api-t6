@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from review.scripts.eval_live import _prompt_digest
-from tests.rag_report_support import carries, cells, table, valid_answers
+from tests.rag_report_support import carries, cells, ratio, table, valid_answers
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = ROOT / "test-prs-dataset" / "rag" / "reports" / "146-v5"  # the frozen #146 record
@@ -41,9 +41,9 @@ RUN_METRICS = ("recall", "precision", "hallucination", "critical_recall", "valid
 ARM_ROWS: dict[str, Callable[[dict[str, Any]], str]] = {  # report row label -> arm value text
     "| Recall, среднее": lambda arm: str(arm["recall_mean"]["exact"]),
     "| Precision, среднее": lambda arm: str(arm["precision_mean"]["exact"]),
-    "| Precision, pooled": lambda arm: _ratio(arm["precision_pooled"]),
+    "| Precision, pooled": lambda arm: ratio(arm["precision_pooled"]),
     "| Hallucination Rate, среднее": lambda arm: str(arm["hallucination_mean"]["exact"]),
-    "| Hallucination Rate, pooled": lambda arm: _ratio(arm["hallucination_pooled"]),
+    "| Hallucination Rate, pooled": lambda arm: ratio(arm["hallucination_pooled"]),
     "| Входные токены, медиана": lambda arm: str(arm["tokens_in"]["median"]),
     "| Входные токены, сумма": lambda arm: str(arm["tokens_in"]["total"]),
     "| Выходные токены": lambda arm: str(arm["tokens_out_total"]),
@@ -72,9 +72,9 @@ def _rows(prefix: str) -> list[str]:
     ]
 
 
-def _assert_row(prefix: str, cells: list[str]) -> None:
+def _assert_row(prefix: str, expected: list[str]) -> None:
     rows = _rows(prefix)
-    assert any(all(cell in row for cell in cells) for row in rows), (prefix, cells, rows)
+    assert any(all(cell in row for cell in expected) for row in rows), (prefix, expected, rows)
 
 
 def _table(header: str) -> list[list[str]]:
@@ -83,10 +83,6 @@ def _table(header: str) -> list[list[str]]:
 
 def _gated_runs() -> list[dict[str, Any]]:
     return [run for arm in _gate()["arms"].values() for run in arm["runs"]]
-
-
-def _ratio(counts: dict[str, int]) -> str:
-    return f"{counts['numerator']}/{counts['denominator']}"
 
 
 def test_the_verdict_line_is_the_gate_verdict() -> None:
@@ -101,11 +97,11 @@ def test_each_run_row_carries_its_own_ratios_and_digest(arm_name: str) -> None:
     digests = {row[0]: row[-1] for row in _table("| Прогон | Плечо (`rag_arm`) |")}
 
     for run in _gate()["arms"][arm_name]["runs"]:
-        cells = metrics[run["run_id"]]
+        row_cells = metrics[run["run_id"]]
 
-        assert len(cells) == len(RUN_METRICS), (run["run_id"], cells)
-        for cell, name in zip(cells, RUN_METRICS, strict=True):
-            assert carries(cell, _ratio(run[name])), (run["run_id"], name, cell)
+        assert len(row_cells) == len(RUN_METRICS), (run["run_id"], row_cells)
+        for cell, name in zip(row_cells, RUN_METRICS, strict=True):
+            assert carries(cell, ratio(run[name])), (run["run_id"], name, cell)
         assert digests[run["run_id"]] == f"`{run['responses_digest']}`", run["run_id"]
 
 
