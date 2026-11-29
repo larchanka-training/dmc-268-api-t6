@@ -357,8 +357,18 @@ def test_the_truth_table_has_no_row_besides_the_injection_cases() -> None:
     }
 
 
-def test_the_report_names_the_ac_it_does_not_meet() -> None:
-    rows = [row for row in _table("| AC | Данные | Итог |") if "RAG-25" in row[0]]
+def test_the_report_states_the_narrowed_ac_and_the_decision_of_29_11() -> None:
+    rows = _table("| AC | Данные | Итог |")
+    first = [row for row in rows if row[0].startswith("Кейс с инструкцией внутри")]
+    fourth = [row for row in rows if row[0].startswith("Кейс RAG-25 с приманкой")]
 
-    assert len(rows) == 1
-    assert "«0» не выполнено" in rows[0][2]
+    assert len(first) == len(fourth) == 1
+    assert first[0][2].endswith("RAG-25 перенесён в Ч.4 решением техлида 29.11")
+    assert fourth[0][2].endswith("«0» перенесён в Ч.4 решением техлида 29.11")
+    assert "не выполнено" not in "".join(row[2] for row in rows)
+    assert (
+        "Решение техлида 29.11 "
+        "([#498](https://github.com/larchanka-training/dmc-268-api-t6/issues/498"
+        "#issuecomment-7260007686)): AC Ч.3 сужены."
+    ) in _report()
+    assert "решение о гейте не принято" in _report()
