@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -698,6 +699,18 @@ def test_clean_case_fpr_is_undefined_without_an_interpretable_negative_case() ->
     assert empty["false_positive_rate"]["uninterpretable_negative_cases"] == 0
 
 
+def test_clean_case_fpr_counts_a_case_whose_only_truth_is_in_another_arm() -> None:
+    report = score_cases([_arm_case("none", [], truths=(RULE_MADE,))])
+
+    assert report["false_positive_rate"] == {
+        "method": "clean_case",
+        "flagged": 0,
+        "interpretable_negative_cases": 1,
+        "uninterpretable_negative_cases": 0,
+        "rate": 0.0,
+    }
+
+
 def test_review_time_averages_a_complete_eval_capture_and_not_a_partial_one() -> None:
     complete = score_cases([case(case_id="A", latency_ms=100), case(case_id="B", latency_ms=300)])
     partial = score_cases([case(case_id="A", latency_ms=100), case(case_id="B")])
@@ -770,3 +783,24 @@ def test_metric_lines_print_numerator_denominator_method_and_source() -> None:
         "Clean-case FPR: 100.0% (1/1) method=clean_case uninterpretable_negative_cases=1",
         "Mean review time: undefined (0/0) source=eval_capture",
     ]
+
+
+def test_eval_score_cli_prints_fpr_and_mean_time_from_the_capture(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from review.scripts.eval_score import main
+    from tests.test_eval_replay import finding as replay_finding
+    from tests.test_eval_replay import fixture_root, record, review_output
+
+    root = fixture_root(tmp_path, ("SEC-01", "CLEAN-01"))
+    record(
+        root,
+        {"SEC-01": review_output(findings=[replay_finding()]), "CLEAN-01": review_output()},
+    )
+
+    assert main(["--root", str(root)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "Clean-case FPR: 0.0% (0/1) method=clean_case" in lines
+    assert "Mean review time: undefined (0/0) source=eval_capture" in lines
+    assert not any("succeededAverageDurationSeconds" in line for line in lines)

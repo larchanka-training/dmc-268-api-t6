@@ -434,7 +434,8 @@ def main(argv: list[str] | None = None) -> int:
         help="capture directory (<root>/responses)",
     )
     args = parser.parse_args(argv)
-    from review.scripts.eval_replay import DEFAULT_ROOT, ReplayError, format_console, replay
+    from review.scripts.eval_replay import ReplayError, format_console, replay
+    from review.scripts.validate_dataset import DEFAULT_ROOT
 
     try:
         report = replay(
