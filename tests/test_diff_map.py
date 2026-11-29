@@ -18,6 +18,7 @@ from app.modules.reviews.application.diff_map import (
     build_diff_map,
     diagnostic_text,
     is_supported_path,
+    parse_incomplete_reasons,
     with_inventory_completeness,
 )
 from app.modules.reviews.application.prompt_builder import FileStatus, PullRequestMeta
@@ -444,3 +445,31 @@ def test_digest_tracks_every_incomplete_reason_and_updates_when_reasons_shrink()
     assert resolved_to_mismatch_only.file_list_complete is False
     assert resolved_to_mismatch_only.incomplete_reasons == ("file_count_mismatch",)
     assert resolved_to_mismatch_only.digest != both.digest
+
+
+@pytest.mark.parametrize(
+    ("diff", "complete"),
+    [
+        ({"incomplete_reasons": "unknown_line_counts"}, False),
+        ({"incomplete_reasons": [1]}, False),
+        ({"incomplete_reasons": ["made_up_reason"]}, False),
+        ({"incomplete_reasons": ["unknown_line_counts", "unknown_line_counts"]}, False),
+        ({"incomplete_reasons": ["unknown_line_counts"]}, True),
+        ({"incomplete_reasons": []}, False),
+    ],
+    ids=[
+        "non-list",
+        "non-str",
+        "unknown-reason",
+        "duplicate",
+        "non-empty-when-complete",
+        "empty-when-incomplete",
+    ],
+)
+def test_parse_incomplete_reasons_rejects_malformed_or_inconsistent_pins(
+    diff: dict[str, object], complete: bool
+) -> None:
+    assert parse_incomplete_reasons(diff, complete=complete) == (False, None)
+    # Without the key: complete diff yields (), incomplete yields None (legacy fallback).
+    assert parse_incomplete_reasons({}, complete=True) == (True, ())
+    assert parse_incomplete_reasons({}, complete=False) == (True, None)

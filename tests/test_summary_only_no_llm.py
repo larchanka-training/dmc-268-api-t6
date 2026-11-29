@@ -918,7 +918,7 @@ def test_a_masked_text_file_stays_excluded_for_each_summary_only_reason() -> Non
 
 
 @pytest.mark.parametrize(
-    ("rules", "collapsed_record", "expect_review"),
+    ("rules", "collapsed_record", "expected_reasons"),
     [
         (
             b"```review-ignore\nvendor/**\n```\n",
@@ -931,7 +931,7 @@ def test_a_masked_text_file_stays_excluded_for_each_summary_only_reason() -> Non
                 "diff": "",
                 "collapsed": True,
             },
-            True,
+            None,
         ),
         (
             b"```review-ignore\nother/**\n```\n",
@@ -944,7 +944,7 @@ def test_a_masked_text_file_stays_excluded_for_each_summary_only_reason() -> Non
                 "diff": "",
                 "collapsed": True,
             },
-            False,
+            ["unknown_line_counts"],
         ),
         (
             b"```review-ignore\nvendor/**\n```\n",
@@ -957,7 +957,7 @@ def test_a_masked_text_file_stays_excluded_for_each_summary_only_reason() -> Non
                 "diff": "",
                 "collapsed": True,
             },
-            False,
+            ["file_count_mismatch"],
         ),
     ],
     ids=["ignored", "unignored", "unsafe-rename-never-ignored"],
@@ -965,7 +965,7 @@ def test_a_masked_text_file_stays_excluded_for_each_summary_only_reason() -> Non
 def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_masks(
     rules: bytes,
     collapsed_record: dict[str, Any],
-    expect_review: bool,
+    expected_reasons: list[str] | None,
 ) -> None:
     import httpx
 
@@ -1054,8 +1054,9 @@ def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_mas
 
     asyncio.run(scenario())
     build = _context(trace)
-    if expect_review:
+    if expected_reasons is None:
         assert build["diff"]["file_list_complete"] is True
+        assert "incomplete_reasons" not in build["diff"]
         assert build["coverage"]["status"] == "complete"
         assert build["coverage"]["reviewed_files"] == 1
         assert build["coverage"]["exclusion_counts"] == {"ignored": 1}
@@ -1065,6 +1066,7 @@ def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_mas
         assert any(call.get("operation") == "review" for call in _calls(trace))
     else:
         assert build["diff"]["file_list_complete"] is False
+        assert build["diff"]["incomplete_reasons"] == expected_reasons
         assert build["status"] == "summary_only"
         assert build["reason"] == "diff_inventory_incomplete"
         _assert_no_model_call(trace)

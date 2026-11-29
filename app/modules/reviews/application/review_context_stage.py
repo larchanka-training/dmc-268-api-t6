@@ -165,6 +165,17 @@ def policy_summary(snapshot: PolicySnapshot) -> dict[str, Any]:
     }
 
 
+def _diff_pins(diff_map: DiffMap) -> dict[str, Any]:
+    """Inventory pin fields recorded in ``context.build`` responses."""
+    pins: dict[str, Any] = {
+        "diff_old_sha": diff_map.diff_old_sha,
+        "file_list_complete": diff_map.file_list_complete,
+    }
+    if diff_map.incomplete_reasons:
+        pins["incomplete_reasons"] = [reason.value for reason in diff_map.incomplete_reasons]
+    return pins
+
+
 def _with_live_base(diff: dict[str, Any], pr_base_sha: str | None) -> dict[str, Any]:
     """The traced ``diff`` with the live base of a PR that left its pinned base.
 
@@ -194,11 +205,8 @@ def context_summary(
     raw_diff: dict[str, Any] = {
         "digest": diff_map.digest,
         "files": len(diff_map.files),
-        "diff_old_sha": diff_map.diff_old_sha,
-        "file_list_complete": diff_map.file_list_complete,
+        **_diff_pins(diff_map),
     }
-    if diff_map.incomplete_reasons:
-        raw_diff["incomplete_reasons"] = [reason.value for reason in diff_map.incomplete_reasons]
     diff = _with_live_base(raw_diff, pr_base_sha)
     return {
         "status": payload.status.value,
@@ -917,14 +925,7 @@ class ReviewContextStage:
         """
         known: dict[str, Any] = {"digest": digest, "files": files}
         if diff_map is not None:
-            known |= {
-                "diff_old_sha": diff_map.diff_old_sha,
-                "file_list_complete": diff_map.file_list_complete,
-            }
-            if diff_map.incomplete_reasons:
-                known["incomplete_reasons"] = [
-                    reason.value for reason in diff_map.incomplete_reasons
-                ]
+            known |= _diff_pins(diff_map)
         response: dict[str, Any] = {
             "status": status.value,
             "reason": status.value if reason is None else reason,

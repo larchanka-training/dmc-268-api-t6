@@ -10,6 +10,8 @@ numbers.
 from __future__ import annotations
 
 import asyncio
+import json
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -19,12 +21,28 @@ from app.modules.reviews.application.diff_map import (
     ChangeType,
     DiffMap,
     DiffSide,
+    IncompleteReason,
     PatchState,
     RowKind,
     VcsProviderName,
+    build_diff_map,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, StoreDiffSnapshot
 from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
+from app.modules.reviews.application.prompt_builder import PullRequestMeta
+from app.modules.reviews.application.review_ignore import (
+    IgnoreMatcher,
+    apply_ignore,
+    parse_review_ignore,
+    resolve_unknown_line_counts,
+)
+from app.modules.reviews.application.run_coverage import (
+    CoverageStatus,
+    project_run_coverage,
+    read_context_coverage_pins,
+    restore_context_coverage,
+)
+from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsFile, VcsPullRequest
 
 _PATH = "src/q b/r.py"
 
@@ -131,24 +149,6 @@ def test_build_resolve_and_diff_map_from_snapshots_preserve_digest(
     ignore_rules: str,
     expected_reasons: tuple[str, ...],
 ) -> None:
-    import json
-
-    from app.modules.reviews.application.diff_map import IncompleteReason, build_diff_map
-    from app.modules.reviews.application.prompt_builder import PullRequestMeta
-    from app.modules.reviews.application.review_ignore import (
-        IgnoreMatcher,
-        apply_ignore,
-        parse_review_ignore,
-        resolve_unknown_line_counts,
-    )
-    from app.modules.reviews.application.run_coverage import (
-        CoverageStatus,
-        project_run_coverage,
-        read_context_coverage_pins,
-        restore_context_coverage,
-    )
-    from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsFile, VcsPullRequest
-
     repo_id = UUID(int=3)
     head = "a" * 40
     base = "b" * 40
@@ -226,9 +226,6 @@ def test_build_resolve_and_diff_map_from_snapshots_preserve_digest(
 
 
 def test_legacy_unknown_line_counts_false_keeps_exact_digest() -> None:
-    import json
-    from hashlib import sha256
-
     snapshot = DiffSnapshot(
         "src/app.py",
         "@@ -1 +1 @@\n-old\n+new",

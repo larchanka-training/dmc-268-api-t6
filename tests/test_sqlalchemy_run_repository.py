@@ -19,8 +19,12 @@ from app.common.infrastructure.db.enums import (
     SeverityThreshold,
 )
 from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.application.diff_map import IncompleteReason, VcsProviderName
+from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.list_runs import RunCursor
+from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
 from app.modules.reviews.infrastructure.run_repository import (
+    SqlAlchemyReviewOutputRepository,
     SqlAlchemyRunRepository,
     authorized_run,
 )
@@ -930,3 +934,131 @@ def test_sqlalchemy_run_repository_round_trips_unknown_line_counts_snapshots() -
     reloaded = asyncio.run(repository.get_run_diff(run_id))
     assert reloaded == [input_snapshot]
     assert reloaded is not None and reloaded[0].unknown_line_counts is True
+
+
+def test_get_post_processing_input_forwards_pinned_incomplete_reasons_over_snapshot_heuristic() -> (
+    None
+):
+    run_id = UUID(int=1)
+    repository_id = UUID(int=20)
+    head_sha = "c" * 40
+    base_sha = "b" * 40
+    post_input_row = (
+        [{"name": "Rule"}],
+        5,
+        SeverityThreshold.WARNING,
+        5,
+        SeverityThreshold.WARNING,
+        head_sha,
+        "group/repo",
+        "gitlab",
+    )
+    run_meta_row = (head_sha, base_sha, repository_id, 7, "gitlab")
+    diff_row = SimpleNamespace(
+        filename="vendor/lib.go",
+        patch=None,
+        blob_sha="d" * 40,
+        status="modified",
+        previous_filename=None,
+        additions=0,
+        deletions=0,
+        changes=0,
+        omission_reason=None,
+        review_patch=None,
+        summary_only=False,
+        unknown_line_counts=True,
+    )
+    pinned_diff_map = diff_map_from_snapshots(
+        snapshots=[
+            DiffSnapshot(
+                "vendor/lib.go",
+                None,
+                "d" * 40,
+                "modified",
+                additions=0,
+                deletions=0,
+                changes=0,
+                unknown_line_counts=True,
+            )
+        ],
+        provider=VcsProviderName.GITLAB,
+        repository_id=repository_id,
+        code_change_number=7,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        diff_old_sha=None,
+        file_list_complete=False,
+        incomplete_reasons=(IncompleteReason.FILE_COUNT_MISMATCH,),
+    )
+    context_row = (
+        {"head_sha": head_sha},
+        {
+            "diff": {
+                "digest": pinned_diff_map.digest,
+                "diff_old_sha": None,
+                "file_list_complete": False,
+                "incomplete_reasons": ["file_count_mismatch"],
+            },
+            "coverage": {
+                "version": 1,
+                "head_sha": head_sha,
+                "file_list_complete": False,
+                "diff_digest": pinned_diff_map.digest,
+            },
+        },
+        None,
+    )
+
+    class FakeScalarsResult:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def all(self) -> list[Any]:
+            return self._items
+
+    class MultiExecuteResult:
+        def __init__(
+            self, *, rows: list[tuple[Any, ...]] | None = None, scalars: list[Any] | None = None
+        ) -> None:
+            self._rows = rows or []
+            self._scalars = scalars or []
+
+        def one_or_none(self) -> tuple[Any, ...] | None:
+            return self._rows[0] if self._rows else None
+
+        def scalars(self) -> FakeScalarsResult:
+            return FakeScalarsResult(self._scalars)
+
+        def all(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    class MultiQueryFakeSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, statement: Any) -> MultiExecuteResult:
+            self.calls += 1
+            if self.calls == 1:
+                return MultiExecuteResult(rows=[post_input_row])
+            if self.calls == 2:
+                return MultiExecuteResult(scalars=[diff_row])
+            if self.calls == 3:
+                return MultiExecuteResult(rows=[context_row])
+            if self.calls == 4:
+                return MultiExecuteResult(rows=[run_meta_row])
+            return MultiExecuteResult()
+
+        async def scalar(self, statement: Any) -> Any:
+            return None
+
+    repository = SqlAlchemyReviewOutputRepository(
+        session=cast(AsyncSession, MultiQueryFakeSession())
+    )
+
+    post_input = asyncio.run(repository.get_post_processing_input(run_id))
+
+    assert post_input is not None
+    assert post_input.diff_map is not None
+    assert post_input.diff_map.file_list_complete is False
+    assert post_input.diff_map.incomplete_reasons == (IncompleteReason.FILE_COUNT_MISMATCH,)
+    assert post_input.diff_map.digest == pinned_diff_map.digest
