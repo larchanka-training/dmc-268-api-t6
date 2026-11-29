@@ -21,14 +21,19 @@ from app.modules.reviews.application.run_coverage import (
 )
 from app.modules.reviews.application.saved_review_result import read_saved_review_result
 from app.modules.reviews.application.vcs_diff import (
+    FetchedVcsReviewInput,
     FetchVcsReviewInput,
     PullRequestLocator,
     VcsFile,
 )
-from tests.clean_without_text_fakes import finalize
+from tests.clean_without_text_fakes import (
+    EmptyAdditionProvider,
+    OversizedBlobProvider,
+    fetch_gitlab_empty_added,
+    finalize,
+)
 from tests.installation_onboarding_fakes import provider_checkpoint
 from tests.run_coverage_fakes import code_snapshot, coverage, empty_snapshot
-from tests.test_clean_without_text import EmptyAdditionProvider, _fetch_gitlab_empty_added
 
 
 @pytest.mark.parametrize(
@@ -80,31 +85,7 @@ def test_seven_retained_causes_have_exact_summary_body_and_check_run_text(
     snapshot: DiffSnapshot,
     literal: str,
 ) -> None:
-    repository, _ = finalize(coverage([code_snapshot(), snapshot]))
-    expected = "Подтверждённых замечаний нет; Проверка неполная: " + literal + " (1)."
-    assert repository.response["summary"] == {
-        "problem": expected,
-        "done_well": "Проанализировано файлов с текстовыми изменениями: 1; исключено файлов: 0.",
-        "effort": "none",
-    }
-    assert expected in repository.body
-    result = read_saved_review_result(repository.response, head_sha="a" * 40, severities=())
-    assert result is not None
-    view = check_run_view(
-        CheckRunReport(
-            CheckRunTarget(17, "octo/repo", "a" * 40, UUID(int=213)),
-            "succeeded",
-            1,
-            verdict=result.verdict,
-            coverage_status=result.coverage.status.value,
-            saved_summary=result.summary,
-        )
-    )
-    assert view.summary == (
-        "critical: 0, high: 0, medium: 0, low: 0, info: 0\ninline: 0, в теле ревью: 0\n"
-        + expected
-        + "\nПроанализировано файлов с текстовыми изменениями: 1; исключено файлов: 0."
-    )
+    _assert_reason_summary_body_and_check_run(snapshot, literal)
 
 
 @pytest.mark.parametrize(
@@ -338,7 +319,11 @@ def _assert_reason_summary_body_and_check_run(
 ) -> None:
     repository, _ = finalize(coverage([code_snapshot(), snapshot]))
     expected = "Подтверждённых замечаний нет; Проверка неполная: " + literal + " (1)."
-    assert repository.response["summary"]["problem"] == expected
+    assert repository.response["summary"] == {
+        "problem": expected,
+        "done_well": "Проанализировано файлов с текстовыми изменениями: 1; исключено файлов: 0.",
+        "effort": "none",
+    }
     assert expected in repository.body
     result = read_saved_review_result(repository.response, head_sha="a" * 40, severities=())
     assert result is not None
@@ -352,23 +337,35 @@ def _assert_reason_summary_body_and_check_run(
             saved_summary=result.summary,
         )
     )
-    assert expected in view.summary
+    assert view.summary == (
+        "critical: 0, high: 0, medium: 0, low: 0, info: 0\ninline: 0, в теле ревью: 0\n"
+        + expected
+        + "\nПроанализировано файлов с текстовыми изменениями: 1; исключено файлов: 0."
+    )
+
+
+def _omitted_snapshot(
+    fetched: FetchedVcsReviewInput, expected_omissions: dict[str, str]
+) -> DiffSnapshot:
+    file = fetched.files[0]
+    omissions = {item.file.filename: item.reason.value for item in fetched.omissions}
+    assert omissions == expected_omissions
+    return DiffSnapshot(
+        file.filename,
+        file.patch,
+        file.blob_sha,
+        file.status,
+        file.previous_filename,
+        file.additions,
+        file.deletions,
+        file.changes,
+        omission_reason=omissions[file.filename],
+    )
 
 
 def test_oversized_blob_over_max_bytes_reaches_summary_body_and_check_run_text() -> None:
-    from app.modules.reviews.application.check_runs import RunProviderCheckpoint
-    from app.modules.reviews.application.vcs_diff import MAX_BLOB_BYTES
-
-    class _OversizedBlobProvider(EmptyAdditionProvider):
-        async def get_blob(
-            self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
-        ) -> bytes:
-            await checkpoint()
-            self.blob_requests.append(sha)
-            return b"x" * (MAX_BLOB_BYTES + 1)
-
     blob_sha = "f" * 40
-    provider = _OversizedBlobProvider(
+    provider = OversizedBlobProvider(
         files=(VcsFile("huge.bin", "modified", blob_sha, None, 0, 0, 0, None),)
     )
     fetched = asyncio.run(
@@ -378,39 +375,13 @@ def test_oversized_blob_over_max_bytes_reaches_summary_body_and_check_run_text()
             "b" * 40,
         )
     )
-    file = fetched.files[0]
-    omissions = {item.file.filename: item.reason.value for item in fetched.omissions}
-    assert omissions == {"huge.bin": "too_large"}
-    snapshot = DiffSnapshot(
-        file.filename,
-        file.patch,
-        file.blob_sha,
-        file.status,
-        file.previous_filename,
-        file.additions,
-        file.deletions,
-        file.changes,
-        omission_reason=omissions[file.filename],
-    )
+    snapshot = _omitted_snapshot(fetched, {"huge.bin": "too_large"})
     _assert_reason_summary_body_and_check_run(
         snapshot, "Превышен лимит размера, содержимое не проверено"
     )
 
 
 def test_gitlab_empty_added_reaches_empty_addition_summary_body_and_check_run_text() -> None:
-    fetched, _ = asyncio.run(_fetch_gitlab_empty_added(collapsed=False))
-    file = fetched.files[0]
-    omissions = {item.file.filename: item.reason.value for item in fetched.omissions}
-    assert omissions == {"pkg/__init__.py": "missing_patch"}
-    snapshot = DiffSnapshot(
-        file.filename,
-        file.patch,
-        file.blob_sha,
-        file.status,
-        file.previous_filename,
-        file.additions,
-        file.deletions,
-        file.changes,
-        omission_reason=omissions[file.filename],
-    )
+    fetched, _ = asyncio.run(fetch_gitlab_empty_added(collapsed=False))
+    snapshot = _omitted_snapshot(fetched, {"pkg/__init__.py": "missing_patch"})
     _assert_reason_summary_body_and_check_run(snapshot, "Нет подтверждения обычного пустого файла")

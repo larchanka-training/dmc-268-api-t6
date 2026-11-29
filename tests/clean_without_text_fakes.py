@@ -6,11 +6,16 @@ import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import TracebackType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+if TYPE_CHECKING:
+    import httpx
+
+from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.findings_post_processor import ProcessedReviewOutput
 from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
+from app.modules.reviews.application.prompt_builder import PullRequestMeta
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer
 from app.modules.reviews.application.review_output import (
     FindingPostProcessingInput,
@@ -23,9 +28,19 @@ from app.modules.reviews.application.store_review_output import (
     PublishingGuard,
     StoreReviewOutput,
 )
+from app.modules.reviews.application.vcs_diff import (
+    MAX_BLOB_BYTES,
+    FetchedVcsReviewInput,
+    FetchVcsReviewInput,
+    PullRequestLocator,
+    VcsFile,
+    VcsPullRequest,
+)
 from app.modules.reviews.application.verdict import SeverityThresholdValue
+from tests.installation_onboarding_fakes import provider_checkpoint
 from tests.review_output_fakes import InMemoryFinalization
 from tests.run_coverage_fakes import code_snapshot
+from tests.vcs_facts import EMPTY_BLOB_SHA
 from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 RUN_ID = UUID(int=213)
@@ -222,3 +237,113 @@ class _CheckpointRepository(Repository):
 
     async def lock_for_publishing(self, run_id: UUID) -> PublishingGuard:
         return replace(await super().lock_for_publishing(run_id), attempt=1)
+
+
+@dataclass
+class EmptyAdditionProvider:
+    files: tuple[VcsFile, ...]
+    blob_requests: list[str] = field(default_factory=list)
+
+    async def get_pull_request(
+        self, locator: PullRequestLocator, *, checkpoint: RunProviderCheckpoint
+    ) -> VcsPullRequest:
+        await checkpoint()
+        return VcsPullRequest(
+            locator,
+            "a" * 40,
+            "b" * 40,
+            PullRequestMeta(
+                "Add package",
+                None,
+                "octo",
+                "feature",
+                "main",
+                (),
+                len(self.files),
+                0,
+                0,
+                False,
+                False,
+            ),
+        )
+
+    async def get_diff(
+        self, pull_request: VcsPullRequest, *, checkpoint: RunProviderCheckpoint
+    ) -> tuple[VcsFile, ...]:
+        await checkpoint()
+        return self.files
+
+    async def get_blob(
+        self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
+    ) -> bytes:
+        await checkpoint()
+        self.blob_requests.append(sha)
+        return b""
+
+
+class OversizedBlobProvider(EmptyAdditionProvider):
+    """VCS fake returning one byte over ``MAX_BLOB_BYTES`` for blob fetches."""
+
+    async def get_blob(
+        self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
+    ) -> bytes:
+        await checkpoint()
+        self.blob_requests.append(sha)
+        return b"x" * (MAX_BLOB_BYTES + 1)
+
+
+async def fetch_gitlab_empty_added(
+    *, collapsed: bool
+) -> tuple[FetchedVcsReviewInput, list[httpx.Request]]:
+    import httpx
+
+    from app.modules.integrations.gitlab.infrastructure.run_http import GitLabRunHttp
+    from app.modules.reviews.infrastructure.gitlab_vcs import HttpGitLabVcsProvider
+    from tests.gitlab_http_fakes import Stream
+    from tests.test_gitlab_run_http import INPUT, POLICY, Credentials
+    from tests.test_gitlab_vcs import Router
+
+    router = Router()
+    router.canonical["changes_count"] = "1"
+    router.files = [
+        {
+            "old_path": "pkg/__init__.py",
+            "new_path": "pkg/__init__.py",
+            "new_file": True,
+            "deleted_file": False,
+            "renamed_file": False,
+            "diff": "",
+            "collapsed": collapsed,
+        }
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if "/repository/files/" in request.url.path:
+            router.requests.append(request)
+            return httpx.Response(
+                200,
+                headers={
+                    "X-Gitlab-Blob-Id": EMPTY_BLOB_SHA,
+                    "X-Gitlab-Size": "0",
+                    "X-Gitlab-Ref": INPUT.head_sha,
+                },
+                stream=Stream((b"",)),
+            )
+        if "/repository/blobs/" in request.url.path:
+            router.requests.append(request)
+            return httpx.Response(200, stream=Stream((b"",)))
+        return router.response(request)
+
+    async with GitLabRunHttp(
+        credentials=Credentials(),
+        origin_policy=POLICY,
+        transport=httpx.MockTransport(respond),
+    ) as http:
+        result = await FetchVcsReviewInput(
+            HttpGitLabVcsProvider(http=http),
+            checkpoint=provider_checkpoint,
+        ).execute(INPUT.locator, INPUT.head_sha, INPUT.base_sha)
+    assert all(request.url.host == "gitlab.com" for request in router.requests)
+    assert not any("/git/trees/" in request.url.path for request in router.requests)
+    blobs = [r for r in router.requests if "/repository/blobs/" in r.url.path]
+    return result, blobs
