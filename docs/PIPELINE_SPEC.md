@@ -186,11 +186,12 @@ review_input_incomplete/partial; такой файл исключается из
 Потеря changed patch на внутренней границе модели учитывается, даже если
 внешний контекст не изменился. Эти доверенные факты сохраняются через обе
 ветки возврата reflection до финализации и публикации без расширения
-LLM ReviewOutput. Технический drop unknown_path
-также понижает coverage до partial; lint/duplicate/severity drops сами по себе
-этого не делают. Остальные reflection coordinate drops, evidence_not_shown и
-verifier insufficient_context остаются за lifecycle #107/#130; их общее влияние
-на coverage не объявляется реализованным в #213.
+LLM ReviewOutput. Технические drops (`unknown_path`, `line_absent`,
+`cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`) и verifier
+`insufficient_context` также понижают coverage до partial; benign drops
+(`lint_pattern`, `duplicate`, `severity_threshold`, `contradicted`, `ignored_file`,
+а также `insufficient_context` внутри уже помеченного `summary_only`)
+сами по себе coverage не понижают.
 
 После #130 F1 worker собирает Reflection Pass; F2 seed активировал
 `review.system:v4`, а после #350 новые runs закрепляют общий v5, после #498 — v7, после #318 — v8. Snapshot-путь выбирается по
@@ -200,8 +201,8 @@ verifier insufficient_context остаются за lifecycle #107/#130; их о
 фактический fitted context и manifest принятого вызова, legacy — mapping.
 В обоих ответах факт потери changed patch передаётся доверенным внутренним
 carrier, сохраняется после unwrap и обеих веток Reflection Pass; JSON/schema
-ответа модели не расширяются. Остальные технические drops из целевого lifecycle
-#107/#130 не объявляются реализованными этим стыком.
+ответа модели не расширяются. Остальной полный #107/#130 (единый `FinalReviewResult`-DTO
+и общий run-owned `file_omissions`) не объявляется реализованным этим стыком.
 Coverage понижается до summary/effort/verdict/body и сохранения
 postprocess outcome. Supported blocking/attention сохраняются при partial;
 пустые/info findings дают null. Complete допускается только без причин неполноты;
@@ -342,6 +343,7 @@ Legacy main ещё включает too_large в порог; указанные 
 | Квалифицированный кандидат empty-added без принятого ordinary-file proof | Нет подтверждения обычного пустого файла |
 | Фактически отправленный changed patch опущен или усечён, review_input_incomplete | модель получила не весь patch |
 | Технический drop unknown_path | не удалось сопоставить замечание с доступным diff |
+| Технические drops `line_absent`, `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown` и verifier `insufficient_context` | не удалось подтвердить замечание в доступном контексте |
 
 Общие тексты причин (точные значения `REASON_TEXT`; специализированные случаи
 выше имеют приоритет, счётчики и завершающая точка добавляются при оформлении):
@@ -361,6 +363,7 @@ Legacy main ещё включает too_large в порог; указанные 
 | summary_only | краткий обзор без проверки всех строк |
 | review_input_incomplete | модель получила не весь patch |
 | unknown_path | не удалось сопоставить замечание с доступным diff |
+| line_absent, cross_hunk_range, anchor_not_visible, evidence_not_shown, insufficient_context | не удалось подтвердить замечание в доступном контексте |
 
 Метки оформления сводки и списка причин (не коды причин):
 
