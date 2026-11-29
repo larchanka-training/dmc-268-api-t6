@@ -335,8 +335,9 @@ def _assert_selection_contract(text: str) -> None:
     # v3 by default: the default legacy arm refuses the snapshot-path v4/v5 (eval_live.py).
     assert (
         "      review_prompt:\n"
-        '        description: "Review prompt: v3, or v4, v5, v7 or v8 (snapshot path: needs policy_arm '
-        'none, or valid or malicious with corpus rules; corpus rag needs v5, v7 or v8)"\n'
+        '        description: "Review prompt: v3, or v4, v5, v7 or v8 '
+        "(snapshot path: needs policy_arm none, or valid or malicious "
+        'with corpus rules; corpus rag needs v5, v7 or v8)"\n'
         "        required: false\n"
         "        type: choice\n"
         "        options:\n"
