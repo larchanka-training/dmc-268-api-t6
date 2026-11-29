@@ -117,6 +117,7 @@ from app.modules.reviews.application.policy_documents import (
     PolicyTreeEntry,
 )
 from app.modules.reviews.application.policy_snapshot import ExecutionProfile
+from app.modules.reviews.application.pr_description_badge import InsertPrDescriptionBadge
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import (
     ReviewRunProcessor,
@@ -193,6 +194,7 @@ from app.modules.reviews.infrastructure.conventions_unit_of_work import (
 )
 from app.modules.reviews.infrastructure.github_ci import HttpGitHubCurrentHeadCiProvider
 from app.modules.reviews.infrastructure.github_policy_source import GitHubPolicyDocumentSource
+from app.modules.reviews.infrastructure.github_pr_body import GitHubPullRequestBody
 from app.modules.reviews.infrastructure.github_pull_request_projection import (
     SqlAlchemyPullRequestProjectionUnitOfWork,
 )
@@ -221,6 +223,9 @@ from app.modules.reviews.infrastructure.no_ci_sweep_candidates import (
 from app.modules.reviews.infrastructure.policy_snapshot_unit_of_work import (
     UNPINNED_EXECUTION_PROFILE,
     SqlAlchemyPolicySnapshotUnitOfWork,
+)
+from app.modules.reviews.infrastructure.pr_description_badge_queries import (
+    SqlAlchemyPrDescriptionBadgeTargets,
 )
 from app.modules.reviews.infrastructure.provider_conventions import (
     ProviderConventionsModel,
@@ -517,9 +522,13 @@ type ProviderFactory = Callable[[ClaimedAttempt], ReviewWorkerProvider]
 
 
 def _validated_portal_url(value: str | None) -> str | None:
+    return _validated_http_base_url(value, "PORTAL_URL")
+
+
+def _validated_http_base_url(value: str | None, name: str) -> str | None:
     if not value:
         return None
-    error = "PORTAL_URL must be a valid absolute HTTP(S) base URL"
+    error = f"{name} must be a valid absolute HTTP(S) base URL"
     # urlsplit strips some raw whitespace/control characters before parsing.
     if any(mark in value for mark in "\\?#") or any(
         not char.isprintable() or char == " " for char in value
@@ -554,6 +563,7 @@ class WorkerSettings:
     github_private_key: str | None
     github_api_url: str
     portal_url: str | None
+    api_public_url: str | None = None
     heartbeat_file: Path | None = None
     llm: LlmSettings | None = None
     redis_url: str | None = None
@@ -596,6 +606,7 @@ class WorkerSettings:
             github_private_key=env.get("GITHUB_APP_PRIVATE_KEY") or None,
             github_api_url=env.get("GITHUB_API_URL", "https://api.github.com"),
             portal_url=portal_url,
+            api_public_url=_validated_http_base_url(env.get("API_PUBLIC_URL"), "API_PUBLIC_URL"),
             heartbeat_file=heartbeat_file(env),
             # Partly set LLM_* fails the start; none at all starts with a warning.
             llm=llm,
@@ -640,6 +651,7 @@ class GitHubAdapters:
     context_stage: (
         Callable[[ContextTrace | None, RunProviderCheckpoint], ReviewContextStage] | None
     ) = None
+    pull_bodies: GitHubPullRequestBody | None = None
 
 
 def execution_profile_of(llm: LlmSettings | None) -> ExecutionProfile:
@@ -819,6 +831,7 @@ def github_adapters(
         ),
         check_runs=GitHubCheckRunGateway(client=client, token_provider=tokens),
         reviews=GitHubPullRequestReviewGateway(client=client, token_provider=tokens),
+        pull_bodies=GitHubPullRequestBody(client=client, token_provider=tokens),
         eligibility=DetermineCiEligibility(
             candidates=SqlAlchemyEligibilityCandidateStore(session_factory),
             ci=HttpGitHubCurrentHeadCiProvider(client=client, token_provider=tokens),
@@ -928,6 +941,17 @@ def compose_worker_process(
     run_url = run_url_factory(settings.portal_url)
     lifecycle = partial(SqlAlchemyRunLifecycleUnitOfWork, session_factory)
     trace = TransactionalRunTrace(partial(SqlAlchemyRunTraceUnitOfWork, session_factory))
+    pr_badges = (
+        InsertPrDescriptionBadge(
+            targets=SqlAlchemyPrDescriptionBadgeTargets(session_factory),
+            github=github.pull_bodies,
+            trace=trace,
+            api_public_url=settings.api_public_url,
+            now=now,
+        )
+        if github is not None and github.pull_bodies is not None
+        else None
+    )
 
     async def pipeline(claimed: ClaimedAttempt) -> bool:
         checkpoint = AttemptCheckpoint(lifecycle, claimed.run_id, claimed.deadline, now)
@@ -1041,6 +1065,7 @@ def compose_worker_process(
             bitbucket_statuses=bitbucket.statuses if bitbucket is not None else None,
             check_runs=github.check_runs if github is not None else None,
             trace=trace,
+            pr_badges=pr_badges,
             run_url=run_url,
             now=now,
         ),
