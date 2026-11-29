@@ -36,8 +36,12 @@ from app.modules.reviews.application.conventions import (
     RepositoryFile,
     RepositorySnapshot,
 )
+from app.modules.reviews.application.diff_map import VcsProviderName, build_diff_map
 from app.modules.reviews.application.execute_review import ExecuteReviewRun, ReviewPromptInput
-from app.modules.reviews.application.findings_post_processor import summary_from_result
+from app.modules.reviews.application.findings_post_processor import (
+    FindingsPostProcessor,
+    summary_from_result,
+)
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, review_files_from_snapshots
 from app.modules.reviews.application.handle_review_run import ClaimedAttempt, DeliveryOutcome
 from app.modules.reviews.application.policy_snapshot import CallManifest
@@ -47,10 +51,13 @@ from app.modules.reviews.application.process_run import (
     RunConventionsInput,
     RunVcsInput,
 )
+from app.modules.reviews.application.prompt_budget import verify_provenance_pre_send_guard
 from app.modules.reviews.application.prompt_builder import (
+    PromptBuilder,
     PullRequestMeta,
     RepoConventions,
     ReviewContext,
+    file_block_id,
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass
 from app.modules.reviews.application.review_context import BuildReviewContext
@@ -58,10 +65,24 @@ from app.modules.reviews.application.review_context_stage import (
     EstimatedTokenCounter,
     ReviewContextStage,
 )
-from app.modules.reviews.application.review_output import NoModelAnswer
+from app.modules.reviews.application.review_output import (
+    EvidenceRef,
+    NoModelAnswer,
+    ReviewFinding,
+    ReviewFindingV2,
+    ReviewOutput,
+    ReviewSummary,
+    validate_v2_attribution,
+    validate_v2_coordinates,
+)
 from app.modules.reviews.application.run_coverage import CoverageItem, CoverageStatus, RunCoverage
 from app.modules.reviews.application.run_failures import RunSkipped
-from app.modules.reviews.application.vcs_diff import OmissionReason, VcsFile, VcsPullRequest
+from app.modules.reviews.application.vcs_diff import (
+    OmissionReason,
+    PullRequestLocator,
+    VcsFile,
+    VcsPullRequest,
+)
 from tests.execute_review_fakes import _AcceptingCheckpointPublisher
 from tests.test_prepare_policy_snapshot import Store, Uow
 from tests.test_review_context_stage import (
@@ -959,8 +980,7 @@ def test_a_snapshot_run_without_text_is_partial_without_summary_only_or_a_model_
     assert build["coverage"]["reason_counts"] == reasons
     assert build["coverage"]["exclusion_counts"] == exclusions
     assert outcome.stored and not any(row.summary_only for row in outcome.stored)
-    if len(files) == 1 and files[0].patch == "@@ -0,0 +0,0 @@":
-        assert outcome.stored[0].review_patch is None
+    assert all(row.review_patch is None for row in outcome.stored)
     assert [tool for tool, _, _ in outcome.trace.steps] == [
         "policy.load",
         "vcs.fetch_diff",
@@ -988,27 +1008,6 @@ def test_a_truncated_patch_with_rows_runs_review_with_l1_and_partial_coverage() 
 
 
 def test_truncated_patch_alongside_code_contributes_l1_hunks_and_body_only_findings() -> None:
-    from app.modules.reviews.application.diff_map import VcsProviderName, build_diff_map
-    from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
-    from app.modules.reviews.application.prompt_budget import verify_provenance_pre_send_guard
-    from app.modules.reviews.application.prompt_builder import (
-        PromptBuilder,
-        PullRequestMeta,
-        RepoConventions,
-        ReviewContext,
-        file_block_id,
-    )
-    from app.modules.reviews.application.review_output import (
-        EvidenceRef,
-        ReviewFinding,
-        ReviewFindingV2,
-        ReviewOutput,
-        ReviewSummary,
-        validate_v2_attribution,
-        validate_v2_coordinates,
-    )
-    from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsPullRequest
-
     truncated = _missing(3, "@@ -0,0 +1 @@\n+x\n")
     outcome = _run((_text(1), truncated), files_changed=2, version="v5")
     build = _context(outcome.trace)

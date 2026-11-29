@@ -858,9 +858,11 @@ class ReviewContextStage:
         """Record ``context.build`` and its ``context_payloads`` row for a backend result.
 
         Coverage none (technical skips only) and no-text partial both end the attempt after
-        this record and before RAG, the build and every model call (CVS §2.2). Stored
-        ``review_patch`` values (such as empty-hunk truncated rows) are cleared in the same
-        transaction as ``context_payloads`` so ``checked_paths`` never includes them.
+        this record and before RAG, the build and every model call (CVS §2.2). When a
+        payload store is attached, stored ``review_patch`` values (such as empty-hunk
+        truncated rows) are cleared in the same transaction as ``context_payloads`` so
+        ``checked_paths`` never includes them; a stage without a payload store records the
+        rows it already holds.
         """
 
         def summarize(rows: list[DiffSnapshot]) -> dict[str, Any]:

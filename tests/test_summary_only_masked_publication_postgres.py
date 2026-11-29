@@ -346,3 +346,90 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
             assert body["status"] == "succeeded"
             assert body["summaryOnly"] is summary_only
             assert body["verdict"] is None
+
+
+@pytest.mark.integration
+def test_empty_hunk_no_text_clears_review_patch_and_leaves_checked_paths_empty(env: Env) -> None:
+    async def exercise() -> None:
+        engine = env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        scope = AuthScope(42, (WS_A,))
+        head = "1" * 40
+        truncated_empty = DiffSnapshot(
+            "src/empty_hunk.py",
+            "@@ -0,0 +0,0 @@",
+            "d" * 40,
+            "modified",
+            None,
+            2,
+            0,
+            2,
+        )
+        try:
+            await _ready(factory)
+            await _seed(factory, _packaged())
+            async with factory.begin() as session:
+                await session.execute(
+                    text("UPDATE code_changes SET head_sha=:head WHERE id=:pr"),
+                    {"head": head, "pr": PR_NEW},
+                )
+                run_id = await _insert(session)
+                await session.execute(
+                    text(
+                        "UPDATE runs SET state='running', worker_id='worker', attempt=1, "
+                        "prompt_version_id=(SELECT id FROM prompt_versions "
+                        "WHERE key='review.system' AND version=5) WHERE id=:id"
+                    ),
+                    {"id": run_id},
+                )
+            async with SqlAlchemyRunProcessingUnitOfWork(factory) as processing:
+                stored = await StoreDiffSnapshot(processing.repository).execute(
+                    run_id=run_id,
+                    code_change_id=PR_NEW,
+                    head_sha=head,
+                    files=[truncated_empty],
+                    excluded=lambda item: is_generated_path(item.filename),
+                )
+                assert stored[0].review_patch == "@@ -0,0 +0,0 @@"
+                await processing.commit()
+
+            trace = TransactionalRunTrace(lambda: SqlAlchemyRunTraceUnitOfWork(factory))
+            stage = ReviewContextStage(
+                runs=SqlAlchemyRunRepository(factory, scope=scope),
+                checkpoint=checkpoint,
+                vcs=Vcs(head_sha=head, files_changed=1),
+                merge_base=Vcs(head_sha=head),
+                prepare_policy=PreparePolicySnapshot(
+                    uow_factory=lambda: SqlAlchemyPolicySnapshotUnitOfWork(
+                        factory, execution_profile=make_complete_execution_profile()
+                    ),
+                    source_factory=lambda _pins: Policy(),
+                ),
+                context_builder=lambda _run: BuildReviewContext(
+                    source=RevisionSource(), parser=Parser(), counter=EstimatedTokenCounter()
+                ),
+                trace=trace,
+                payloads=trace,
+                builtin_excluded=is_generated_path,
+            )
+            with pytest.raises(NoReviewableText):
+                await stage.run(run_id)
+
+            async with factory() as session:
+                row = await session.scalar(
+                    select(CodeChangeDiff).where(CodeChangeDiff.run_id == run_id)
+                )
+            assert row is not None
+            assert row.review_patch is None
+            assert row.summary_only is False
+
+            async with SqlAlchemyReviewOutputUnitOfWork(factory) as uow:
+                post_input = await uow.reviews.get_post_processing_input(run_id)
+            assert post_input is not None
+            assert "src/empty_hunk.py" not in post_input.checked_paths
+            assert post_input.checked_paths == frozenset()
+            assert post_input.summary_only is False
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
