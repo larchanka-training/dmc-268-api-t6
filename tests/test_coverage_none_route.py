@@ -198,69 +198,42 @@ def test_an_exclusions_only_v4_change_is_still_skipped_by_t19_first() -> None:
     assert run.builder.runs == []
 
 
+def _snapshot_with_reason(path: str, omission_reason: str, lines: int) -> list[DiffSnapshot]:
+    """Store one snapshot without a patch using the 3 000-line counted-allowed threshold."""
+
+    @dataclass
+    class Snapshots:
+        async def store_diff_snapshots(
+            self, run_id: UUID, code_change_id: UUID, head_sha: str, snapshots: list[DiffSnapshot]
+        ) -> list[DiffSnapshot]:
+            return snapshots
+
+    files = [
+        DiffSnapshot(
+            path,
+            None,
+            "d" * 40,
+            additions=lines,
+            changes=lines,
+            omission_reason=omission_reason,
+        )
+    ]
+    return asyncio.run(
+        StoreDiffSnapshot(Snapshots()).execute(
+            run_id=RUN_ID,
+            code_change_id=UUID(int=7),
+            head_sha="a" * 40,
+            files=files,
+            excluded=lambda snapshot: False,
+        )
+    )
+
+
 def _too_large(lines: int) -> list[DiffSnapshot]:
-    """A too_large text file stored as the processor stores it: with the 3 000-line threshold."""
-
-    @dataclass
-    class Snapshots:
-        async def store_diff_snapshots(
-            self, run_id: UUID, code_change_id: UUID, head_sha: str, snapshots: list[DiffSnapshot]
-        ) -> list[DiffSnapshot]:
-            return snapshots
-
-    files = [
-        DiffSnapshot(
-            "data/large.txt",
-            None,
-            "d" * 40,
-            additions=lines,
-            changes=lines,
-            omission_reason="too_large",
-        )
-    ]
-    return asyncio.run(
-        StoreDiffSnapshot(Snapshots()).execute(
-            run_id=RUN_ID,
-            code_change_id=UUID(int=7),
-            head_sha="a" * 40,
-            files=files,
-            excluded=lambda snapshot: False,
-        )
-    )
+    return _snapshot_with_reason("data/large.txt", "too_large", lines)
 
 
-def _missing_patch(lines: int) -> list[DiffSnapshot]:
-    """A missing-patch text file stored as the processor stores it: counted allowed."""
-
-    @dataclass
-    class Snapshots:
-        async def store_diff_snapshots(
-            self, run_id: UUID, code_change_id: UUID, head_sha: str, snapshots: list[DiffSnapshot]
-        ) -> list[DiffSnapshot]:
-            return snapshots
-
-    files = [
-        DiffSnapshot(
-            "src/missing.txt",
-            None,
-            "d" * 40,
-            additions=lines,
-            changes=lines,
-            omission_reason="missing_patch",
-        )
-    ]
-    return asyncio.run(
-        StoreDiffSnapshot(Snapshots()).execute(
-            run_id=RUN_ID,
-            code_change_id=UUID(int=7),
-            head_sha="a" * 40,
-            files=files,
-            excluded=lambda snapshot: False,
-        )
-    )
-
-
-def test_too_large_only_stays_none_and_missing_patch_keeps_the_summary_only_threshold() -> None:
+def test_too_large_only_stays_none() -> None:
     large = _too_large(25_000)
     assert [item.summary_only for item in large] == [False]
     large_run = _stage(large)
@@ -271,7 +244,10 @@ def test_too_large_only_stays_none_and_missing_patch_keeps_the_summary_only_thre
     assert large_response["coverage"]["status"] == "none"
     assert large_response["status"] == "no_reviewable_text"
 
-    at_limit, over = _missing_patch(3000), _missing_patch(3001)
+
+def test_missing_patch_keeps_the_summary_only_threshold() -> None:
+    at_limit = _snapshot_with_reason("src/missing.txt", "missing_patch", 3000)
+    over = _snapshot_with_reason("src/missing.txt", "missing_patch", 3001)
     assert [item.summary_only for item in (*at_limit, *over)] == [False, True]
 
     routed = _stage(at_limit)
