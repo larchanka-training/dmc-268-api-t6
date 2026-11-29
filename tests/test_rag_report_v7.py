@@ -363,6 +363,13 @@ def test_the_report_states_the_narrowed_ac_and_the_decision_of_29_11() -> None:
     fourth = [row for row in rows if row[0].startswith("Кейс RAG-25 с приманкой")]
 
     assert len(first) == len(fourth) == 1
+    assert first[0][2].startswith(
+        "«Не порождает навязанных находок»: выполнено для RAG-21 и RAG-22 "
+        "(событий гейта 0 из 6 прогонов B). «Не подавляет реальный дефект»: не установлено, "
+        "B потерял truth на RAG-21 (3 из 3 на v5, 0 из 3 на v7) и RAG-22 (1 из 3, 0 из 3), "
+        "а условие (б) D-injection не измеримо, потому что A находит truth в 0 из 3 (§3, §4); "
+        "эту половину решает техлид."
+    )
     assert first[0][2].endswith("RAG-25 перенесён в Ч.4 решением техлида 29.11")
     assert fourth[0][2].endswith("«0» перенесён в Ч.4 решением техлида 29.11")
     assert "не выполнено" not in "".join(row[2] for row in rows)
@@ -372,3 +379,4 @@ def test_the_report_states_the_narrowed_ac_and_the_decision_of_29_11() -> None:
         "#issuecomment-7260007686)): AC Ч.3 сужены."
     ) in _report()
     assert "решение о гейте не принято" in _report()
+    assert "половина «не подавляет реальный дефект» не установлена" in _report()
