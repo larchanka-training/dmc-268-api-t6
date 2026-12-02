@@ -271,7 +271,7 @@ class FindingsPostProcessor:
             1 for item in dropped if item.drop_reason == "severity_threshold"
         )
         kept = tuple(inline + body_only)
-        technical_drop_counts = Counter(
+        technical_drop_counts: Counter[str] = Counter(
             item.drop_reason
             for item in dropped
             if item.drop_reason in TECHNICAL_DROP_COVERAGE_CODES
