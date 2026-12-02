@@ -204,7 +204,8 @@ Environment `staging` перекрывает одноимённую repository v
 ### Installed GitLab — защищённая конфигурация и управление (#169)
 
 `GitLabRuntimeSettings` используется trusted CLI, webhook replay и review worker.
-Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и `GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission
+Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и
+`GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission
 нуждается только в БД и digest webhook secret; ключ расшифрования в API не требуется.
 
 | Переменная | Кто читает | Контракт |
