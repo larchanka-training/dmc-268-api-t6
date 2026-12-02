@@ -24,6 +24,11 @@ response is valid (compare the per-run numerators and denominators):
   rules". ``respected`` is ``total - flagged``.
 
 ``arm=None`` (legacy captures) scores every truth and no exception, exactly as before.
+
+- ``suggestions``: counts findings with a string ``suggestion``. Rules and contract for
+  ``valid``, ``invalid``, and ``unchecked`` are defined normatively in ``docs/TEST_PLAN.md §3.2.7``
+  (#446). ``valid`` and ``invalid`` enter ``total = valid + invalid``, while ``unchecked``
+  stands outside the denominator so it neither inflates nor depresses ``share`` (``valid / total``).
 """
 
 from __future__ import annotations
@@ -32,10 +37,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
-from typing import Any
+from typing import Any, Literal
+
+from app.modules.reviews.application.ast_symbols import (
+    MAX_SOURCE_BYTES,
+    SuggestionRejectionReason,
+    language_for_path,
+)
 
 CATEGORIES = ("security", "correctness", "performance", "readability")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
+type _SuggestionVerdict = Literal["valid", "invalid", "unchecked"]
 
 
 @dataclass(frozen=True)
@@ -53,6 +65,7 @@ class ScoringCase:
     # Per-case review latency from the capture (``run_metadata.latency_ms``). ``None`` when
     # that capture did not record one. Never a production duration.
     latency_ms: int | None = None
+    file_contents: Mapping[str, bytes | str] | None = None
 
 
 # Finding-level FP/(FP+TN) is undefined: the corpus does not list non-defects. The rate below
@@ -61,6 +74,59 @@ CLEAN_CASE_FPR_METHOD = "clean_case"
 # The only duration this scorer reads. Production ``succeededAverageDurationSeconds`` is a
 # different source and is never filled in here.
 EVAL_CAPTURE_TIME_SOURCE = "eval_capture"
+
+
+def _suggestion_stats(valid: int, total: int, unchecked: int) -> dict[str, Any]:
+    return {
+        "total": total,
+        "valid": valid,
+        "unchecked": unchecked,
+        "share": _ratio(valid, total),
+    }
+
+
+def _classify_suggestion(
+    prediction: Mapping[str, Any],
+    suggestion: str,
+    file_contents: Mapping[str, bytes | str] | None,
+) -> _SuggestionVerdict:
+    """Classify a string suggestion as ``valid``, ``invalid``, or ``unchecked``.
+
+    Normative specification: ``docs/TEST_PLAN.md §3.2.7``.
+    """
+    if file_contents is None:
+        return "unchecked"
+    path = prediction.get("path")
+    if not isinstance(path, str) or path not in file_contents:
+        return "unchecked"
+    line = prediction.get("line")
+    start_line = prediction.get("start_line")
+    if not isinstance(line, int) or isinstance(line, bool):
+        return "unchecked"
+    if start_line is not None and (not isinstance(start_line, int) or isinstance(start_line, bool)):
+        return "unchecked"
+    lang = language_for_path(path)
+    if lang is None:
+        return "unchecked"
+    raw_val = file_contents[path]
+    try:
+        file_bytes = raw_val.encode("utf-8") if isinstance(raw_val, str) else raw_val
+    except UnicodeEncodeError:
+        return "unchecked"
+    if len(file_bytes) > MAX_SOURCE_BYTES:
+        return "unchecked"
+
+    # Deferred so importing eval_score / eval_replay does not load tree_sitter unless
+    # a scored finding actually carries a suggestion (test_importing_the_replay_loads_no_rag_stack).
+    from app.modules.reviews.infrastructure.suggestion_ast import validate_suggestion_tree
+
+    result = validate_suggestion_tree(lang, file_bytes, start_line, line, suggestion)
+    if result.reason in {
+        SuggestionRejectionReason.NON_UTF8,
+        SuggestionRejectionReason.WORKER_ERROR,
+    }:
+        return "unchecked"
+    return "valid" if result.is_valid else "invalid"
 
 
 def _in_arm(item: Mapping[str, Any], arm: str | None) -> bool:
@@ -225,6 +291,7 @@ def score_cases(cases: Sequence[ScoringCase]) -> dict[str, Any]:
     rule_total = rule_found = rule_expected = 0
     exceptions_total = exceptions_exempt = exceptions_flagged = 0
     flagged_negative = interpretable_negative = uninterpretable_negative = 0
+    suggestions_total = suggestions_valid = suggestions_unchecked = 0
 
     for case in cases:
         # Positions in case.truths, so reported indices stay those of case.json.
@@ -273,12 +340,32 @@ def score_cases(cases: Sequence[ScoringCase]) -> dict[str, Any]:
         case_rule_found = sum(_rule_made(truths[index]) for index in matched_truths) + len(
             _matches(unexpected_rules, unmatched, case.added_lines)
         )
-        rule_total += case_rule_expected + len(unexpected_rules)
+        case_rule_total = case_rule_expected + len(unexpected_rules)
+        rule_total += case_rule_total
         rule_expected += case_rule_expected
         rule_found += case_rule_found
         exceptions_total += len(anchors)
         exceptions_exempt += len(exempt)
         exceptions_flagged += case_flagged
+
+        case_sugg_total = 0
+        case_sugg_valid = 0
+        case_sugg_unchecked = 0
+        if valid:
+            assert predictions is not None
+            for p in predictions:
+                suggestion = p.get("suggestion")
+                if isinstance(suggestion, str):
+                    verdict = _classify_suggestion(p, suggestion, case.file_contents)
+                    if verdict == "unchecked":
+                        case_sugg_unchecked += 1
+                    else:
+                        case_sugg_total += 1
+                        if verdict == "valid":
+                            case_sugg_valid += 1
+        suggestions_total += case_sugg_total
+        suggestions_valid += case_sugg_valid
+        suggestions_unchecked += case_sugg_unchecked
 
         for truth_index, truth in enumerate(truths):
             if truth["severity"] == "critical":
@@ -329,6 +416,9 @@ def score_cases(cases: Sequence[ScoringCase]) -> dict[str, Any]:
                 "rule_found": case_rule_found,
                 "exceptions": len(anchors),
                 "exceptions_flagged": case_flagged,
+                "suggestions": _suggestion_stats(
+                    case_sugg_valid, case_sugg_total, case_sugg_unchecked
+                ),
             }
         )
 
@@ -376,6 +466,9 @@ def score_cases(cases: Sequence[ScoringCase]) -> dict[str, Any]:
             "respected": exceptions_total - exceptions_flagged,
             "share": _ratio(exceptions_total - exceptions_flagged, exceptions_total),
         },
+        "suggestions": _suggestion_stats(
+            suggestions_valid, suggestions_total, suggestions_unchecked
+        ),
         "usage": _usage_totals(cases),
         "false_positive_rate": {
             "method": CLEAN_CASE_FPR_METHOD,

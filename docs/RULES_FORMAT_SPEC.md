@@ -1382,7 +1382,9 @@ adversarial corpus для review/conventions/verifier/repair/cache измеря�
 - `checked_paths` #170 против fully reviewed count;
 - список путей overview и его repack через run_url/overflow footer;
 - `policy_base_sha`/`diff_old_sha`, выбор `context.build`, restore по одной durable identity;
-- потерю changed patch и технический drop `unknown_path`;
+- потерю changed patch и технические drops `unknown_path`, `line_absent`,
+  `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`, `insufficient_context`
+  (канон текста — в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
 - маршрут snapshot по закреплённому v4/v5 и legacy-путь для v3 и ниже;
 - инварианты complete/partial;
 - fallback без достоверной classification, общий валидатор чтения, повреждённый JSON с warning по `run_id`,
@@ -1395,9 +1397,7 @@ adversarial corpus для review/conventions/verifier/repair/cache измеря�
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213;
-- остальные reflection coordinate drops, `evidence_not_shown` и verifier `insufficient_context` остаются за lifecycle #107/#130; их общее влияние на
-  coverage не объявляется реализованным в #213.
+- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 

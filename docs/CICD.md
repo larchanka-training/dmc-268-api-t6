@@ -80,11 +80,13 @@ flowchart TD
 
 **SYNC drift** — отдельный workflow `sync-drift.yml` (#270), не job `ci-cd.yml`: paths-фильтр нужен только ему. Срабатывает на PR, если изменились `.agents/**`, `.github/**` (весь каталог, который сканирует скрипт, сам workflow тоже) или `scripts/check_sync_drift.py`, и на каждый push в `main`; расписания нет; права `contents: read`. Ставит uv 0.12.11 и Python 3.13, как остальные джобы, и запускает скрипт через `uv run --no-project`: скрипт только на stdlib, окружение проекта не синхронизируется. Забирает `main` ui (`larchanka-training/dmc-268-ui-t6`, публичный, без токена) в `ui-main/` и сравнивает двумя шагами: `check_sync_drift.py markers` — побайтно все файлы под `.agents/` и `.github/` обоих репо со строкой `SYNC: mirrored in dmc-268-{ui,api}-t6/<путь>`, где `<путь>` — путь самого файла (цитата маркера в `.agents/README.md` и маркер внутри JSON не считаются); `check_sync_drift.py json-dirs` — `diff -r` JSON-путей без маркера из фразы «JSON files under … carry no marker» в sync map `.agents/README.md` обоих репо (каталоги целиком, включая `.jsonl` и `.diff`; `create-issue/examples/*/batch.json` — по файлам). Второй шаг идёт и после красного первого. Расхождение, файл только с одной стороны, каталог из sync map, которого нет ни в одном репо, — красный check `SYNC drift vs ui main` со списком файлов; sync map без этой фразы — тоже красный (exit 2). Источник — ui: между мержем PR в ui и копией в api check красный намеренно, это сигнал доделать копию, поэтому в required checks правил `main` он не входит. Порядок копирования — `.agents/README.md` § Sync map.
 
+**Markdown links** — отдельный workflow `md-links.yml` (#270, Ч.2), не job `ci-cd.yml`. Срабатывает на каждый PR — без paths-фильтра: перенос или удаление любого файла ломает ссылки на него, даже если PR не трогает `.md`, — и на каждый push в `main`; права `contents: read`. Ставит uv 0.12.11 и Python 3.13, как остальные джобы, и запускает `.github/scripts/check_md_links.py` через `uv run --no-project` (только stdlib). Скрипт — SYNC-копия из ui (`.agents/README.md` § Sync map): побайтное совпадение проверяет SYNC drift. Он читает отслеживаемые `*.md` в `docs/`, `.agents/`, `AGENTS.md` и `test-prs-dataset/README.md`: относительная ссылка вне кода должна вести на отслеживаемый файл или каталог, якорь на `.md` — на id заголовка, как его строит GitHub, или на `<a id>` / `<a name>`. Внешние URL не проверяются. Битая ссылка — красный check `Markdown links` со строками `путь:строка: цель: причина`; в required checks правил `main` он не входит.
+
 **Deploy prod** — workflow `deploy-prod.yml` (#308): ручной запуск с `main`, обязательный однострочный `reason`, права `contents: read`, `packages: read`. Job `deploy-prod` идёт в Environment `production`: нужен approve его ревьюера (порядок approve и lock `staging-deploy` — §5, п. 6). Выкатывает digest, который был под `:staging` при запуске; если тег сдвинулся до того, как job получил lock `staging-deploy`, — отказ (`Refused: …`), запустить заново. Свой project (§8.1); откат и итог — §5, п. 6.
 
 **Prod webhook outcome** — ручной workflow `prod-webhook-outcome.yml` (#308, staging — #574), только чтение: `workflow_dispatch` с `main`, обязательный `delivery_id` (GUID `X-GitHub-Delivery` из Recent Deliveries prod или staging App), `stack` — `prod` (по умолчанию) или `staging`, права `contents: read`, без Environment и без lock `staging-deploy`. Нужен, пока у команды нет SSH на курсовой VPS: по SSH (цель — тот же шаг **Resolve prod target**: staging работает на том же VPS, пока не задан `STAGING_HOST`) читает логи контейнеров `webhook-worker` проекта `dmc-268-api-prod` или `dmc-268-api-staging` за 168 часов и показывает в job summary только строки `GitHub webhook delivery <id> event=… status=…` этой доставки ([WEBHOOK_WORKER.md](WEBHOOK_WORKER.md)); пустой результат — доставка ещё не обработана, отложена, id неизвестен, либо контейнер пересоздан более поздним выкатом (его лог пропал). Ничего на хосте не меняет.
 
-**Live corpus evaluation** — ручной платный workflow `eval-live.yml` (`workflow_dispatch`, `contents: read`), не job `ci-cd.yml` и не required check: ключ — organization secret `AI_DMC268_T6` ([SECRETS.md](SECRETS.md)), группа concurrency `eval-live-eurouter` без отмены идущего прогона. Входы: `model`, `export_raw_responses`, `corpus` (`main`, `rules`, `rag`), `rag_arm` (`none` по умолчанию, `graph`), `policy_arm`, `review_prompt`. Для `corpus=rag` ([TEST_PLAN §3.5.1](TEST_PLAN.md#351-запись-replay-и-гейт-146)) шаг `Validate corpus` требует `policy_arm=none`, `review_prompt` с секцией retrieved (`v5` или `v7`, #498) и `rag_arm` `none` или `graph` и до платных шагов запускает `validate_dataset.py --final --profile rag`; `rag_arm=graph` при `main` и `rules` отказывает. Артефакты: `eval-live-<corpus>-<arm>-<run id>-<attempt>` и при `export_raw_responses` `eval-live-raw-…`; `<arm>` — `policy_arm`, для `rag` — `<policy_arm>-<rag_arm>` (`none-none` — плечо A, `none-graph` — B).
+**Live corpus evaluation** — ручной платный workflow `eval-live.yml` (`workflow_dispatch`, `contents: read`), не job `ci-cd.yml` и не required check: ключ — organization secret `AI_DMC268_T6` ([SECRETS.md](SECRETS.md)), группа concurrency `eval-live-eurouter` без отмены идущего прогона. Входы: `model`, `export_raw_responses`, `corpus` (`main`, `rules`, `rag`), `rag_arm` (`none` по умолчанию, `graph`), `policy_arm`, `review_prompt`. Для `corpus=rag` ([TEST_PLAN §3.5.1](TEST_PLAN.md#351-запись-replay-и-гейт-146)) шаг `Validate corpus` требует `policy_arm=none`, `review_prompt` с секцией retrieved (`v5`, `v7` или `v8`; #498, #318) и `rag_arm` `none` или `graph` и до платных шагов запускает `validate_dataset.py --final --profile rag`; `rag_arm=graph` при `main` и `rules` отказывает. Артефакты: `eval-live-<corpus>-<arm>-<run id>-<attempt>` и при `export_raw_responses` `eval-live-raw-…`; `<arm>` — `policy_arm`, для `rag` — `<policy_arm>-<rag_arm>` (`none-none` — плечо A, `none-graph` — B).
 
 ---
 
@@ -589,6 +591,8 @@ workflow до него уже меняет Compose-файлы и edge-прокс
 
 | Ревизия | Что удаляет downgrade | Что даёт повторный upgrade |
 |---|---|---|
+| `20261127_0070` (#614) | колонку `code_change_diffs.unknown_line_counts`: отметка collapsed GitLab-файлов с неизвестными счётчиками строк теряется | колонка появляется снова со значением `false`: прежние строки остаются с `false`, отметка collapsed-файлов прошлых run не восстанавливается |
+| `20261117_0069` (#550) | колонки `workspaces.status`, `deleted_at`, `deleted_by` и тип `workspace_status`: удалённые workspace со статусом `deleted` снова станут активными (`status = 'active'`, `deleted_at = NULL`). Стёртые при удалении строки `github_user_workspace_access` и аннулированный баланс в `credit_ledger` не восстанавливаются | создаёт колонки `status` (default `active`), `deleted_at`, `deleted_by`; удалённые ранее workspace остаются активными, их tombstone-статус не восстанавливается |
 | `20261114_0068` (#249) | таблицы `auth_agent_tokens` и `auth_agent_device_flows`: все выданные агентские токены и открытые device flow удаляются | создаёт пустые таблицы; прежние токены и открытые подтверждения не восстанавливаются |
 | `20261113_0067` (#435) | возвращает предикат `ix_run_actions_postprocess_run_index` к `review.postprocess`: чтение итогов `review.finalize` больше не использует этот частичный индекс; данные не теряются | индекс снова охватывает `review.finalize` и `review.postprocess`; обычный `CREATE INDEX` на время построения блокирует запись в `run_actions` |
 | `20261109_0066` (#435) | таблицу `final_review_results`: сохранённый итог анализа и неизменяемый план публикации каждого Run. Строки `runs`, `findings` и диагностические `run_actions` остаются | пустая таблица; утраченные итоги и планы не восстанавливаются |
@@ -645,7 +649,7 @@ installation_available`: `enabled=true` при `installation_available=false` с
 `20261027_0052`, ревизии `20261103_0053`–`20261104_0058` (#477),
 `20261106_0059` (#529), `20261106_0060` (#548), `20261106_0061` (#544),
 `20261109_0064` (#456), `20261109_0065`–`20261109_0066` и `20261113_0067` (#435),
-`20261114_0068` (#249); полный актуальный состав — таблица.
+`20261114_0068` (#249), `20261117_0069` (#550), `20261127_0070` (#614); полный актуальный состав — таблица.
 
 Более глубокий downgrade **до `20261007_0028`** дополнительно откатывает
 policy/context #136: ревизии `20261012_0030` и `20261011_0029`, их потери перечислены в
@@ -759,7 +763,7 @@ Checker печатает ровно один контролируемый verdic
 вывод или код безопасно отклоняется без печати сырых сообщений.
 
 Нижняя граница F1. Seed промптов любого образа оставляет активной старшую версию из БД,
-поэтому откат после F2 не снимает активность `review.system:v4` (с #350 — v5, с #498 — v7). Образ
+поэтому откат после F2 не снимает активность `review.system:v4` (с #350 — v5, с #498 — v7, с #318 — v8). Образ
 старше F1 (#328) не знает snapshot-пути и провёл бы runs с закреплённым v4 или v5 по
 legacy-пути с валидатором v1. Допуск по ревизии отклоняет такой образ, пока БД на
 `20261025_0040` или выше: эту ревизию образ не знает.
@@ -767,6 +771,10 @@ legacy-пути с валидатором v1. Допуск по ревизии �
 Нижняя граница #498 Ч.2. Образ старше неё не знает `review.system` v7 и так же провёл бы runs
 с закреплённым v7 по legacy-пути с валидатором v1. Допуск по ревизии такой откат не
 отклоняет: миграции у #498 Ч.2 нет.
+
+Нижняя граница #318. Образ старше неё не знает `review.system` v8 и так же провёл бы runs
+с закреплённым v8 по legacy-пути с валидатором v1. Допуск по ревизии такой откат не
+отклоняет: миграции у #318 нет.
 
 После успешного `up --wait` скрипт сразу сохраняет current/previous по manual/auto правилам,
 затем получает только имена env из работающих `api`, `worker` и
