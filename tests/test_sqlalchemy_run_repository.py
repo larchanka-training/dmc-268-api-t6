@@ -869,7 +869,6 @@ def test_prompt_input_without_repository_settings_preserves_the_all_fallback() -
     assert result.severity_threshold == "all"
 
 
-<<<<<<< HEAD
 def test_sqlalchemy_run_repository_round_trips_unknown_line_counts_snapshots() -> None:
     from app.modules.reviews.application.get_run_diff import DiffSnapshot
     from app.modules.reviews.infrastructure.models import CodeChangeDiff
