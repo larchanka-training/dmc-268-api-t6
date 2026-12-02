@@ -1393,7 +1393,7 @@ def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_mas
     import httpx
 
     from app.modules.integrations.gitlab.infrastructure.run_http import GitLabRunHttp
-    from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsProvider
+    from app.modules.reviews.application.vcs_diff import VcsProvider
     from app.modules.reviews.infrastructure.gitlab_vcs import HttpGitLabVcsProvider
     from tests.gitlab_run_fakes import INPUT, POLICY, Credentials, Router
 
