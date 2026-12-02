@@ -10,6 +10,8 @@ import pytest
 
 from app.modules.reviews.application.ast_symbols import MAX_SOURCE_BYTES
 from review.scripts.eval_score import ScoringCase, score_cases
+from tests.eval_replay_fakes import finding as replay_finding
+from tests.eval_replay_fakes import fixture_root, record, review_output
 from tests.swapi_fixtures import SWAPI_SUGGESTION_CASES
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -957,8 +959,6 @@ def test_eval_score_cli_prints_fpr_and_mean_time_from_the_capture(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from review.scripts.eval_score import main
-    from tests.test_eval_replay import finding as replay_finding
-    from tests.test_eval_replay import fixture_root, record, review_output
 
     root = fixture_root(tmp_path, ("SEC-01", "CLEAN-01"))
     record(
