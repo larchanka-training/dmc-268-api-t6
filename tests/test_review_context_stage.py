@@ -26,7 +26,12 @@ from app.modules.reviews.application.ast_symbols import (
 )
 from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.context_provenance import LineRange, SourceRef, SourceRole
-from app.modules.reviews.application.diff_map import DiffMap, DiffSide, VcsProviderName
+from app.modules.reviews.application.diff_map import (
+    DiffMap,
+    DiffSide,
+    IncompleteReason,
+    VcsProviderName,
+)
 from app.modules.reviews.application.execute_review import ExecuteReviewRun
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.graph_retriever import (
@@ -2284,3 +2289,46 @@ def test_context_trace_escapes_the_diagnostic_path_of_an_unsupported_name() -> N
         }
     ]
     assert payloads.rows == [(_RUN, build)]
+
+
+def test_context_summary_pins_incomplete_reasons_on_review_path() -> None:
+    diff_map = DiffMap(
+        schema_version=1,
+        parser_version="unified-hunks/v1",
+        provider=VcsProviderName.GITLAB,
+        repository_id=UUID(int=5),
+        code_change_number=7,
+        policy_base_sha=_BASE,
+        head_sha=_HEAD,
+        diff_old_sha=None,
+        file_list_complete=False,
+        incomplete_reasons=(IncompleteReason.FILE_COUNT_MISMATCH,),
+        files=(),
+        digest="d" * 64,
+    )
+    payload = ReviewContextPayload(
+        status=ContextStatus.REVIEW,
+        reason=None,
+        policy_snapshot_id=UUID(int=9),
+        policy_digest="p" * 64,
+        diff_digest="d" * 64,
+        blocks=(_block("b1", ContextLevel.L1, SourceRole.DIFF, 40),),
+        omissions=(),
+        imports=(),
+        levels_present=(ContextLevel.L1,),
+        reviewable_lines=1,
+        ignored_files=0,
+        tokens_used=40,
+    )
+
+    incomplete = context_summary(diff_map, payload)
+    assert incomplete["status"] == "review"
+    assert incomplete["diff"]["file_list_complete"] is False
+    assert incomplete["diff"]["incomplete_reasons"] == ["file_count_mismatch"]
+
+    complete = context_summary(
+        replace(diff_map, file_list_complete=True, incomplete_reasons=()),
+        payload,
+    )
+    assert complete["diff"]["file_list_complete"] is True
+    assert "incomplete_reasons" not in complete["diff"]

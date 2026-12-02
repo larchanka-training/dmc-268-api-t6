@@ -11,7 +11,10 @@ from importlib.resources import files
 from typing import Literal
 
 from app.modules.reviews.application.check_runs import summary_only_line
-from app.modules.reviews.application.coverage_schema import REASON_TEXT
+from app.modules.reviews.application.coverage_schema import (
+    REASON_TEXT,
+    TECHNICAL_DROP_COVERAGE_CODES,
+)
 from app.modules.reviews.application.diff_anchor import Anchor, AnchorRejection, resolve_anchor
 from app.modules.reviews.application.diff_map import DiffMap, is_supported_path
 from app.modules.reviews.application.review_output import (
@@ -277,10 +280,17 @@ class FindingsPostProcessor:
             1 for item in dropped if item.drop_reason == "severity_threshold"
         )
         kept = tuple(inline + body_only)
+        technical_drop_counts = Counter(
+            item.drop_reason
+            for item in dropped
+            if item.drop_reason in TECHNICAL_DROP_COVERAGE_CODES
+            and not (summary_only and item.drop_reason == "insufficient_context")
+        )
         coverage = finalize_run_coverage(
             coverage,
             incomplete_paths=incomplete_paths,
             unknown_path_count=sum(item.drop_reason == "unknown_path" for item in dropped),
+            technical_drop_counts=technical_drop_counts,
         )
         final_output = output.model_copy(
             update={

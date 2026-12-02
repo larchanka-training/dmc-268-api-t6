@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from app.modules.reviews.application.coverage_model import RunCoverage
-from app.modules.reviews.application.coverage_schema import CoverageItem, CoverageStatus
+from app.modules.reviews.application.coverage_schema import (
+    GLOBAL_TECHNICAL_DROP_CODES,
+    CoverageItem,
+    CoverageStatus,
+)
 
 
 def finalize_run_coverage(
@@ -13,6 +18,7 @@ def finalize_run_coverage(
     *,
     incomplete_paths: tuple[str, ...] = (),
     unknown_path_count: int = 0,
+    technical_drop_counts: Mapping[str, int] | None = None,
 ) -> RunCoverage:
     """Apply trusted send-scope and technical-drop evidence before result rendering."""
     reasons = list(coverage.reasons)
@@ -32,12 +38,20 @@ def finalize_run_coverage(
     if affected:
         reasons.extend(CoverageItem(path, "review_input_incomplete") for path in affected)
         counts["review_input_incomplete"] = counts.get("review_input_incomplete", 0) + len(affected)
+    drop_counts: dict[str, int] = dict(technical_drop_counts or {})
     if unknown_path_count:
+        drop_counts["unknown_path"] = drop_counts.get("unknown_path", 0) + unknown_path_count
+    applied_drops = {
+        reason: count
+        for reason, count in sorted(drop_counts.items())
+        if reason in GLOBAL_TECHNICAL_DROP_CODES and count > 0
+    }
+    for reason, count in applied_drops.items():
         # Raw candidate names may refer to ignored/private paths. A technical drop
         # is a global diagnostic, never an invented per-file classification.
-        reasons.extend(CoverageItem(None, "unknown_path") for _ in range(unknown_path_count))
-        counts["unknown_path"] = counts.get("unknown_path", 0) + unknown_path_count
-    if not affected and not unknown_path_count and reviewed == coverage.reviewed_files:
+        reasons.extend(CoverageItem(None, reason) for _ in range(count))
+        counts[reason] = counts.get(reason, 0) + count
+    if not affected and not applied_drops and reviewed == coverage.reviewed_files:
         return coverage
     return replace(
         coverage,

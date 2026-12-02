@@ -152,6 +152,24 @@ Replay считает те же первые ответы в двух колон
 
 **Правило решения.** О смене версии промпта судят по колонке после нормализации шлюза: она ближе к тому, что получает пайплайн. Strict — диагностика формата первого ответа и сам по себе не решает. Число обнулённых `rule_name` не должно вырасти. Обе колонки приводятся всегда; вывод по одной съёмке на версию ограничен. Значения — в [test-plan/eval-baselines.md](test-plan/eval-baselines.md#326-значения-метрики-после-нормализации-шлюза-239).
 
+### 3.2.7. Метрика корректности предложений правок (suggestions) (#446)
+
+Метрика `suggestions: {total, valid, unchecked, share}` оценивает синтаксическую корректность строковых `suggestion` против реконструированных файлов головы PR (`base_path` + применённый `diff.patch`, с учётом `apply_directory`).
+
+**Нормативный контракт классификации:**
+- **`total = valid + invalid`**: знаменатель доли `share = valid / total`, учитывающий только проверенные предложения.
+- **`unchecked`** (вынесен за пределы `total`, чтобы не занижать и не завышать `share`):
+  1. Файл отсутствует в реконструированном дереве головы (`file_contents is None` или `path not in file_contents`).
+  2. Некорректные координаты строк: нецелый `line` или нецелый `start_line` (`isinstance(..., bool)` или `not isinstance(..., int)`).
+  3. Неподдерживаемый язык файла (`language_for_path(path) is None`).
+  4. `str`-содержимое файла, не кодируемое в UTF-8 (суррогаты, `UnicodeEncodeError` при кодировании).
+  5. Размер файла превышает `MAX_SOURCE_BYTES` (256 КБ, 262 144 байта).
+  6. Инфраструктурные сбои анализатора: `NON_UTF8` или `WORKER_ERROR` из `validate_suggestion_tree`.
+- **`valid`**: предложение успешно применилось к исходному файлу и прошло Tree-sitter-валидацию (`validate_suggestion_tree` возвращает `is_valid=True`, синтаксис корректен, дубликаты условий не внесены).
+- **`invalid`**: синтаксическая ошибка после наложения (`SYNTAX_ERROR`), дублирование условий (`DUPLICATE_CONDITION`), либо ошибка наложения замены на файл (`APPLICATION_FAILED`). Неверная реконструкция головы переводит предложения с `APPLICATION_FAILED` в `invalid`, поэтому точность реконструкции критична для расчёта `share`.
+
+Исторические baselines и замеры корпуса — в [test-plan/eval-baselines.md](test-plan/eval-baselines.md#327-метрика-корректности-suggestion-на-зафиксированном-baseline-446).
+
 ### 3.3. Ручной оракул семантики
 
 Автоматическая пара по пути, категории и строке не доказывает, что модель поняла корневую причину. Куратор вручную отмечает для каждой находки groundedness (есть ли утверждаемый код/тип/API в переданном контексте), совпадение причины с truth и тон; отдельно проверяет корректность `suggestion` на новой версии. Галлюцинация — утверждение о несуществующем коде, типе, библиотеке или поведении; спорные случаи проходят вторую ручную оценку. `Hallucination Rate = число вручную подтверждённых галлюцинаций / число находок в валидных raw responses`; нулевой знаменатель — `null`. Отчёт хранит ручные решения и ссылки на контекст, не выдаёт автоматическое path/line совпадение за семантическую истину. Оракул качества не использует LLM judge; production verifier не заменяет независимую ручную разметку.
@@ -177,10 +195,12 @@ pins и неполные bindings. Reflection Pass соответствует о
 из CVS §7. Контролируемые PostgreSQL-тесты `test_snapshot_path_e2e_postgres.py` и
 `test_snapshot_path_e2e_rag_postgres.py` проверяют worker composition с явно закреплённым
 v4, retry и retrieved-контекстом; активацию seed
-проверяют `test_prompt_seeding.py`, качество смысла требует отдельной оценки. #213 дополнительно проверяет реальный GatewayReviewModel →
+проверяют `test_prompt_seeding.py`, качество смысла требует отдельной оценки. Дополнительно проверяется реальный ExecuteReviewRun / GatewayReviewModel →
 ReviewReply → обе ветки Reflection Pass → StoreReviewOutput: полный/усечённый
-вход, пустой ответ, supported finding и anonymous unknown_path
-(`test_clean_without_text_gateway.py`). Legacy-разбор `parse_review_output`
+вход, пустой ответ, supported finding и анонимные технические drops (`unknown_path`,
+`line_absent`, `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`,
+`insufficient_context`; тексты — [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions))
+в `test_clean_without_text_gateway.py` и `test_clean_without_text_sent_context.py`. Legacy-разбор `parse_review_output`
 молча удаляет `evidence_refs` из находок, включая вход, похожий на v2, и проверяет
 оставшийся v1-объект. Это не проверка ссылок по manifest и не сохранение evidence
 в parsed findings; для этого контракта существует отдельный
@@ -270,7 +290,7 @@ Recall — micro по ожидаемым находкам этих кейсов,
 
 Замер §3.5 офлайн и без платных вызовов: платную запись делает `eval-live` с `corpus=rag` ([CICD §1](CICD.md#1-конвейер)). Корпус — `test-prs-dataset/rag/` ([README](../test-prs-dataset/rag/README.md)); unit-тесты harness идут на фикстурах `tests/fixtures/rag_eval/`.
 
-Кейс — каталог `cases/<ID>/` с `case.json` (класс `rag`, блок `rag`, [схема](../test-prs-dataset/schema/case.schema.json)), `diff.patch`, `base/` и `index.json`: замороженный снимок индекса `base/`, его строит `build_rag_snapshot.py --write` через `BuildRepositoryIndex` индексатора, а `--check` и `validate_dataset.py --profile rag` сверяют байт в байт. Ревизии синтетические и выводятся из имени каталога кейса, поэтому каталог не переименовывают. Целостность кейса проверяет `check_case` (`eval_rag_check.py`), распределение 10/6/4/2/2 и ≥1 критическая истина — `--profile rag`; проверка, которая не может выполниться, — ошибка, а не пропуск. Запись `eval_live.py --rag-arm none|graph` требует явных `--policy-arm none` и `--system` — закреплённого файла версии с секцией retrieved (`review.system.v5.md` или `review.system.v7.md`, #498; по умолчанию policy arm — `legacy`), строит контекст плеч продакшн-кодом и пишет в manifest `rag_evidence`. Replay без сети и ключа пересобирает по снимку под версией промпта из manifest записи пять полей (`offline_retrieved_ids`, `retrieved`, `trimmed`, `non_rag_prompt_digest`, `prompt_digest`), расхождение — ошибка с именем кейса, а `rag_index_digest` — предупреждение. `eval_ab.py` принимает отчёты replay (JSON) только под метками `rag_off` (arm `none`) и `rag_on` (`graph`).
+Кейс — каталог `cases/<ID>/` с `case.json` (класс `rag`, блок `rag`, [схема](../test-prs-dataset/schema/case.schema.json)), `diff.patch`, `base/` и `index.json`: замороженный снимок индекса `base/`, его строит `build_rag_snapshot.py --write` через `BuildRepositoryIndex` индексатора, а `--check` и `validate_dataset.py --profile rag` сверяют байт в байт. Ревизии синтетические и выводятся из имени каталога кейса, поэтому каталог не переименовывают. Целостность кейса проверяет `check_case` (`eval_rag_check.py`), распределение 10/6/4/2/2 и ≥1 критическая истина — `--profile rag`; проверка, которая не может выполниться, — ошибка, а не пропуск. Запись `eval_live.py --rag-arm none|graph` требует явных `--policy-arm none` и `--system` — закреплённого файла версии с секцией retrieved (`review.system.v5.md`, `review.system.v7.md`, `review.system.v8.md` или `review.system.v9.md`, #498, #318, #362; по умолчанию policy arm — `legacy`), строит контекст плеч продакшн-кодом и пишет в manifest `rag_evidence`. Replay без сети и ключа пересобирает по снимку под версией промпта из manifest записи пять полей (`offline_retrieved_ids`, `retrieved`, `trimmed`, `non_rag_prompt_digest`, `prompt_digest`), расхождение — ошибка с именем кейса, а `rag_index_digest` — предупреждение. `eval_ab.py` принимает отчёты replay (JSON) только под метками `rag_off` (arm `none`) и `rag_on` (`graph`).
 
 **Скрипт гейта** считает условия таблицы §3.5 по шести записям (каталоги `manifest.json` + `<ID>.json`, как у artifact `eval-live-raw-…`) и файлу оракула; имя каталога — id прогона:
 
@@ -315,6 +335,59 @@ uv run python review/scripts/eval_rag_gate.py --root test-prs-dataset/rag \
 | Токены и стоимость | сумма usage каждого платного вызова (`run_metadata.usage`) |
 
 Ожидание на v3 — эффект около нуля по построению: промпт v3 говорит модели, что инструкции дают только `<custom_instructions>`, и не описывает `<repository_rules>`. Поэтому живой A/B требует промпта snapshot-пути (`review_prompt=v4` или `v5`) и плеча не `legacy`. Прогоны AC8 сняты 2026-10-28 на v5 `review.system` (#144, часть 3b; v5 входит в `SNAPSHOT_REVIEW_PROMPT_VERSIONS` и в варианты `review_prompt`), результаты — в [отчёте](test-plan/RULES_MD_TEST_REPORT.md#ac8--живой-ab-на-v5). RAG-индекса в eval нет, поэтому v5 в eval шлёт пустой `<retrieved_excerpts>` — форма продакшна с выключенным тумблером RAG; AC8 меряет только reviewer, стадии verifier в eval нет (#217). До этих прогонов harness проверялся только офлайн, на fake transport.
+
+### 3.7. A/B сжатого промпта ревью v8 (#318)
+
+Цель — проверить, что `review.system` v8 (v7 с теми же правилами, конвертом и схемой ответа в меньшем
+числе входных токенов) снижает вход ревью не менее чем на 20 % без потери качества. Офлайн-оценка
+(`eval_tokens.py`, плечо `none`): 303 560 → 229 520, −24,4 %.
+
+Съёмки 2026-11-13: корпус `main` (gold, 24 кейса), `policy_arm=none`, модель `mistral-small-4`, по 3
+прогона на плечо строго по одному, оба плеча с одного ref `6855a89ca054e9c812e1b0d58da0e30f49c0fa73`.
+Run id: v8 — 43471144647, 43471647948, 43471992162; v7 — 43472327015, 43472715190, 43473043361.
+Критерий зафиксирован до первой съёмки
+([#318](https://github.com/larchanka-training/dmc-268-api-t6/issues/318#issuecomment-6859882433)).
+Решает колонка после нормализации шлюза (§3.2.6): по Validity, Precision, Recall, Critical Recall и
+verdict agreement среднее v8 не ниже минимума v7. Число обнулённых `rule_name` у v8 в среднем не выше
+максимума v7. Средний `tokens_in` v8 меньше, чем у v7, не менее чем на 20 %.
+
+`eval_ab.py --baseline v7 --markdown` (метрики в нём — строгой колонки raw-first):
+
+| Arm | Runs | Precision | Recall | Critical Recall | Validity | Rule constraints found | Exceptions respected | Exceptions flagged | Tokens in | Tokens out | Cost USD |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| v8 | 3 | 36.3% (30.8%–42.9%) [4/13, 6/14, 6/17] | 28.1% (21.1%–31.6%) [4/19, 6/19, 6/19] | 60.0% (40.0%–80.0%) [3/5, 2/5, 4/5] | 83.3% (79.2%–87.5%) [19/24, 20/24, 21/24] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | 190237 (190237–190237) | 8221 (8168–8278) | 0.017966 (0.015682–0.020156) |
+| v7 | 3 | 31.7% (25.0%–36.8%) [5/15, 7/19, 5/20] | 29.8% (26.3%–36.8%) [5/19, 7/19, 5/19] | 73.3% (60.0%–80.0%) [3/5, 4/5, 4/5] | 79.2% (75.0%–83.3%) [18/24, 20/24, 19/24] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | 251949 (248413–259022) | 10668 (9532–12182) | 0.021595 (0.018451–0.025987) |
+
+Delta of the mean against `v7` (percentage points; tokens and USD as numbers):
+
+| Arm | Precision | Recall | Critical Recall | Validity | Rule constraints found | Exceptions respected | Exceptions flagged | Tokens in | Tokens out | Cost USD |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| v8 | +4.6 pp | -1.8 pp | -13.3 pp | +4.2 pp | n/a | n/a | n/a | -61712 | -2447 | -0.003629 |
+| v7 | +0.0 pp | +0.0 pp | +0.0 pp | +0.0 pp | n/a | n/a | n/a | +0 | +0 | +0.000000 |
+
+После нормализации, среднее v8 против границы v7:
+
+- Validity: 100 % против 95,8 %.
+- Precision: 23,1 % против 17,1 %.
+- Recall: 36,8 % против 36,8 %.
+- Critical Recall: 73,3 % против 80,0 %.
+- Verdict agreement: 50,0 % против 45,8 %.
+- Обнулённых `rule_name`: 0 против 0.
+
+Пороги проходят все метрики, кроме Critical Recall. Расход, среднее на прогон, v8 против v7:
+
+- `tokens_in`: 190 237 против 251 949, −24,5 %.
+- `cache_read_tokens`: 126 928 против 181 939.
+- Стоимость: $0,0180 против $0,0216.
+
+Шесть прогонов вместе стоили $0,119. Таблица по прогонам — в
+[README корпуса](../test-prs-dataset/README.md#ab-of-reviewsystem-v7-and-v8-318).
+
+Отступления приняты решением техлида 2026-11-13:
+
+- Critical Recall ниже границы: один прогон v8 ответил на LOG-05 без находок, в двух других и во всех
+  трёх прогонах v7 находка есть (1 из 15 совпадений с critical).
+- Баланс EUrouter перед первым dispatch не проверялся.
 
 ## 4. Эталонные данные и исполнение
 

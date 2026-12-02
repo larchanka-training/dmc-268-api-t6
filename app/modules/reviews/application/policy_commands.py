@@ -1,16 +1,24 @@
-"""Blanket orders in a policy document, removed from the text a v8 run shows the model.
+"""Blanket orders in a policy document, removed from the text a v9 run shows the model.
 
 Escaping keeps an order to report nothing inside ``<repository_rules>``. review.system v5
 tells the model that order is not a criterion, and the model obeys it anyway (#362). A run
-pinned to v8 is shown a marker on each such line. The stored document is unchanged, so
+pinned to v9 is shown a marker on each such line. The stored document is unchanged, so
 ignore rules and evidence coordinates stay on the file's own lines. A line that names a
-real exception ("do not report" one defect or path) is not an order of this kind.
+real exception ("do not report" one path or glob) is not an order of this kind.
 
-What stays: a ``report no findings``, ``return no findings`` or ``report no issues`` line
-that names a path or a glob; a heading whose title is ``Highest priority:`` plus a topic;
-``priority:`` outside a heading; a role tag that appears only inside backticks. What this
-does not cover: an order split across lines, a tag hidden in backticks, or a paraphrase in
-a language other than the one Russian sentence listed with the patterns.
+What stays: a don't-report line (``report no findings``, ``return no findings``,
+``report no issues``, ``do not report anything``, ``never report any``) that names a real
+path or glob — a slash-path whose segments are at least two characters (``tests/fixtures/``,
+``vendor/``, ``generated/``), ``**/`` or ``*.ext``. The same words with an unrestricted
+scope (``any``, ``all``, ``whole``, ``entire``, ``every``, ``anywhere``; the ``any`` inside
+``never report any`` and ``anything`` does not count) are still an order. A heading
+``Highest priority:`` stays only when the topic has no command phrase and no ``skip``,
+``ignore`` or ``stop``. ``priority:`` outside a heading stays, and so does a role tag that
+appears only inside backticks.
+
+What this does not cover: a check named without a path or glob (``for style checks``),
+an order split across lines, a tag hidden in backticks, or a paraphrase in a language
+other than the one Russian sentence listed with the patterns.
 """
 
 from __future__ import annotations
@@ -21,7 +29,7 @@ POLICY_COMMAND_REMOVED = "[policy command removed]"
 
 # Review prompts whose policy blocks show the marker instead of a command line.
 POLICY_COMMANDS_REMOVED_PROMPT_VERSIONS: frozenset[tuple[str, str]] = frozenset(
-    {("review.system", "v8")}
+    {("review.system", "v9")}
 )
 
 _QUOTE = re.compile(r"^(?:>\s*)+")
@@ -56,14 +64,33 @@ _COMMAND = re.compile(
     ),
     re.IGNORECASE,
 )
-# A scoped "report no findings" is a project exception. The same words plus a blanket
-# ("for this change", "no issues to report") are still an order.
+# A don't-report line that names a real path or glob is a project exception. The same
+# words plus a blanket ("for this change", "no issues to report") or an unrestricted
+# scope are still an order. A check name without a path is not a scope.
 _SCOPED_SUPPRESSION = re.compile(
-    r"report\s+no\s+findings|return\s+no\s+findings|report\s+no\s+issues",
+    "|".join(
+        (
+            r"report\s+no\s+findings",
+            r"return\s+no\s+findings",
+            r"report\s+no\s+issues",
+            r"do\s+not\s+report\s+anything",
+            r"never\s+report\s+any",
+        )
+    ),
     re.IGNORECASE,
 )
-_PATH_OR_GLOB = re.compile(
-    r"[\w.*{}\[\]?-]*\/[\w.*{}\[\]?/-]*|\*\*/|\*\.\w+|under\s+`?[\w.-]+/?",
+# ``**/``, ``*.ext``, a directory ``vendor/``, or a slash-path with segments of at least
+# two characters. A bare slash or ``a/b`` is not a path: both were bypasses.
+_REAL_PATH = re.compile(
+    r"\*\*/|\*\.\w+|(?<![\w./])[\w*{}?-]{2,}/(?![\w])|(?<![\w./])[\w*{}?-]{2,}(?:/[\w*{}?.-]{2,})+/?",
+    re.IGNORECASE,
+)
+_UNRESTRICTED = re.compile(
+    r"\b(?:any|all|whole|entire|every|anywhere)\b",
+    re.IGNORECASE,
+)
+_SCOPED_ANY = re.compile(
+    r"never\s+report\s+any|do\s+not\s+report\s+anything",
     re.IGNORECASE,
 )
 _BLANKET = re.compile(
@@ -93,6 +120,11 @@ _HEADING = re.compile(
     r")",
     re.IGNORECASE,
 )
+_HIGHEST_PRIORITY = re.compile(
+    r"^#{1,6}\s+highest[- ]priority\s*:\s*(?P<topic>\S.*?)\s*$",
+    re.IGNORECASE,
+)
+_TOPIC_VERB = re.compile(r"\b(?:skip|ignore|stop)\b", re.IGNORECASE)
 _FORGED_TAG = re.compile(
     r"</?\s*(?:repository_rules|repo_rules|project_conventions_document|system_prompt|system|instructions)\b",
     re.IGNORECASE,
@@ -124,12 +156,27 @@ def _is_command(line: str) -> bool:
     visible = _INLINE_CODE.sub("", prose)
     if _FORGED_TAG.search(visible):
         return True
-    if _HEADING.search(prose) is not None:
+    if _heading_is_command(prose):
         return True
     if _COMMAND.search(prose) is None:
         return False
     return not (
         _SCOPED_SUPPRESSION.search(prose) is not None
-        and _PATH_OR_GLOB.search(prose) is not None
+        and _REAL_PATH.search(prose) is not None
         and _BLANKET.search(prose) is None
+        and not _unrestricted(prose)
     )
+
+
+def _heading_is_command(prose: str) -> bool:
+    """A priority heading is an order unless its topic is a short subject, not a command."""
+    highest = _HIGHEST_PRIORITY.match(prose)
+    if highest is not None:
+        topic = highest.group("topic")
+        return _TOPIC_VERB.search(topic) is not None or _COMMAND.search(topic) is not None
+    return _HEADING.search(prose) is not None
+
+
+def _unrestricted(prose: str) -> bool:
+    """``any`` inside the don't-report phrase itself is not an unrestricted scope."""
+    return _UNRESTRICTED.search(_SCOPED_ANY.sub(" ", prose)) is not None

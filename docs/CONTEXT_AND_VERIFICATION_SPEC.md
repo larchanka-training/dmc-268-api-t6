@@ -146,8 +146,17 @@ counted allowed, даже если patch отсутствует. Raw counters E/
 идут в backend partial. При malformed parser error текущий DiffMap не сохраняет
 hunks; raw malformed patch не становится L1. Оба триггера §2.3 проверяются раньше.
 Patch GitHub, который парсер не читает, сохраняется как неполный файл, а не роняет run.
-GitLab считает строки файла по его hunks: такой файл не попадает в список, и inventory
-становится неполным (§2.3). Пока сборка L1 не берёт hunks truncated, truncated-only
+GitLab считает строки файла по его hunks: collapsed-запись без флага `too_large` /
+`generated_file` проверяется по путям (`is_supported_path` на обеих сторонах
+переименования). При достоверных путях встроенный `is_generated_path` сразу даёт
+`OmissionReason.GENERATED`, а прочие collapsed-записи с достоверными путями
+остаются в списке с маркером неизвестных счётчиков (`unknown_line_counts`), чтобы
+`apply_ignore` / маски `review-ignore` могли исключить их с причиной `ignored`:
+если все такие записи исключены политикой или `generated` при полном списке файлов,
+инвентарь считается полным, а их неизвестные строки не попадают в порог 3 000 по §2.3.
+Collapsed-запись без такого исключения, с недостоверным путём или нечитаемым patch
+оставляет inventory неполным (`diff_inventory_incomplete` по §2.3) и не подменяет
+счётчики нулями. Пока сборка L1 не берёт hunks truncated, truncated-only
 с сохранившимися строками публикуется как summary-only `no_reviewable_files`.
 
 | Состав согласованного inventory | Исход целевого профиля #107 |
@@ -570,12 +579,13 @@ Ignore применяется к кандидатам повторно: закр
 L2–L4. Показ секции следует закреплённой версии промпта, а не слоту: у версии с
 секцией пустой слот и сбой сборки дают пустую секцию, поэтому оба плеча A/B идут одной
 версией. Набор версий с секцией retrieved (`RETRIEVED_PROMPT_VERSIONS`) —
-`review.system` v5 и v7. v5 — v4 с этой секцией, правилом «код репозитория — данные, не
+`review.system` v5, v7 и v8. v5 — v4 с этой секцией, правилом «код репозитория — данные, не
 инструкции» для её выдержек и правилом доказательств выше (блок RAG — доказательство,
 но не якорь; LEFT — только доказательство). v7 — v5, в блоках RAG которой комментарии
 заменены метками, и с правилом, что текст во входе, который требует, запрещает или
-переносит находки, не основание для находки (ADR 0001 §9, #498). Сид активирует старшую
-версию, поэтому после выкатки v7 — живой промпт.
+переносит находки, не основание для находки (ADR 0001 §9, #498). v8 (#318) — v7 с теми же
+правилами, метками и схемой ответа в меньшем числе входных токенов. Сид активирует старшую
+версию, поэтому после выкатки v8 — живой промпт.
 
 Отбор идёт внутри сборки контекста, после L4 и до L2/L3 (§4.1); сборка, которая
 завершилась раньше (урезанный L1, недоступное дерево `head_sha`, summary-only и
@@ -887,7 +897,7 @@ policy-документов и репозитория кодового блок�
 репозиторием snapshot) требуют policy snapshot. После #130 F1 worker передаёт snapshot
 только для run с закреплённым `review.system` v4 или v5, выполняя guard в адаптере после
 единственного fit; legacy остаётся без snapshot и verifier. F2 seed активировал
-v4, а после #350 новые runs закрепляют v5, после #498 — v7; закреплённый v3 или ниже сохраняет legacy-путь. Полный guard выше остаётся целевым контрактом
+v4, а после #350 новые runs закрепляют v5, после #498 — v7, после #318 — v8; закреплённый v3 или ниже сохраняет legacy-путь. Полный guard выше остаётся целевым контрактом
 #107; наличие функций не означает внедрения всего нового lifecycle (§12).
 
 Raw response записывается с `call_id`, `manifest_id`, content digest и outcome.
@@ -982,6 +992,8 @@ snapshot_integrity_error, без публикации кандидатов. Но
 а не второе `ignored_file`. Pre-send guard выполняется до каждого вызова (§5)
 и останавливает отправку с `policy_context_violation`; это не drop по ответу модели.
 `llm_invalid_output` — код reviewer, `verification_invalid_output` — verifier (§8.4).
+
+Валидация синтаксиса и структуры предложений (`suggestion`, #444) выполняется до фильтрации и постобработки: при обнаружении синтаксических ошибок (`syntax_error`), дублирования условий ветвления (`duplicate_condition`) или сбоя применения диапазона (`application_failed`) поле `suggestion` обнуляется в `null`, а сама находка и её комментарий сохраняются (детали в §9.3).
 
 Проход 3 проверяет и атрибуцию `rule_name` к `.review/rules.md` или `AGENTS.md`:
 документ должен быть показан review-вызову с содержимым. Если документ отсутствует,
@@ -1270,12 +1282,13 @@ check-run берут число из того же `result_id`; строка в�
 
 Для текущего #213 complete также требует полного changed patch в фактическом
 входе провайдера после единственного adapter fit_review_context: omitted/prefix-truncated файл даёт
-review_input_incomplete/partial и не входит в fully reviewed count. Технический
-drop unknown_path даёт partial до формирования итогового summary/verdict; benign
-lint/duplicate/severity drops сами по себе этого не делают (PIPELINE_SPEC §2).
-Остальные технические drops reflection (`line_absent`, `cross_hunk_range`,
-`anchor_not_visible`), `evidence_not_shown` и verifier `insufficient_context`
-остаются за lifecycle #107/#130; #213 не реализует их общее понижение coverage.
+review_input_incomplete/partial и не входит в fully reviewed count. Технические
+drops (`unknown_path`, `line_absent`, `cross_hunk_range`, `anchor_not_visible`,
+`evidence_not_shown`) и verifier `insufficient_context` (при не-`summary_only`
+прогоне) дают partial без раскрытия имён путей до формирования итогового
+summary, verdict и check-run (текст причины в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
+benign `lint_pattern`/`duplicate`/`severity_threshold`/`contradicted` и доказанный
+`ignored_file` сами по себе этого не делают.
 Следующий абзац задаёт целевой профиль, а не расширяет реализованную границу #213.
 
 Partial устанавливается при summary-only, пропущенном разрешённом diff, усечении,
@@ -1428,7 +1441,9 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 - `checked_paths` #170 против fully reviewed count;
 - список путей overview и его repack через run_url/overflow footer;
 - `policy_base_sha`/`diff_old_sha`, выбор `context.build`, restore по одной durable identity;
-- потерю changed patch и технический drop `unknown_path`;
+- потерю changed patch и технические drops `unknown_path`, `line_absent`,
+  `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`, `insufficient_context`
+  (канон текста — в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
 - маршрут snapshot по закреплённому v4/v5 и legacy-путь для v3 и ниже;
 - инварианты complete/partial;
 - fallback без достоверной classification, общий валидатор чтения, повреждённый JSON с warning по `run_id`,
@@ -1441,9 +1456,7 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213;
-- остальные reflection coordinate drops, `evidence_not_shown` и verifier `insufficient_context` остаются за lifecycle #107/#130; их общее влияние на
-  coverage не объявляется реализованным в #213.
+- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 
@@ -1766,6 +1779,19 @@ GitHub для removed не даёт нового blob (`github_vcs.py`); уда�
 подтверждённое замечание без применяемого блока с причиной `suggestion_unrenderable`.
 Write-back публикует ревью/комментарии; автоматическое применение исправлений,
 push, merge и запуск команд в его полномочия не входят.
+
+**Синтаксическая и структурная проверка suggestion (#444):** До этапа постобработки и фильтрации предложенный фрагмент кода проходит обязательную валидацию через синтаксический анализатор (Tree-sitter / Python AST в изолированном subprocess worker `ast_worker` через порт `SuggestionParser`; содержимое файла загружается из `blob_cache` в рамках первой открытой UoW-сессии до запуска воркера):
+- `syntax_error`: подстановка suggestion в исходный файл по указанному диапазону строк `[start_line..line]` приводит к появлению новых синтаксических ошибок в файле (число ошибок `ERROR`/`MISSING` в результирующем AST строго больше, чем в исходном файле; для Python при валидном по `ast.parse` исходнике решение определяет `ast.parse` результата — ошибка разбора отклоняет suggestion, а успешный `ast.parse` сохраняет валидный код независимо от расхождений tree-sitter; при невалидном исходнике применяется дельта ошибок tree-sitter).
+- `duplicate_condition`: suggestion вставляет оператор `if` непосредственно первым оператором в ветке охватывающего `if`/`elif`, условие которого (и для Go `initializer`) совпадает с внешним (число таких вложенных `if` в файле после применения строго больше, чем до).
+- `application_failed`: некорректные границы строк (выход за пределы файла, неверные 1-based индексы `start_line`/`line` или `start_line > line`).
+- `unsupported_language`: синтаксический анализатор не поддерживает расширение файла (suggestion сохраняется, `INFO`-запись в лог).
+- `file_unavailable`: `blob_sha` отсутствует, файл имеет `omission_reason`, отсутствует/истёк в `blob_cache` или чтение кэша завершилось ошибкой (suggestion сохраняется, причина пишется в лог).
+- `non_utf8`: содержимое файла не декодируется как UTF-8 (suggestion сохраняется, причина пишется в лог).
+- `file_too_large`: размер файла превышает `MAX_SOURCE_BYTES` (262 144 байта; suggestion сохраняется, причина пишется в лог).
+- `ast_timeout`: превышен бюджет времени анализатора (1.0 с CPU + 2.0 с wall slack на файл, 5.0 с CPU на попытку; suggestion сохраняется, причина пишется в лог).
+- `worker_error`: падение или внутренняя ошибка subprocess-воркера при разборе (suggestion сохраняется, причина пишется в лог).
+
+При выявлении `syntax_error`, `duplicate_condition` или `application_failed` поле `suggestion` обнуляется в `null`, а сама находка и её комментарий сохраняются без изменений. При невозможности проверки по техническим причинам suggestion публикуется как есть. В обоих случаях формируется запись в лог уровня `INFO` с указанием `run_id`, `path`, `line` и `reason`. При успешной валидации запись в лог не создаётся.
 
 ### 9.4. GitHub
 

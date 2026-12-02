@@ -589,8 +589,8 @@ def test_historical_run_keeps_todays_pins_and_digest(env: Env) -> None:
         ),
         pytest.param(
             True,
-            "v8",
-            "3d955c24ffc306bd3ead1305842ff41faf772e1e6ce772e81bba02e57519d8ea",
+            "v9",
+            "818dcf1a17a353257ac161d630411b084deaf3650ec58cd9a6d80e073f9c5df6",
             id="full-seed",
         ),
     ],
@@ -599,7 +599,7 @@ def test_complete_pins_make_snapshot_ready_and_the_pinned_prompt_picks_the_path(
     env: Env, snapshot_packaged: bool, version: str, checksum: str
 ) -> None:
     # Up to v3 a new run stays legacy; the full seed activates the newest packaged
-    # review.system (v8) and the snapshot path.
+    # review.system (v9) and the snapshot path.
     assets = tuple(
         asset
         for asset in _packaged()

@@ -23,7 +23,12 @@ from app.modules.reviews.application.coverage_schema import (
     read_reason_variants,
     valid_coverage_status,
 )
-from app.modules.reviews.application.diff_map import DiffMap, is_supported_path
+from app.modules.reviews.application.diff_map import (
+    DiffMap,
+    IncompleteReason,
+    is_supported_path,
+    parse_incomplete_reasons,
+)
 from app.modules.reviews.application.get_run_diff import (
     DiffSnapshot,
     is_proven_empty_snapshot,
@@ -39,6 +44,7 @@ class CoverageContextPins:
 
     diff_old_sha: str | None
     file_list_complete: bool
+    incomplete_reasons: tuple[IncompleteReason, ...] | None = None
 
 
 def read_context_coverage_pins(
@@ -65,7 +71,10 @@ def read_context_coverage_pins(
         or (old_sha is not None and not is_canonical_sha1(old_sha))
     ):
         return None
-    return CoverageContextPins(old_sha, coverage["file_list_complete"])
+    ok, incomplete_reasons = parse_incomplete_reasons(diff, complete=coverage["file_list_complete"])
+    if not ok:
+        return None
+    return CoverageContextPins(old_sha, coverage["file_list_complete"], incomplete_reasons)
 
 
 def restore_context_coverage_with_digest(
@@ -82,9 +91,11 @@ def restore_context_coverage_with_digest(
     if (
         pins is not None
         and isinstance(response, dict)
+        and pins.diff_old_sha == diff_map.diff_old_sha
+        and pins.file_list_complete == diff_map.file_list_complete
         and (
-            pins.diff_old_sha == diff_map.diff_old_sha
-            and pins.file_list_complete == diff_map.file_list_complete
+            pins.incomplete_reasons is None
+            or pins.incomplete_reasons == diff_map.incomplete_reasons
         )
     ):
         restored = _restore_run_coverage(
