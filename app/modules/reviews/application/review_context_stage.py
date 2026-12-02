@@ -65,6 +65,7 @@ from app.modules.reviews.application.review_ignore import (
     IgnoreMatcher,
     IgnoreResult,
     apply_ignore,
+    resolve_unknown_line_counts,
     snapshot_ignore_policy,
 )
 from app.modules.reviews.application.review_path import ReviewBinding, snapshot_for_review
@@ -164,6 +165,17 @@ def policy_summary(snapshot: PolicySnapshot) -> dict[str, Any]:
     }
 
 
+def _diff_pins(diff_map: DiffMap) -> dict[str, Any]:
+    """Inventory pin fields recorded in ``context.build`` responses."""
+    pins: dict[str, Any] = {
+        "diff_old_sha": diff_map.diff_old_sha,
+        "file_list_complete": diff_map.file_list_complete,
+    }
+    if diff_map.incomplete_reasons:
+        pins["incomplete_reasons"] = [reason.value for reason in diff_map.incomplete_reasons]
+    return pins
+
+
 def _with_live_base(diff: dict[str, Any], pr_base_sha: str | None) -> dict[str, Any]:
     """The traced ``diff`` with the live base of a PR that left its pinned base.
 
@@ -190,15 +202,12 @@ def context_summary(
     for block in counted:
         tokens[block.level.value] += block.tokens
         tokens_by_role[block.source.role.value] += block.tokens
-    diff = _with_live_base(
-        {
-            "digest": diff_map.digest,
-            "files": len(diff_map.files),
-            "diff_old_sha": diff_map.diff_old_sha,
-            "file_list_complete": diff_map.file_list_complete,
-        },
-        pr_base_sha,
-    )
+    raw_diff: dict[str, Any] = {
+        "digest": diff_map.digest,
+        "files": len(diff_map.files),
+        **_diff_pins(diff_map),
+    }
+    diff = _with_live_base(raw_diff, pr_base_sha)
     return {
         "status": payload.status.value,
         "reason": payload.reason,
@@ -615,6 +624,9 @@ class ReviewContextStage:
         self._diff_old_sha = diff_map.diff_old_sha
         self._head_sha = diff_map.head_sha
         ignore = apply_ignore(matcher, diff_map, builtin_excluded=self._builtin_excluded)
+        diff_map = resolve_unknown_line_counts(
+            diff_map, ignore, builtin_excluded=self._builtin_excluded
+        )
         # The snapshot path counts an unsupported path and an unresolved identity as
         # technical skips; a legacy run keeps them incomplete (#130 F5, TL-Q3).
         coverage = project_run_coverage(
@@ -913,10 +925,7 @@ class ReviewContextStage:
         """
         known: dict[str, Any] = {"digest": digest, "files": files}
         if diff_map is not None:
-            known |= {
-                "diff_old_sha": diff_map.diff_old_sha,
-                "file_list_complete": diff_map.file_list_complete,
-            }
+            known |= _diff_pins(diff_map)
         response: dict[str, Any] = {
             "status": status.value,
             "reason": status.value if reason is None else reason,
