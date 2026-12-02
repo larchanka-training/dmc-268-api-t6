@@ -195,10 +195,12 @@ pins и неполные bindings. Reflection Pass соответствует о
 из CVS §7. Контролируемые PostgreSQL-тесты `test_snapshot_path_e2e_postgres.py` и
 `test_snapshot_path_e2e_rag_postgres.py` проверяют worker composition с явно закреплённым
 v4, retry и retrieved-контекстом; активацию seed
-проверяют `test_prompt_seeding.py`, качество смысла требует отдельной оценки. #213 дополнительно проверяет реальный GatewayReviewModel →
+проверяют `test_prompt_seeding.py`, качество смысла требует отдельной оценки. Дополнительно проверяется реальный ExecuteReviewRun / GatewayReviewModel →
 ReviewReply → обе ветки Reflection Pass → StoreReviewOutput: полный/усечённый
-вход, пустой ответ, supported finding и anonymous unknown_path
-(`test_clean_without_text_gateway.py`). Legacy-разбор `parse_review_output`
+вход, пустой ответ, supported finding и анонимные технические drops (`unknown_path`,
+`line_absent`, `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`,
+`insufficient_context`; тексты — [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions))
+в `test_clean_without_text_gateway.py` и `test_clean_without_text_sent_context.py`. Legacy-разбор `parse_review_output`
 молча удаляет `evidence_refs` из находок, включая вход, похожий на v2, и проверяет
 оставшийся v1-объект. Это не проверка ссылок по manifest и не сохранение evidence
 в parsed findings; для этого контракта существует отдельный

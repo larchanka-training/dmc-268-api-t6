@@ -12,6 +12,11 @@ from uuid import UUID
 
 import pytest
 
+from app.modules.reviews.application.check_runs import (
+    CheckRunReport,
+    CheckRunTarget,
+    check_run_view,
+)
 from app.modules.reviews.application.execute_review import (
     ExecuteReviewRun,
     ReviewPromptInput,
@@ -30,8 +35,16 @@ from app.modules.reviews.application.prompt_builder import (
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass
 from app.modules.reviews.application.review_context import ReviewContextPayload
-from app.modules.reviews.application.review_output import VerifiedReviewOutput
+from app.modules.reviews.application.review_output import (
+    DroppedCandidateRecord,
+    ReviewFinding,
+    VerifiedReviewOutput,
+    incomplete_review_paths,
+)
+from app.modules.reviews.application.run_coverage import CoverageStatus
+from app.modules.reviews.application.saved_review_result import read_saved_review_result
 from app.modules.reviews.application.store_review_output import StoreReviewOutput
+from app.modules.reviews.application.verdict import SeverityThresholdValue
 from app.modules.reviews.infrastructure.llm.models import GatewayReviewModel
 from tests.clean_without_text_fakes import (
     Queue,
@@ -561,8 +574,6 @@ def test_outer_context_loss_survives_both_reflection_returns_without_carrier_los
 
 @pytest.mark.parametrize("loss", ["omitted", "prefix_cut", "original_truncated", "sent_truncated"])
 def test_each_independent_patch_loss_withholds_reviewability(loss: str) -> None:
-    from app.modules.reviews.application.review_output import incomplete_review_paths
-
     lines = (DiffLine(1, "added", "one"), DiffLine(2, "added", "two"))
     original = ChangedFile("src/app.py", "added", lines)
     sent = original
@@ -579,3 +590,328 @@ def test_each_independent_patch_loss_withholds_reviewability(loss: str) -> None:
         shown = (replace(sent, total_lines=3),)
     assert incomplete_review_paths((original,), shown) == ("src/app.py",)
     assert incomplete_review_paths((sent,), (sent,)) == ()
+
+
+def _assert_partial_drop_check_run(saved: dict[str, Any]) -> None:
+    assert saved["verdict"] is None
+    assert "не удалось подтвердить замечание в доступном контексте" in saved["summary"]["problem"]
+    result = read_saved_review_result(saved, head_sha="a" * 40, severities=())
+    assert result is not None and result.coverage.status is CoverageStatus.PARTIAL
+    view = check_run_view(
+        CheckRunReport(
+            CheckRunTarget(17, "octo/repo", "a" * 40, _RUN),
+            "succeeded",
+            1,
+            verdict=result.verdict,
+            coverage_status=result.coverage.status.value,
+            saved_summary=result.summary,
+        )
+    )
+    assert view.title == "AI-ревью: проверка неполная"
+    assert view.conclusion == "neutral"
+    assert "не удалось подтвердить замечание в доступном контексте" in view.summary
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "line_absent",
+        "cross_hunk_range",
+        "anchor_not_visible",
+        "evidence_not_shown",
+        "insufficient_context",
+    ],
+)
+def test_technical_candidate_drop_downgrades_complete_coverage_without_leaking_path(
+    reason: str,
+) -> None:
+    repository = _CheckpointRepository(coverage([code_snapshot()]))
+    committed: list[str] = []
+    queue = Queue(committed)
+    store = StoreReviewOutput(
+        lambda: Uow(repository, committed),
+        queue,
+        worker_id="worker",
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    )
+
+    hunk_lines = (DiffLine(1, "added", "first"), DiffLine(5, "added", "second"))
+
+    class Processor:
+        async def prepare(self, run_id: UUID) -> Any:
+            return conventions()
+
+    class Prompts:
+        async def get_review_prompt_input(self, run_id: UUID, saved: Any) -> ReviewPromptInput:
+            lines = (
+                (DiffLine(1, "added", "first"), DiffLine(2, "added", "second"))
+                if reason == "anchor_not_visible"
+                else hunk_lines
+            )
+            return ReviewPromptInput(
+                "Review carefully.",
+                (),
+                None,
+                RepoConventions((), ()),
+                (ChangedFile("src/app.py", "modified", lines),),
+                (),
+                policy_snapshot=_make_test_snapshot(),
+            )
+
+    class Model:
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return PullRequestMeta("PR", None, "u", "b", "m", (), 1, 2, 0, False, False)
+
+        async def draft_review(self, *, context: ReviewContext) -> ReviewReply:
+            item = finding("src/app.py", "high")
+            item["evidence_refs"] = [
+                {
+                    "block_id": file_block_id("src/app.py"),
+                    "start_line": 99 if reason == "evidence_not_shown" else 1,
+                    "end_line": 99 if reason == "evidence_not_shown" else 1,
+                }
+            ]
+            if reason == "line_absent":
+                item["line"] = 99
+            elif reason == "cross_hunk_range":
+                item["start_line"] = 1
+                item["line"] = 5
+            elif reason == "anchor_not_visible":
+                item["line"] = 2
+            fitted = (
+                replace(
+                    context,
+                    changed_files=(
+                        ChangedFile(
+                            "src/app.py",
+                            "modified",
+                            (DiffLine(1, "added", "first"),),
+                            total_lines=2,
+                        ),
+                    ),
+                )
+                if reason == "anchor_not_visible"
+                else context
+            )
+            carrier = VerifiedReviewOutput(answer() | {"findings": [item]}, incomplete_paths=())
+            return ReviewReply(
+                carrier,
+                fitted,
+                PromptBuilder().build_manifest(fitted, call_id=UUID(int=8)),
+            )
+
+    class Verifier:
+        async def verify(
+            self, *, system_prompt: str, user_prompt: str, **_: object
+        ) -> dict[str, object]:
+            ids = re.findall(r'candidate_id="([^"]+)"', user_prompt)
+            return {
+                "decisions": [
+                    {
+                        "candidate_id": cid,
+                        "status": (
+                            "insufficient_context"
+                            if reason == "insufficient_context"
+                            else "supported"
+                        ),
+                        "reason": "Missing context.",
+                        "evidence_refs": [],
+                        "requirement_refs": [],
+                    }
+                    for cid in ids
+                ]
+            }
+
+    assert asyncio.run(
+        ExecuteReviewRun(
+            Processor(),
+            Prompts(),
+            Model(),
+            store,
+            reflection_pass=ReflectionPass(Verifier()),
+        ).execute(_RUN)
+    )
+    saved = repository.response
+    assert saved["dropped"] == [{"index": 0, "drop_reason": reason}]
+    assert saved["coverage"]["status"] == "partial"
+    if reason == "anchor_not_visible":
+        # Trimming a diff line in ExecuteReviewRun also records review_input_incomplete.
+        assert saved["coverage"]["reviewed_files"] == 0
+        assert saved["coverage"]["reason_counts"] == {
+            "anchor_not_visible": 1,
+            "review_input_incomplete": 1,
+        }
+        assert saved["coverage"]["reasons"] == [
+            {"path": None, "reason": "anchor_not_visible", "change_type": None},
+            {"path": "src/app.py", "reason": "review_input_incomplete", "change_type": None},
+        ]
+    else:
+        assert saved["coverage"]["reviewed_files"] == 1
+        assert saved["coverage"]["reason_counts"] == {reason: 1}
+        assert saved["coverage"]["reasons"] == [
+            {"path": None, "reason": reason, "change_type": None}
+        ]
+        assert "src/app.py" not in str(saved["coverage"])
+    assert "**Verdict:** clean" not in repository.body
+    _assert_partial_drop_check_run(saved)
+
+
+def test_anchor_not_visible_pre_dropped_on_complete_coverage_still_downgrades() -> None:
+    repository = Repository(coverage([code_snapshot()]))
+    committed: list[str] = []
+    queue = Queue(committed)
+    pre_dropped = (
+        DroppedCandidateRecord(
+            finding=ReviewFinding(
+                path="private/hidden.py",
+                line=2,
+                start_line=None,
+                severity="high",
+                category="security",
+                title="Hidden risk",
+                body="Potential leak.",
+                suggestion=None,
+                confidence=0.9,
+                rule_name=None,
+            ),
+            drop_reason="anchor_not_visible",
+            position=0,
+        ),
+    )
+    store = StoreReviewOutput(
+        lambda: Uow(repository, committed),
+        queue,
+        worker_id="worker",
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    )
+    assert asyncio.run(
+        store.execute(_RUN, answer() | {"findings": []}, dropped_findings=pre_dropped)
+    )
+    saved = repository.response
+    assert saved["coverage"]["status"] == "partial"
+    assert saved["coverage"]["reviewed_files"] == 1
+    assert saved["coverage"]["reason_counts"] == {"anchor_not_visible": 1}
+    assert saved["coverage"]["reasons"] == [
+        {"path": None, "reason": "anchor_not_visible", "change_type": None}
+    ]
+    assert "private/hidden.py" not in str(saved["coverage"])
+    _assert_partial_drop_check_run(saved)
+
+
+@pytest.mark.parametrize("benign_reason", ["lint_pattern", "duplicate", "severity_threshold"])
+def test_benign_candidate_drops_keep_complete_coverage(benign_reason: str) -> None:
+    threshold: SeverityThresholdValue = (
+        "critical" if benign_reason == "severity_threshold" else "all"
+    )
+    repository = _CheckpointRepository(
+        coverage([code_snapshot()]),
+        severity_threshold=threshold,
+    )
+    committed: list[str] = []
+    queue = Queue(committed)
+    store = StoreReviewOutput(
+        lambda: Uow(repository, committed),
+        queue,
+        worker_id="worker",
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    )
+
+    class Processor:
+        async def prepare(self, run_id: UUID) -> Any:
+            return conventions()
+
+    class Prompts:
+        async def get_review_prompt_input(self, run_id: UUID, saved: Any) -> ReviewPromptInput:
+            return ReviewPromptInput(
+                "Review carefully.",
+                (),
+                None,
+                RepoConventions((), ()),
+                (ChangedFile("src/app.py", "modified", (DiffLine(1, "added", "new"),)),),
+                (),
+                policy_snapshot=_make_test_snapshot(),
+                severity_threshold=threshold,
+            )
+
+    class Model:
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return PullRequestMeta("PR", None, "u", "b", "m", (), 1, 1, 0, False, False)
+
+        async def draft_review(self, *, context: ReviewContext) -> ReviewReply:
+            ref = [{"block_id": file_block_id("src/app.py"), "start_line": 1, "end_line": 1}]
+            if benign_reason == "lint_pattern":
+                first = finding("src/app.py", "medium")
+                first["title"] = "Unused import of os"
+                first["body"] = "The unused import should be removed."
+                first["evidence_refs"] = ref
+                draft_findings = [first]
+            elif benign_reason == "duplicate":
+                first = finding("src/app.py", "medium")
+                first["title"] = "Missing null check"
+                first["evidence_refs"] = ref
+                second = finding("src/app.py", "info")
+                second["title"] = "missing null-check"
+                second["confidence"] = 0.7
+                second["evidence_refs"] = ref
+                draft_findings = [first, second]
+            else:
+                first = finding("src/app.py", "medium")
+                first["title"] = "Missing null check"
+                first["evidence_refs"] = ref
+                draft_findings = [first]
+            carrier = VerifiedReviewOutput(
+                answer() | {"findings": draft_findings}, incomplete_paths=()
+            )
+            return ReviewReply(
+                carrier,
+                context,
+                PromptBuilder().build_manifest(context, call_id=UUID(int=8)),
+            )
+
+    class Verifier:
+        async def verify(
+            self, *, system_prompt: str, user_prompt: str, **_: object
+        ) -> dict[str, object]:
+            ids = re.findall(r'candidate_id="([^"]+)"', user_prompt)
+            return {
+                "decisions": [
+                    {
+                        "candidate_id": cid,
+                        "status": "supported",
+                        "reason": "Verified.",
+                        "evidence_refs": [
+                            {
+                                "block_id": file_block_id("src/app.py"),
+                                "start_line": 1,
+                                "end_line": 1,
+                            }
+                        ],
+                        "requirement_refs": [],
+                    }
+                    for cid in ids
+                ]
+            }
+
+    assert asyncio.run(
+        ExecuteReviewRun(
+            Processor(),
+            Prompts(),
+            Model(),
+            store,
+            reflection_pass=ReflectionPass(Verifier()),
+        ).execute(_RUN)
+    )
+    saved = repository.response
+    assert saved["coverage"]["status"] == "complete"
+    assert saved["coverage"]["reason_counts"] == {}
+    assert saved["coverage"]["reasons"] == []
+    expected_verdict = "attention" if benign_reason == "duplicate" else "clean"
+    assert saved["verdict"] == expected_verdict
+    expected_index = 1 if benign_reason == "duplicate" else 0
+    assert saved["dropped"] == [{"index": expected_index, "drop_reason": benign_reason}]

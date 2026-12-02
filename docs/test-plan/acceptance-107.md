@@ -88,11 +88,11 @@ Summary-only с нулём вызовов модели — текущий жиз
 verdict null. Сохранённый полный allowed patch ещё
 не доказывает полного входа модели: omitted/prefix-truncated changed patches
 после fit_review_context дают review_input_incomplete/partial и уменьшают fully
-reviewed count, в том числе через обе reflection ветки. Технический unknown_path
-drop также понижает coverage; benign lint/dedupe/severity drops — нет.
-Остальные reflection coordinate drops, evidence_not_shown и verifier
-insufficient_context остаются за lifecycle #107/#130; их общее влияние на coverage
-не объявляется реализованным в #213.
+reviewed count, в том числе через обе reflection ветки. Технические drops
+(`unknown_path`, `line_absent`, `cross_hunk_range`, `anchor_not_visible`,
+`evidence_not_shown`) и verifier `insufficient_context` (вне `summary_only`)
+также понижают coverage без раскрытия путей (канон текста — [PIPELINE_SPEC §2](../PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
+benign lint/dedupe/severity drops — нет.
 
 После #130 F1 worker собирает Reflection Pass. F2 seed активировал
 `review.system:v4` для новых runs; после #350 новые runs закрепляют общий v5.
@@ -103,8 +103,8 @@ Snapshot-путь выбирается по закреплённому v4 или
 фактический fitted context и manifest принятого вызова, legacy — mapping.
 В обоих ответах факт потери changed patch передаётся доверенным внутренним
 carrier, сохраняется после unwrap и обеих веток Reflection Pass; JSON/schema
-ответа модели не расширяются. Остальные технические drops из целевого lifecycle
-#107/#130 не объявляются реализованными этим стыком.
+ответа модели не расширяются. Остальной полный #107/#130 (единый `FinalReviewResult`-DTO
+и общий run-owned `file_omissions`) не объявляется реализованным этим стыком.
 Все поверхности строятся после этого понижения; supported risk сохраняется.
 
 Независимая защита внешнего сравнения исходных файлов с `ReviewReply.context`
