@@ -7,10 +7,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 _LEGACY_NAMES = ("GITLAB_TOKEN", "GITLAB_BASE_URL")
-_DENIALS = (
-    "не включают runtime",
-    "не являются fallback authority",
-    "supply no authority",
+# Only these published lines may name the legacy variables, and only as a denial.
+# A denial phrase anywhere on a line is not enough: the rest of the line can
+# put the shared token back.
+_ALLOWED_LEGACY_LINES = frozenset(
+    {
+        (
+            "docs/SECRETS.md",
+            "Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и",
+        ),
+        (
+            "docs/SECRETS.md",
+            (
+                "`GITLAB_BASE_URL` не включают runtime и не являются fallback "
+                "authority. API admission"
+            ),
+        ),
+        (
+            ".env.example",
+            "# also required: docs/SECRETS.md. Legacy GITLAB_TOKEN/BASE_URL supply no authority.",
+        ),
+    }
 )
 _KEYRING = "GITLAB_CREDENTIAL_KEYS"
 _VARIABLES = (
@@ -55,7 +72,7 @@ def test_shared_process_token_is_not_gitlab_access_or_origin() -> None:
         f"{path}: {line.strip()}"
         for path, line in _published_lines()
         if any(name in line for name in _LEGACY_NAMES)
-        and not any(denial in line for denial in _DENIALS)
+        and (path, line.strip()) not in _ALLOWED_LEGACY_LINES
     ]
     assert offenders == []
 
@@ -136,6 +153,10 @@ def test_downgrade_0042_names_the_refusal_and_dropped_objects() -> None:
         if line.startswith("| `20261026_0042`")
     )
     assert _REFUSAL in row
+    assert "включая revoked" in row
+    assert "GitLab receipt" in row
+    assert "webhook_events" in row
+    assert "при пустой паре downgrade идёт дальше" in row
     assert "20261026_0042" in row
     for name in _DROPPED:
         assert name in row
