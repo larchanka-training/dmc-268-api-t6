@@ -3,17 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from dataclasses import asdict, dataclass, field, replace
-from typing import TYPE_CHECKING
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
 
-if TYPE_CHECKING:
-    import httpx
-
-from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.get_run_diff import (
     DiffSnapshot,
     GetRunDiff,
@@ -21,14 +15,16 @@ from app.modules.reviews.application.get_run_diff import (
     is_proven_empty_snapshot,
 )
 from app.modules.reviews.application.process_run import ReviewRunProcessor, RunVcsInput
-from app.modules.reviews.application.prompt_builder import PullRequestMeta
 from app.modules.reviews.application.vcs_diff import (
-    FetchedVcsReviewInput,
     FetchVcsReviewInput,
     PullRequestLocator,
     VcsFile,
-    VcsPullRequest,
     is_proven_empty_addition,
+)
+from tests.clean_without_text_fakes import (
+    EmptyAdditionProvider,
+    SnapshotRepository,
+    fetch_gitlab_empty_added,
 )
 from tests.installation_onboarding_fakes import provider_checkpoint
 from tests.trigger_uow import processing_uow
@@ -36,48 +32,6 @@ from tests.vcs_facts import EMPTY_BLOB_SHA as _EMPTY_BLOB
 
 _HEAD = "a" * 40
 _LOCATOR = PullRequestLocator(17, "octo/repo", 7)
-
-
-@dataclass
-class EmptyAdditionProvider:
-    files: tuple[VcsFile, ...]
-    blob_requests: list[str] = field(default_factory=list)
-
-    async def get_pull_request(
-        self, locator: PullRequestLocator, *, checkpoint: RunProviderCheckpoint
-    ) -> VcsPullRequest:
-        await checkpoint()
-        return VcsPullRequest(
-            locator,
-            _HEAD,
-            "b" * 40,
-            PullRequestMeta(
-                "Add package",
-                None,
-                "octo",
-                "feature",
-                "main",
-                (),
-                len(self.files),
-                0,
-                0,
-                False,
-                False,
-            ),
-        )
-
-    async def get_diff(
-        self, pull_request: VcsPullRequest, *, checkpoint: RunProviderCheckpoint
-    ) -> tuple[VcsFile, ...]:
-        await checkpoint()
-        return self.files
-
-    async def get_blob(
-        self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
-    ) -> bytes:
-        await checkpoint()
-        self.blob_requests.append(sha)
-        return b""
 
 
 @pytest.mark.parametrize("patch", [None, ""])
@@ -130,21 +84,6 @@ def test_fetch_excludes_proven_empty_addition_without_blob_request(patch: str | 
 )
 def test_missing_or_contradictory_evidence_never_proves_empty(file: VcsFile) -> None:
     assert is_proven_empty_addition(replace(file, git_mode="100644")) is False
-
-
-class SnapshotRepository:
-    """Round-trip only durable fields through JSON, as a repository port fake."""
-
-    rows = "[]"
-
-    async def store_diff_snapshots(
-        self, run_id: UUID, code_change_id: UUID, head_sha: str, snapshots: list[DiffSnapshot]
-    ) -> list[DiffSnapshot]:
-        self.rows = json.dumps([asdict(item) for item in snapshots])
-        return [DiffSnapshot(**item) for item in json.loads(self.rows)]
-
-    async def get_run_diff(self, run_id: UUID) -> list[DiffSnapshot]:
-        return [DiffSnapshot(**item) for item in json.loads(self.rows)]
 
 
 @pytest.mark.parametrize("patch", [None, ""])
@@ -352,66 +291,9 @@ def test_processor_does_not_fetch_empty_blob_for_optional_cache_on_first_run_or_
     asyncio.run(scenario())
 
 
-async def _fetch_gitlab_empty_added(
-    *, collapsed: bool
-) -> tuple[FetchedVcsReviewInput, list[httpx.Request]]:
-    import httpx
-
-    from app.modules.integrations.gitlab.infrastructure.run_http import GitLabRunHttp
-    from app.modules.reviews.infrastructure.gitlab_vcs import HttpGitLabVcsProvider
-    from tests.gitlab_http_fakes import Stream
-    from tests.test_gitlab_run_http import INPUT, POLICY, Credentials
-    from tests.test_gitlab_vcs import Router
-
-    router = Router()
-    router.canonical["changes_count"] = "1"
-    router.files = [
-        {
-            "old_path": "pkg/__init__.py",
-            "new_path": "pkg/__init__.py",
-            "new_file": True,
-            "deleted_file": False,
-            "renamed_file": False,
-            "diff": "",
-            "collapsed": collapsed,
-        }
-    ]
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        if "/repository/files/" in request.url.path:
-            router.requests.append(request)
-            return httpx.Response(
-                200,
-                headers={
-                    "X-Gitlab-Blob-Id": _EMPTY_BLOB,
-                    "X-Gitlab-Size": "0",
-                    "X-Gitlab-Ref": INPUT.head_sha,
-                },
-                stream=Stream((b"",)),
-            )
-        if "/repository/blobs/" in request.url.path:
-            router.requests.append(request)
-            return httpx.Response(200, stream=Stream((b"",)))
-        return router.response(request)
-
-    async with GitLabRunHttp(
-        credentials=Credentials(),
-        origin_policy=POLICY,
-        transport=httpx.MockTransport(respond),
-    ) as http:
-        result = await FetchVcsReviewInput(
-            HttpGitLabVcsProvider(http=http),
-            checkpoint=provider_checkpoint,
-        ).execute(INPUT.locator, INPUT.head_sha, INPUT.base_sha)
-    assert all(request.url.host == "gitlab.com" for request in router.requests)
-    assert not any("/git/trees/" in request.url.path for request in router.requests)
-    blobs = [r for r in router.requests if "/repository/blobs/" in r.url.path]
-    return result, blobs
-
-
 def test_gitlab_empty_added_blob_without_regular_file_proof_stays_missing_patch() -> None:
     async def scenario() -> None:
-        result, blobs = await _fetch_gitlab_empty_added(collapsed=False)
+        result, blobs = await fetch_gitlab_empty_added(collapsed=False)
         assert result.changed_files == ()
         assert [(item.file.filename, item.reason.value) for item in result.omissions] == [
             ("pkg/__init__.py", "missing_patch")
@@ -427,7 +309,7 @@ def test_gitlab_empty_added_blob_without_regular_file_proof_stays_missing_patch(
 def test_gitlab_empty_added_collapsed_file_is_omitted_without_blob_read() -> None:
     # Collapsed omits line counts (CVS §2.3): marked unknown_line_counts without blob read.
     async def scenario() -> None:
-        result, blobs = await _fetch_gitlab_empty_added(collapsed=True)
+        result, blobs = await fetch_gitlab_empty_added(collapsed=True)
         assert result.changed_files == ()
         assert [(item.filename, item.unknown_line_counts) for item in result.files] == [
             ("pkg/__init__.py", True)
