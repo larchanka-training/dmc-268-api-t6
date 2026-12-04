@@ -276,7 +276,7 @@ class SqlAlchemyMetricsSummary:
         spent = func.coalesce(func.sum(UsageEvent.cost_usd), 0)
         rows = (
             await session.execute(
-                select(Workspace.name, Workspace.daily_budget_usd, spent)
+                select(Workspace.id, Workspace.name, Workspace.daily_budget_usd, spent)
                 .join(
                     GitHubUserWorkspaceAccess,
                     and_(
@@ -300,8 +300,8 @@ class SqlAlchemyMetricsSummary:
             )
         ).all()
         return tuple(
-            WorkspaceSpend(name, Decimal(budget), Decimal(spent_today))
-            for name, budget, spent_today in rows
+            WorkspaceSpend(workspace_id, name, Decimal(budget), Decimal(spent_today))
+            for workspace_id, name, budget, spent_today in rows
         )
 
 
