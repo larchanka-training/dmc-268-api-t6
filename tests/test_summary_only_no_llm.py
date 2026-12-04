@@ -648,6 +648,145 @@ def test_exactly_three_thousand_allowed_lines_still_calls_the_review_model() -> 
     assert any(call.get("operation") == "review" for call in _calls(outcome.trace))
 
 
+def _too_large(lines: int) -> VcsFile:
+    """One technical-skip ``too_large`` file whose raw VCS counters exceed the threshold."""
+    return VcsFile(
+        "data/large.txt",
+        "modified",
+        _TEXT_BLOB,
+        None,
+        lines,
+        0,
+        lines,
+        None,
+        omission_reason=OmissionReason.TOO_LARGE,
+    )
+
+
+def test_too_large_next_to_allowed_code_reviews_allowed_lines_with_partial_coverage() -> None:
+    outcome = _run((_too_large(20_001), _text(1)), files_changed=2, version="v5")
+    build = _context(outcome.trace)
+
+    assert outcome.skipped is None
+    assert outcome.result is True
+    assert build["status"] != "summary_only"
+    assert build["reason"] != "diff_too_large"
+    assert build["coverage"]["status"] == "partial"
+    assert build["coverage"]["reason_counts"] == {"too_large": 1}
+    assert build["coverage"]["reviewed_files"] == 1
+    assert any(call.get("operation") == "review" for call in _calls(outcome.trace))
+
+
+def test_too_large_only_over_threshold_is_not_diff_too_large() -> None:
+    outcome = _run((_too_large(20_001),), files_changed=1, version="v5")
+    build = _context(outcome.trace)
+
+    assert outcome.skipped is None
+    assert outcome.result is True
+    assert build["status"] == "no_reviewable_text"
+    assert build["reason"] == "no_reviewable_text"
+    assert build["coverage"]["status"] == "none"
+    assert build["coverage"]["reason_counts"] == {"too_large": 1}
+    _assert_no_model_call(outcome.trace)
+
+
+@pytest.mark.parametrize(
+    "uncounted",
+    [
+        pytest.param(_too_large(20_001), id="too-large"),
+        pytest.param(
+            VcsFile(
+                "assets/blob.bin",
+                "modified",
+                _PNG_BLOB,
+                None,
+                4_000,
+                0,
+                4_000,
+                None,
+                omission_reason=OmissionReason.BINARY,
+            ),
+            id="binary",
+        ),
+        pytest.param(
+            VcsFile("package-lock.json", "modified", None, None, 4_000, 0, 4_000, None),
+            id="generated",
+        ),
+        pytest.param(
+            VcsFile(
+                "src/empty.py",
+                "added",
+                _TEXT_BLOB,
+                None,
+                0,
+                0,
+                0,
+                "",
+                size=0,
+                git_mode="100644",
+            ),
+            id="empty-file",
+        ),
+        pytest.param(
+            VcsFile("src\\bad.py", "modified", _TEXT_BLOB, None, 4_000, 0, 4_000, None),
+            id="unsupported-path",
+        ),
+        pytest.param(
+            VcsFile("src/moved.py", "renamed", _TEXT_BLOB, None, 4_000, 0, 4_000, None),
+            id="renamed-missing-previous",
+        ),
+        pytest.param(
+            VcsFile("src/moved.py", "renamed", _TEXT_BLOB, "src\\old.py", 4_000, 0, 4_000, None),
+            id="renamed-unsupported-previous",
+        ),
+        pytest.param(
+            VcsFile("src/copied.py", "copied", _TEXT_BLOB, None, 4_000, 0, 4_000, None),
+            id="copied-missing-previous",
+        ),
+        pytest.param(
+            VcsFile("src/copied.py", "copied", _TEXT_BLOB, "src\\src.py", 4_000, 0, 4_000, None),
+            id="copied-unsupported-previous",
+        ),
+        pytest.param(
+            VcsFile(
+                "assets/nul.dat",
+                "modified",
+                _TEXT_BLOB,
+                None,
+                4_000,
+                0,
+                4_000,
+                "@@ -1 +1 @@\n+\x00",
+            ),
+            id="nul-patch-binary",
+        ),
+    ],
+)
+def test_three_thousand_allowed_lines_beside_uncounted_file_calls_model(
+    uncounted: VcsFile,
+) -> None:
+    outcome = _run((_text(3_000), uncounted), files_changed=2, version="v5")
+    build = _context(outcome.trace)
+
+    assert outcome.skipped is None
+    assert outcome.result is True
+    assert build["status"] != "summary_only"
+    assert build["reason"] != "diff_too_large"
+    assert build["coverage"]["reviewed_files"] == 1
+    assert any(call.get("operation") == "review" for call in _calls(outcome.trace))
+
+
+def test_three_thousand_one_allowed_lines_next_to_too_large_stops_as_diff_too_large() -> None:
+    outcome = _run((_text(3_001), _too_large(20_001)), files_changed=2, version="v5")
+    build = _context(outcome.trace)
+
+    assert outcome.skipped is None
+    assert outcome.result is True
+    assert build["status"] == "summary_only"
+    assert build["reason"] == "diff_too_large"
+    _assert_no_model_call(outcome.trace)
+
+
 def test_legacy_technical_only_change_is_not_summary_only_no_reviewable_files() -> None:
     # v2 is legacy. One too-large line is the inventory #130 left on the model path.
     too_large = VcsFile(

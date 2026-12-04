@@ -585,3 +585,68 @@ def test_summary_only_run_passes_no_file_paths_to_conventions() -> None:
     assert isinstance(result, GeneratedConventions)
     assert repository.write_calls[0][2][0].summary_only is True
     assert repository.write_calls[0][2][0].patch is not None
+
+
+@pytest.mark.parametrize(
+    "uncounted",
+    [
+        pytest.param(
+            DiffSnapshot(
+                "assets/nul.dat",
+                "@@ -1 +1 @@\n+\x00",
+                additions=4_000,
+                changes=4_000,
+                omission_reason=None,
+            ),
+            id="direct-nul-patch",
+        ),
+        pytest.param(
+            DiffSnapshot(
+                "vendor/sub",
+                None,
+                additions=4_000,
+                changes=4_000,
+                omission_reason="unsupported_change",
+            ),
+            id="unsupported-change",
+        ),
+        pytest.param(
+            DiffSnapshot(
+                "src/copied.py",
+                "@@ -1 +1 @@\n+x\n" * 4_000,
+                status="copied",
+                previous_filename=None,
+                additions=4_000,
+                changes=4_000,
+            ),
+            id="copied-missing-previous",
+        ),
+        pytest.param(
+            DiffSnapshot(
+                "src/copied.py",
+                "@@ -1 +1 @@\n+x\n" * 4_000,
+                status="copied",
+                previous_filename="src\\src.py",
+                additions=4_000,
+                changes=4_000,
+            ),
+            id="copied-unsupported-previous",
+        ),
+    ],
+)
+def test_over_max_diff_lines_skips_uncounted_snapshots(uncounted: DiffSnapshot) -> None:
+    repository = FakeDiffRepository([])
+    files = [
+        DiffSnapshot("src/app.py", "@@ -1 +1 @@\n+ok\n" * 3_000, additions=3_000, changes=3_000),
+        uncounted,
+    ]
+    saved = asyncio.run(
+        StoreDiffSnapshot(repository).execute(
+            run_id=UUID("00000000-0000-0000-0000-000000000100"),
+            code_change_id=UUID("00000000-0000-0000-0000-000000000201"),
+            head_sha="a" * 40,
+            files=files,
+            excluded=lambda snapshot: False,
+        )
+    )
+    assert [row.summary_only for row in saved] == [False, False]

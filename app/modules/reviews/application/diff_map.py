@@ -460,14 +460,21 @@ def _canonical(path: str | None) -> str | None:
     return path if path is not None and is_supported_path(path) else None
 
 
-def _omission(
-    change_type: ChangeType, old_path: str | None, new_path: str | None
+def identity_or_path_omission(
+    change_type: ChangeType | str, old_path: str | None, new_path: str | None
 ) -> DiffOmissionReason | None:
+    """Classify an unresolved rename/copy identity or unsupported path before patch use."""
     if change_type in {ChangeType.RENAMED, ChangeType.COPIED} and old_path is None:
         return DiffOmissionReason.IDENTITY_UNRESOLVED
     if any(path is not None and not is_supported_path(path) for path in (old_path, new_path)):
         return DiffOmissionReason.UNSUPPORTED_PATH
     return None
+
+
+def _omission(
+    change_type: ChangeType, old_path: str | None, new_path: str | None
+) -> DiffOmissionReason | None:
+    return identity_or_path_omission(change_type, old_path, new_path)
 
 
 def _patch_state(file_id: str, file: VcsFile) -> tuple[PatchState, tuple[DiffHunk, ...]]:
