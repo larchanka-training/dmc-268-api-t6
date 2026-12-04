@@ -588,9 +588,10 @@ Fallback-модель — вторая модель шлюза с тем же st
 | Недопустимый head MR | `gitlab.publish_review` | GET `/versions`: текущий head ≠ `commit_sha` (в т.ч. между двумя POST) | нет | `cancelled`, `superseded` | check-run GitHub не вызывается | `cancelled`; частичные remote IDs не сохраняются |
 | 400/422 по body/schema без position | `gitlab.publish_review` | validation без признаков coordinates | нет координатного fallback | `failed`: 422 **без** position → `gitlab_forbidden`; 422 **с** position → coordinates fallback (строка выше); иначе retryable ×3 → `gitlab_publish_failed` | check-run GitHub не вызывается | причина в trace |
 | Исчерпание пагинации discussions | `gitlab.publish_review` | более 20 страниц `discussions` | нет | `failed`, `gitlab_forbidden` | check-run GitHub не вызывается | без бесконечного retry |
-| Пустой `GITLAB_TOKEN` | `gitlab.publish_review` | gateway не сконфигурирован | — | Run остаётся в `publishing` (lease/reconciler T17), HTTP нет | check-run GitHub не вызывается | publishing зависает до конфигурации |
+| Runtime GitLab не настроен | `gitlab.publish_review` | шлюз публикаций не собран | — | Run остаётся в `publishing` (lease/reconciler T17), HTTP нет | check-run GitHub не вызывается | publishing до настройки runtime |
+| Нет сохранённого токена connection или отзыв | `gitlab.publish_review` | origin неактивен, либо revoke стирает ciphertext connection | нет нового HTTP | revoke: `cancelled`, `installation_revoked` (queued, running и publishing в той же транзакции); неактивный origin на публикации: `cancelled`, `installation_unavailable` | check-run GitHub не вызывается | `cancelled` |
 
-Перед **каждым** POST discussion publisher сверяет актуальный head MR (GET `/versions`, первый элемент — текущая версия). Идемпотентность — маркеры `findings_hash` в теле note (SD §8.4). Адаптер ходит в корень `GITLAB_BASE_URL`; код добавляет `/api/v4`. Координатный fallback для неопубликованных inline — тот же `move_inline_to_body`, что у GitHub.
+Перед **каждым** POST discussion publisher сверяет актуальный head MR (GET `/versions`, первый элемент — текущая версия). Идемпотентность — маркеры `findings_hash` в теле note (SD §8.4). Адаптер ходит в `instance_origin` connection; код добавляет `/api/v4`. Координатный fallback для неопубликованных inline — тот же `move_inline_to_body`, что у GitHub.
 
 **Сбои Bitbucket Cloud (`bitbucket.publish_review`, #333).**
 
