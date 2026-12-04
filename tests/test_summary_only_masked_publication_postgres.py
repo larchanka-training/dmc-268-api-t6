@@ -406,7 +406,7 @@ def test_empty_hunk_no_text_clears_review_patch_and_leaves_checked_paths_empty(e
                     source_factory=lambda _pins: Policy(),
                 ),
                 context_builder=lambda _run: BuildReviewContext(
-                    source=RevisionSource(), parser=Parser(), counter=EstimatedTokenCounter()
+                    source=RevisionSource(), parser=Parser(), counter=LegacyTokenCounter()
                 ),
                 trace=trace,
                 payloads=trace,
