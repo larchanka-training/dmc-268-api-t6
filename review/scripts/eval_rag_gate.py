@@ -4,7 +4,7 @@
 Usage: uv run python review/scripts/eval_rag_gate.py --root test-prs-dataset/rag \\
            --run rag_off=DIR --run rag_off=DIR --run rag_off=DIR \\
            --run rag_on=DIR --run rag_on=DIR --run rag_on=DIR \\
-           [--oracle oracle/hallucination.json] [--markdown]
+           [--oracle test-prs-dataset/rag/reports/146-v5/oracle/hallucination.json] [--markdown]
 
 Each ``--run LABEL=DIR`` names one capture directory (``manifest.json`` + ``<case>.json``
 responses) of ``eval_live --rag-arm``: ``rag_off`` is arm A (recorded arm ``none``), ``rag_on``
