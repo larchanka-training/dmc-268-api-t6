@@ -108,7 +108,7 @@ def test_pipeline_trace_table_keeps_upstream_manifest_and_bitbucket_rows() -> No
     assert "`retrieved_excerpt`" in trace_table
     assert "| `context.rag` |" in trace_table
     assert (
-        "| `context.manifest` — только snapshot-путь с закреплённым v4, v5, v7 или v8"
+        "| `context.manifest` — только snapshot-путь с закреплённым v4, v5, v7, v8 или v9"
         in trace_table
     )
     assert "| `bitbucket.publish_review`" in trace_table
