@@ -39,7 +39,7 @@ from app.modules.reviews.application.policy_snapshot import (
 )
 from app.modules.reviews.application.prompt_budget import (
     TokenCounter,
-    _priority,
+    file_priority,
     send_budget_for,
     token_counter_for,
     validate_execution_profile_versions,
@@ -304,7 +304,7 @@ def _fit_verifier_code(
         range(len(files)),
         key=lambda idx: (
             bool(protected.get(files[idx].path)),
-            _priority(files[idx], rules),
+            file_priority(files[idx], rules),
             files[idx].path,
         ),
         reverse=True,

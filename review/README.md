@@ -37,7 +37,8 @@ from the database; the separate snapshot verifier still loads a pinned package r
 | `examples/`                             | synthetic diff and sample outputs (proof run)       |
 
 The current live prompt files are `review.system.v8` (#318) and
-`review.conventions.v2`. `seed_prompt_versions` in `app/bootstrap/seed_prompts.py`
+`review.conventions.v2`; the active snapshot verifier prompt is
+`review.verifier.v2` (#219). `seed_prompt_versions` in `app/bootstrap/seed_prompts.py`
 activates the newest known version of each key in `prompt_versions` by setting
 `is_active`, so a new run pins v8, unless its repository overrides the review prompt
 (`repositories.prompt_version_id`), and takes the snapshot path; a run pinned to v7 stays on

@@ -22,10 +22,10 @@ from app.modules.reviews.application.get_run_diff import DiffSnapshot, review_fi
 from app.modules.reviews.application.handle_review_run import ClaimedAttempt
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import RunConventionsInput, RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta, RepoConventions
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_output import VerifiedReviewOutput
@@ -208,7 +208,7 @@ def test_gitlab_v4_worker_reviews_and_verifies_the_pinned_snapshot(
         context_builder=lambda run: BuildReviewContext(
             source=Tree(),
             parser=Parser(),
-            counter=EstimatedTokenCounter(),
+            counter=LegacyTokenCounter(),
         ),
         trace=trace,
     )

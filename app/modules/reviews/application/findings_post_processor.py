@@ -18,6 +18,12 @@ from app.modules.reviews.application.coverage_schema import (
 from app.modules.reviews.application.diff_anchor import Anchor, AnchorRejection, resolve_anchor
 from app.modules.reviews.application.diff_map import DiffMap, is_supported_path
 from app.modules.reviews.application.review_output import (
+    Bucket as Bucket,
+)
+from app.modules.reviews.application.review_output import (
+    DropReason as DropReason,
+)
+from app.modules.reviews.application.review_output import (
     Effort,
     ReviewFinding,
     ReviewFindingV2,
@@ -42,24 +48,6 @@ from app.modules.reviews.application.verdict import (
     severity_counts,
 )
 
-DropReason = (
-    Literal[
-        "lint_pattern",
-        "duplicate",
-        "severity_threshold",
-        "unknown_path",
-        "ignored_file",
-        "line_absent",
-        "anchor_not_visible",
-        "evidence_not_shown",
-        "evidence_source_disallowed",
-        "revision_mismatch",
-        "insufficient_context",
-        "contradicted",
-    ]
-    | str
-)
-Bucket = Literal["inline", "body_only", "dropped"]
 RiskScore = Literal["High", "Medium", "Low"]
 
 REVIEW_BODY_CHAR_BUDGET = 4000
@@ -240,12 +228,12 @@ class FindingsPostProcessor:
             )
             candidates = []
 
-        candidates, lint_dropped = self._drop_lint_patterns(candidates)
+        candidates, lint_dropped = self.drop_lint_patterns(candidates)
         dropped.extend(lint_dropped)
-        candidates, duplicate_dropped = self._deduplicate(candidates)
+        candidates, duplicate_dropped = self.deduplicate(candidates)
         dropped.extend(duplicate_dropped)
         if apply_severity_threshold:
-            candidates, below_threshold = self._drop_below_threshold(candidates, severity_threshold)
+            candidates, below_threshold = self.drop_below_threshold(candidates, severity_threshold)
             dropped.extend(below_threshold)
 
         prepared: list[ProcessedFinding] = []
@@ -268,11 +256,11 @@ class FindingsPostProcessor:
         body_only = [item for item in prepared if item.bucket == "body_only"] + overflow
 
         inline = [
-            self._repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
+            self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
             for item in inline
         ]
         body_only = [
-            self._repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
+            self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
             for item in body_only
         ]
         moved_to_body = [item for item in inline if item.bucket == "body_only"]
@@ -283,7 +271,7 @@ class FindingsPostProcessor:
             1 for item in dropped if item.drop_reason == "severity_threshold"
         )
         kept = tuple(inline + body_only)
-        technical_drop_counts = Counter(
+        technical_drop_counts: Counter[str] = Counter(
             item.drop_reason
             for item in dropped
             if item.drop_reason in TECHNICAL_DROP_COVERAGE_CODES
@@ -353,9 +341,10 @@ class FindingsPostProcessor:
             context_degradation_note=context_degradation_note,
         )
 
-    def _drop_lint_patterns(
+    def drop_lint_patterns(
         self, candidates: list[ProcessedFinding]
     ) -> tuple[list[ProcessedFinding], list[ProcessedFinding]]:
+        """Drop non-critical/high findings matching noisy lint patterns."""
         kept: list[ProcessedFinding] = []
         dropped: list[ProcessedFinding] = []
         for item in candidates:
@@ -375,9 +364,10 @@ class FindingsPostProcessor:
         return kept, dropped
 
     @staticmethod
-    def _deduplicate(
+    def deduplicate(
         candidates: list[ProcessedFinding],
     ) -> tuple[list[ProcessedFinding], list[ProcessedFinding]]:
+        """Keep the highest-quality candidate per normalized file/line/title key."""
         winners: dict[tuple[str, int, str], ProcessedFinding] = {}
         dropped: list[ProcessedFinding] = []
         for item in candidates:
@@ -398,9 +388,10 @@ class FindingsPostProcessor:
         return sorted(winners.values(), key=lambda item: item.position), dropped
 
     @staticmethod
-    def _drop_below_threshold(
+    def drop_below_threshold(
         candidates: list[ProcessedFinding], threshold: SeverityThresholdValue
     ) -> tuple[list[ProcessedFinding], list[ProcessedFinding]]:
+        """Drop candidates whose severity is below the configured threshold."""
         published = PUBLISHED_SEVERITIES[threshold]
         kept: list[ProcessedFinding] = []
         dropped: list[ProcessedFinding] = []
@@ -414,11 +405,12 @@ class FindingsPostProcessor:
         return kept, dropped
 
     @staticmethod
-    def _repair_attribution(
+    def repair_attribution(
         item: ProcessedFinding,
         rule_names: frozenset[str],
         allowed_v2_rules: frozenset[str] | None = None,
     ) -> ProcessedFinding:
+        """Clear unverified or disallowed rule attribution from a finding."""
         finding = item.finding
         if allowed_v2_rules is not None and finding.rule_name is not None:
             if finding.rule_name in allowed_v2_rules:

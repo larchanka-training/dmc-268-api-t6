@@ -132,22 +132,8 @@ def _finding(rule_name: str | None) -> ReviewFindingV2:
     ("state", "expected"),
     [
         ("content", (True, None)),
-        (
-            "empty",
-            (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but project_conventions_document shows no lines",
-            ),
-        ),
-        (
-            "missing",
-            (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but no project_conventions_document in manifest",
-            ),
-        ),
+        ("empty", (False, "evidence_source_disallowed")),
+        ("missing", (False, "evidence_source_disallowed")),
     ],
 )
 def test_agents_attribution_needs_a_document_shown_with_content(
@@ -162,22 +148,8 @@ def test_agents_attribution_needs_a_document_shown_with_content(
     ("state", "expected"),
     [
         ("content", (True, None)),
-        (
-            "empty",
-            (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but repository_rules shows no lines",
-            ),
-        ),
-        (
-            "missing",
-            (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but no repository_rules in manifest",
-            ),
-        ),
+        ("empty", (False, "evidence_source_disallowed")),
+        ("missing", (False, "evidence_source_disallowed")),
     ],
 )
 def test_rules_attribution_needs_a_document_shown_with_content(
@@ -211,27 +183,14 @@ def test_service_defaults_and_null_attribution_ignore_the_policy_documents(state
     assert validate_v2_attribution(_finding(None), manifest, pr_meta=META) == (True, None)
     assert validate_v2_attribution(
         _finding("service-defaults:BE-001"), without_defaults, pr_meta=META
-    ) == (
-        False,
-        "evidence_source_disallowed: rule_name is 'service-defaults:BE-001' "
-        "but no service_defaults in manifest",
-    )
+    ) == (False, "evidence_source_disallowed")
 
 
 @pytest.mark.parametrize(
     ("rule_name", "block_id", "expected_reason"),
     [
-        (
-            AGENTS,
-            "policy-agents",
-            "evidence_source_disallowed: rule_name is 'AGENTS.md' but the document has no content",
-        ),
-        (
-            RULES,
-            "policy-rules",
-            "evidence_source_disallowed: rule_name is '.review/rules.md' "
-            "but the document has no content",
-        ),
+        (AGENTS, "policy-agents", "evidence_source_disallowed"),
+        (RULES, "policy-rules", "evidence_source_disallowed"),
     ],
 )
 def test_a_whitespace_only_document_is_not_citable_by_the_snapshot_status(

@@ -678,11 +678,11 @@ class ExecuteReviewRun:
                     cand_id,
                     attr_err,
                 )
-                drop_code = attr_err.split(":")[0].strip() if attr_err else "evidence_not_shown"
+                assert attr_err is not None
                 _dropped_findings.append(
                     DroppedCandidateRecord(
                         finding=finding,
-                        drop_reason=drop_code,
+                        drop_reason=attr_err,
                         position=idx,
                     )
                 )
@@ -697,7 +697,7 @@ class ExecuteReviewRun:
             ProcessedFinding(c.finding, cand_positions.get(id(c.finding), idx), "inline")
             for idx, c in enumerate(candidates)
         ]
-        kept_candidates, lint_dropped = post_processor._drop_lint_patterns(processed_candidates)
+        kept_candidates, lint_dropped = post_processor.drop_lint_patterns(processed_candidates)
         for item in lint_dropped:
             _dropped_findings.append(
                 DroppedCandidateRecord(
@@ -706,7 +706,7 @@ class ExecuteReviewRun:
                     position=item.position,
                 )
             )
-        kept_candidates, duplicate_dropped = post_processor._deduplicate(kept_candidates)
+        kept_candidates, duplicate_dropped = post_processor.deduplicate(kept_candidates)
         for item in duplicate_dropped:
             _dropped_findings.append(
                 DroppedCandidateRecord(
@@ -753,7 +753,7 @@ class ExecuteReviewRun:
         repaired_candidates: list[CandidateFindingItem] = []
         for cand in filtered_candidates:
             position = cand_positions.get(id(cand.finding), 0)
-            repaired = post_processor._repair_attribution(
+            repaired = post_processor.repair_attribution(
                 ProcessedFinding(cand.finding, position, "inline"),
                 rule_names,
                 allowed_v2_rules=allowed_v2_rules,
@@ -797,7 +797,9 @@ class ExecuteReviewRun:
             _dropped_findings.append(
                 DroppedCandidateRecord(
                     finding=cand.finding,
-                    drop_reason=status,
+                    drop_reason="contradicted"
+                    if status == "contradicted"
+                    else "insufficient_context",
                     position=cand_positions.get(id(cand.finding), 0),
                 )
             )
@@ -819,7 +821,7 @@ class ExecuteReviewRun:
             ProcessedFinding(cand.finding, cand_positions.get(id(cand.finding), idx), "inline")
             for idx, cand in enumerate(supported)
         ]
-        surviving_processed, below_threshold_processed = post_processor._drop_below_threshold(
+        surviving_processed, below_threshold_processed = post_processor.drop_below_threshold(
             supported_processed, severity_threshold
         )
         for item in below_threshold_processed:

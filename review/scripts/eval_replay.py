@@ -546,7 +546,7 @@ def _attribution_loss(
     )
     nulled = 0
     for position, finding in enumerate(findings):
-        repaired = FindingsPostProcessor._repair_attribution(
+        repaired = FindingsPostProcessor.repair_attribution(
             ProcessedFinding(finding, position, "inline"),
             rule_names,
             allowed_v2_rules=allowed_v2_rules,
