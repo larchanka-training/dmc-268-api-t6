@@ -9,8 +9,9 @@ verifier records ``llm.call`` and ``llm.verify``, if those paths run.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from dataclasses import dataclass, field
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any, Self
@@ -36,8 +37,13 @@ from app.modules.reviews.application.conventions import (
     RepositoryFile,
     RepositorySnapshot,
 )
+from app.modules.reviews.application.diff_anchor import AnchorRejection, resolve_anchor
+from app.modules.reviews.application.diff_map import VcsProviderName, build_diff_map
 from app.modules.reviews.application.execute_review import ExecuteReviewRun, ReviewPromptInput
-from app.modules.reviews.application.findings_post_processor import summary_from_result
+from app.modules.reviews.application.findings_post_processor import (
+    FindingsPostProcessor,
+    summary_from_result,
+)
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, review_files_from_snapshots
 from app.modules.reviews.application.handle_review_run import ClaimedAttempt, DeliveryOutcome
 from app.modules.reviews.application.policy_snapshot import CallManifest
@@ -47,21 +53,41 @@ from app.modules.reviews.application.process_run import (
     RunConventionsInput,
     RunVcsInput,
 )
+from app.modules.reviews.application.prompt_budget import verify_provenance_pre_send_guard
 from app.modules.reviews.application.prompt_builder import (
+    PromptBuilder,
     PullRequestMeta,
     RepoConventions,
     ReviewContext,
+    file_block_id,
 )
-from app.modules.reviews.application.reflection_pass import ReflectionPass
+from app.modules.reviews.application.reflection_pass import (
+    ReflectionPass,
+    VerificationInvalidOutputError,
+)
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
     EstimatedTokenCounter,
     ReviewContextStage,
 )
-from app.modules.reviews.application.review_output import NoModelAnswer
+from app.modules.reviews.application.review_output import (
+    EvidenceRef,
+    NoModelAnswer,
+    ReviewFinding,
+    ReviewFindingV2,
+    ReviewOutput,
+    ReviewSummary,
+    validate_v2_attribution,
+    validate_v2_coordinates,
+)
 from app.modules.reviews.application.run_coverage import CoverageItem, CoverageStatus, RunCoverage
 from app.modules.reviews.application.run_failures import RunSkipped
-from app.modules.reviews.application.vcs_diff import OmissionReason, VcsFile, VcsPullRequest
+from app.modules.reviews.application.vcs_diff import (
+    OmissionReason,
+    PullRequestLocator,
+    VcsFile,
+    VcsPullRequest,
+)
 from tests.execute_review_fakes import _AcceptingCheckpointPublisher
 from tests.test_prepare_policy_snapshot import Store, Uow
 from tests.test_review_context_stage import (
@@ -276,6 +302,7 @@ class Prompts:
 class Model:
     trace: Trace
     files_changed: int
+    findings: tuple[dict[str, Any], ...] = ()
 
     async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
         return PullRequestMeta(
@@ -285,12 +312,29 @@ class Model:
     async def draft_review(self, *, context: ReviewContext) -> dict[str, object]:
         await _note(self.trace, "llm.call", {"operation": "review"})
         await _note(self.trace, "llm.review_output", {})
+        if self.findings:
+            return {
+                "findings": list(self.findings),
+                "summary": {
+                    "problem": "One issue found.",
+                    "done_well": "Good structure.",
+                    "effort": "small",
+                },
+            }
         return {"findings": []}
 
 
 class Verifier:
-    def __init__(self, trace: Trace) -> None:
+    def __init__(
+        self,
+        trace: Trace,
+        *,
+        evidence_block_id: str = file_block_id("src/note.txt"),
+        evidence_lines: tuple[int, int] = (1, 1),
+    ) -> None:
         self._trace = trace
+        self._evidence_block_id = evidence_block_id
+        self._evidence_lines = evidence_lines
 
     def max_prompt_tokens(self) -> int:
         return 100_000
@@ -315,7 +359,26 @@ class Verifier:
             },
         )
         await _note(self._trace, "llm.verify", {})
-        return {"decisions": []}
+        cids = re.findall(r'candidate_id="([^"]+)"', user_prompt)
+        start_line, end_line = self._evidence_lines
+        return {
+            "decisions": [
+                {
+                    "candidate_id": cid,
+                    "status": "supported",
+                    "reason": "Verified against hunk lines.",
+                    "evidence_refs": [
+                        {
+                            "block_id": self._evidence_block_id,
+                            "start_line": start_line,
+                            "end_line": end_line,
+                        }
+                    ],
+                    "requirement_refs": [],
+                }
+                for cid in cids
+            ]
+        }
 
 
 class DiffFlag:
@@ -335,6 +398,16 @@ class DiffFlag:
         if self._runs.stored is None:
             raise AssertionError("the summary-only stop reloads stored rows")
         self._runs.stored = _mark_summary_only_rows(self._runs.stored)
+        return summarize(self._runs.stored)
+
+    async def save_without_text_payload(
+        self,
+        run_id: UUID,
+        summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        if self._runs.stored is None:
+            raise AssertionError("the no-text path reloads stored rows")
+        self._runs.stored = [replace(row, review_patch=None) for row in self._runs.stored]
         return summarize(self._runs.stored)
 
 
@@ -365,6 +438,8 @@ def _run(
     attempts: int = 1,
     record_check_run: bool = False,
     version: str = "v2",
+    model_findings: tuple[dict[str, Any], ...] = (),
+    verifier_lines: tuple[int, int] = (1, 1),
 ) -> Outcome:
     trace = Trace()
     runs = Runs(version=version)
@@ -374,6 +449,24 @@ def _run(
         blobs={_TEXT_BLOB: _SOURCE.encode(), **(blobs or {})},
     )
     store = Store() if version == "v2" else _store(version)
+    if model_findings and store.pins is not None:
+        from hashlib import sha256
+        from importlib.resources import files as package_files
+
+        bindings = store.pins.prompt_bindings
+        verifier_ver = bindings.verifier_version or "v2"
+        verifier_raw = (
+            package_files("review.prompts")
+            .joinpath(f"review.verifier.{verifier_ver}.md")
+            .read_text(encoding="utf-8")
+        )
+        store.pins = replace(
+            store.pins,
+            prompt_bindings=replace(
+                bindings,
+                verifier_checksum=sha256(verifier_raw.encode("utf-8")).hexdigest(),
+            ),
+        )
     stage = ReviewContextStage(
         checkpoint=_checkpoint,
         runs=runs,
@@ -407,10 +500,10 @@ def _run(
     pipeline = ExecuteReviewRun(
         processor,
         Prompts(runs),
-        Model(trace, files_changed),
+        Model(trace, files_changed, findings=model_findings),
         publisher,
         context_filter=stage,
-        reflection_pass=ReflectionPass(Verifier(trace)),
+        reflection_pass=ReflectionPass(Verifier(trace, evidence_lines=verifier_lines)),
     )
     if record_check_run:
         recorded = FakeRun()
@@ -949,6 +1042,7 @@ def test_a_snapshot_run_without_text_is_partial_without_summary_only_or_a_model_
     assert build["coverage"]["reason_counts"] == reasons
     assert build["coverage"]["exclusion_counts"] == exclusions
     assert outcome.stored and not any(row.summary_only for row in outcome.stored)
+    assert all(row.review_patch is None for row in outcome.stored)
     assert [tool for tool, _, _ in outcome.trace.steps] == [
         "policy.load",
         "vcs.fetch_diff",
@@ -958,16 +1052,206 @@ def test_a_snapshot_run_without_text_is_partial_without_summary_only_or_a_model_
     _assert_published_without_a_model(outcome.published)
 
 
-def test_a_truncated_patch_with_rows_is_not_no_text_partial() -> None:
-    # Its rows are analysable text (CVS §2.2), which no-text partial never takes. Until the
-    # builder reads them, the set keeps the residual summary-only stop.
+def test_a_truncated_patch_with_rows_runs_review_with_l1_and_partial_coverage() -> None:
+    # CVS §2.2: a truncated patch with surviving rows contributes L1 hunks and partial coverage.
     outcome = _run((_missing(3, "@@ -0,0 +1 @@\n+x\n"),), files_changed=1, version="v5")
     build = _context(outcome.trace)
 
-    assert build["status"] == "summary_only"
-    assert build["reason"] == "no_reviewable_files"
-    assert outcome.stored and all(row.summary_only for row in outcome.stored)
-    _assert_no_model_call(outcome.trace)
+    assert outcome.skipped is None
+    assert outcome.result is True
+    assert build["status"] == "review"
+    assert build["reason"] is None
+    assert [
+        (block["level"], block["path"]) for block in build["blocks"] if block["level"] == "L1"
+    ] == [("L1", "src/note.txt")]
+    assert build["coverage"]["status"] == "partial"
+    assert build["coverage"]["reason_counts"] == {"patch_truncated": 1}
+    assert any(call.get("operation") == "review" for call in _calls(outcome.trace))
+
+
+def test_truncated_patch_alongside_code_contributes_l1_hunks_and_body_only_findings() -> None:
+    truncated = _missing(3, "@@ -0,0 +1 @@\n+x\n")
+    outcome = _run((_text(1), truncated), files_changed=2, version="v5")
+    build = _context(outcome.trace)
+
+    assert build["status"] == "review"
+    assert sorted(block["path"] for block in build["blocks"] if block["level"] == "L1") == [
+        "src/app.py",
+        "src/note.txt",
+    ]
+    assert build["coverage"]["status"] == "partial"
+    assert build["coverage"]["reviewed_files"] == 1
+    assert build["coverage"]["reason_counts"] == {"patch_truncated": 1}
+
+    assert outcome.stored is not None
+    changed, omitted = review_files_from_snapshots(outcome.stored)
+    assert [item.path for item in changed] == ["src/app.py", "src/note.txt"]
+    assert omitted == ()
+
+    pr = VcsPullRequest(
+        PullRequestLocator(17, "octo/repo", 7),
+        _HEAD,
+        _BASE,
+        PullRequestMeta("t", None, "octo", "f", "main", (), 2, 4, 0, False, False),
+    )
+    context = ReviewContext(
+        system="system",
+        rules=(),
+        agents_md=None,
+        conventions=RepoConventions(_PATTERNS, _RECOMMENDATIONS),
+        pr_meta=replace(pr.meta, head_sha=_HEAD, diff_old_sha="c" * 40),
+        changed_files=changed,
+        omitted_files=omitted,
+    )
+    manifest = PromptBuilder().build_manifest(context, call_id=_RUN, stage="review")
+    verify_provenance_pre_send_guard(manifest, context=context)
+
+    v2 = ReviewFindingV2(
+        path="src/note.txt",
+        start_line=None,
+        line=1,
+        severity="high",
+        category="correctness",
+        title="Truncated line issue",
+        body="Detail",
+        confidence=0.95,
+        suggestion=None,
+        rule_name=None,
+        evidence_refs=[
+            EvidenceRef(block_id=file_block_id("src/note.txt"), start_line=1, end_line=1)
+        ],
+    )
+    empty_hunk_snapshot = DiffSnapshot(
+        "src/empty_hunk.py",
+        "@@ -0,0 +0,0 @@",
+        _TEXT_BLOB,
+        additions=2,
+        changes=2,
+        review_patch="@@ -0,0 +0,0 @@",
+    )
+    filtered_changed, filtered_omitted = review_files_from_snapshots([empty_hunk_snapshot])
+    assert filtered_changed == ()
+    assert filtered_omitted == ("src/empty_hunk.py",)
+    assert validate_v2_coordinates(v2, changed, original_files=changed) == (True, None)
+    assert validate_v2_attribution(v2, manifest, pr_meta=context.pr_meta) == (True, None)
+
+    diff_map = build_diff_map(
+        pr,
+        (_text(1), truncated),
+        provider=VcsProviderName.GITHUB,
+        repository_id=_REPOSITORY,
+        diff_old_sha="c" * 40,
+    )
+    assert (
+        resolve_anchor(diff_map, path="src/note.txt", start_line=None, line=1)
+        is AnchorRejection.INCOMPLETE_DIFF
+    )
+
+    candidate = {
+        "path": "src/note.txt",
+        "start_line": None,
+        "line": 1,
+        "severity": "high",
+        "category": "correctness",
+        "title": "Truncated line issue",
+        "body": "Detail",
+        "confidence": 0.95,
+        "suggestion": None,
+        "rule_name": None,
+        "evidence_refs": [
+            {"block_id": file_block_id("src/note.txt"), "start_line": 1, "end_line": 1}
+        ],
+    }
+
+    # Positive path: truncated-file finding passes ReflectionPass verifier with hunk evidence,
+    # and post-processing demotes it to body_only because the file anchor is INCOMPLETE_DIFF.
+    verified = _run(
+        (_text(1), truncated),
+        files_changed=2,
+        version="v5",
+        model_findings=(candidate,),
+        verifier_lines=(1, 1),
+    )
+    assert any(call.get("operation") == "verify" for call in _calls(verified.trace))
+    published = verified.published[0]
+    assert isinstance(published, Mapping)
+    raw_findings = published["findings"]
+    raw_summary = published["summary"]
+    assert isinstance(raw_findings, list)
+    assert isinstance(raw_summary, Mapping)
+    verified_findings = [
+        ReviewFinding(
+            path=item["path"],
+            start_line=item["start_line"],
+            line=item["line"],
+            severity=item["severity"],
+            category=item["category"],
+            title=item["title"],
+            body=item["body"],
+            confidence=item["confidence"],
+            suggestion=item["suggestion"],
+            rule_name=item["rule_name"],
+        )
+        for item in raw_findings
+    ]
+    assert [item.path for item in verified_findings] == ["src/note.txt"]
+    processed = FindingsPostProcessor.from_default_patterns().process(
+        ReviewOutput(
+            summary=ReviewSummary(
+                problem=str(raw_summary["problem"]),
+                done_well=str(raw_summary["done_well"]),
+                effort=raw_summary["effort"],
+            ),
+            findings=verified_findings,
+        ),
+        diff_map=diff_map,
+        checked_paths=frozenset(item.path for item in changed),
+        rule_names=frozenset(),
+    )
+    assert processed.inline == ()
+    assert [item.finding.path for item in processed.body_only] == ["src/note.txt"]
+
+    # Negative path 1: verifier cites unshown lines on the truncated file -> fails verification.
+    with pytest.raises(VerificationInvalidOutputError, match="is not shown in verifier manifest"):
+        _run(
+            (_text(1), truncated),
+            files_changed=2,
+            version="v5",
+            model_findings=(candidate,),
+            verifier_lines=(99, 99),
+        )
+
+    # Negative path 2: reviewer candidate itself cites unshown lines -> dropped before verifier.
+    bad_candidate = {
+        **candidate,
+        "evidence_refs": [
+            {"block_id": file_block_id("src/note.txt"), "start_line": 99, "end_line": 99}
+        ],
+    }
+    rejected_reviewer = _run(
+        (_text(1), truncated),
+        files_changed=2,
+        version="v5",
+        model_findings=(bad_candidate,),
+    )
+    assert not any(call.get("operation") == "verify" for call in _calls(rejected_reviewer.trace))
+    reviewer_published = rejected_reviewer.published[0]
+    assert isinstance(reviewer_published, Mapping)
+    assert reviewer_published["findings"] == []
+
+
+def test_review_files_from_snapshots_moves_empty_hunk_patch_to_omitted() -> None:
+    empty_hunk = DiffSnapshot(
+        "src/empty_hunk.py",
+        "@@ -0,0 +0,0 @@",
+        _TEXT_BLOB,
+        additions=2,
+        changes=2,
+        review_patch="@@ -0,0 +0,0 @@",
+    )
+    changed, omitted = review_files_from_snapshots([empty_hunk])
+    assert changed == ()
+    assert omitted == ("src/empty_hunk.py",)
 
 
 def test_a_second_attempt_without_text_stays_partial_without_summary_only() -> None:
@@ -1109,7 +1393,7 @@ def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_mas
     import httpx
 
     from app.modules.integrations.gitlab.infrastructure.run_http import GitLabRunHttp
-    from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsProvider
+    from app.modules.reviews.application.vcs_diff import VcsProvider
     from app.modules.reviews.infrastructure.gitlab_vcs import HttpGitLabVcsProvider
     from tests.gitlab_run_fakes import INPUT, POLICY, Credentials, Router
 
