@@ -34,7 +34,11 @@ from app.modules.reviews.application.process_run import (
     RunConventionsInput,
     RunVcsInput,
 )
-from app.modules.reviews.application.prompt_budget import policy_tokens, token_counter_for
+from app.modules.reviews.application.prompt_budget import (
+    LegacyTokenCounter,
+    policy_tokens,
+    token_counter_for,
+)
 from app.modules.reviews.application.prompt_builder import (
     PullRequestMeta,
     RepoConventions,
@@ -42,7 +46,6 @@ from app.modules.reviews.application.prompt_builder import (
 )
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_path import (
@@ -266,7 +269,7 @@ def _stage(store: Store, trace: Trace, *, provider: str = "github") -> ReviewCon
             uow_factory=lambda: Uow(store), source_factory=lambda pins: Source()
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=SourceTree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=SourceTree(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=trace,
     )

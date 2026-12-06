@@ -405,7 +405,10 @@ def _guard_snapshot_budget(context: ReviewContext, counter: TokenCounter, max_to
         verify_pre_send_guard(context, counter, max_input_tokens=max_tokens)
     except PolicyBudgetExceededError as exc:
         raise PolicyError(
-            PolicyErrorCode.PROMPT_BUDGET_EXCEEDED, str(exc), limit=exc.limit, actual=exc.actual
+            PolicyErrorCode.PROMPT_BUDGET_EXCEEDED,
+            str(exc).removeprefix(f"{PolicyErrorCode.PROMPT_BUDGET_EXCEEDED.value}: "),
+            limit=exc.limit,
+            actual=exc.actual,
         ) from exc
     except PreSendGuardError as exc:
         mandatory_tokens = _mandatory_policy_tokens(context, counter)
@@ -417,7 +420,10 @@ def _guard_snapshot_budget(context: ReviewContext, counter: TokenCounter, max_to
                 limit=max_tokens,
                 actual=mandatory_tokens,
             ) from exc
-        raise RunFailure(LlmErrorCode.CONTEXT_OVERFLOW.value, str(exc)) from exc
+        raise RunFailure(
+            LlmErrorCode.CONTEXT_OVERFLOW.value,
+            str(exc).removeprefix(f"{LlmErrorCode.CONTEXT_OVERFLOW.value}: "),
+        ) from exc
 
 
 def _messages(prompt: ReviewPrompt) -> tuple[ChatMessage, ...]:

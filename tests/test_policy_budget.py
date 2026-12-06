@@ -1026,3 +1026,83 @@ def test_pre_send_guard_uses_run_policy_cap(
 )
 def test_execution_profiles_keep_default_policy_cap(profile: ExecutionProfile) -> None:
     assert profile.max_policy_tokens == 12_000
+
+
+def test_pre_send_guard_exact_total_limit_boundary_and_candidate_role_kind() -> None:
+    from app.modules.reviews.application.prompt_budget import prompt_tokens
+
+    counter = CharCounter()
+    snapshot = make_snapshot(rules_text="Small rule\n")
+    context = ReviewContext(
+        system="SYSTEM",
+        rules=(),
+        agents_md=None,
+        conventions=RepoConventions((), ()),
+        pr_meta=PullRequestMeta("Title", None, "dev", "b", "main", (), 1, 1, 0, False, False),
+        changed_files=(ChangedFile("app/a.py", "modified", (DiffLine(1, "added", "x = 1"),)),),
+        omitted_files=(),
+        policy_snapshot=snapshot,
+    )
+    exact_limit = prompt_tokens(context, counter)
+    verify_pre_send_guard(context, counter, max_input_tokens=exact_limit)
+    with pytest.raises(PreSendGuardError, match="llm_context_overflow"):
+        verify_pre_send_guard(context, counter, max_input_tokens=exact_limit - 1)
+
+    allowed_manifest = CallManifest(
+        call_id=uuid.uuid4(),
+        run_id=snapshot.run_id,
+        stage="verification",
+        blocks=(
+            ManifestBlock(
+                block_id="cand-0",
+                source_role=SourceRole.CANDIDATE,
+                source_kind="candidate_findings",
+            ),
+        ),
+    )
+    verify_provenance_pre_send_guard(allowed_manifest, snapshot=snapshot)
+
+    for bad_kind in ("candidate_finding", "source_code"):
+        manifest = CallManifest(
+            call_id=uuid.uuid4(),
+            run_id=snapshot.run_id,
+            stage="review",
+            blocks=(
+                ManifestBlock(
+                    block_id="cand-0",
+                    source_role=SourceRole.CANDIDATE,
+                    source_kind=bad_kind,
+                ),
+            ),
+        )
+        with pytest.raises(PolicyError) as exc_info:
+            verify_provenance_pre_send_guard(manifest, snapshot=snapshot)
+        assert exc_info.value.code == PolicyErrorCode.CONTEXT_VIOLATION
+        assert "disallowed source_kind" in exc_info.value.message
+
+    from app.modules.reviews.application.run_failures import RunFailure
+    from app.modules.reviews.infrastructure.llm.models import _guard_snapshot_budget
+
+    tight_context = replace(
+        context,
+        changed_files=(ChangedFile("app/a.py", "modified", (DiffLine(1, "added", "y" * 600),)),),
+    )
+    with pytest.raises(RunFailure) as run_err:
+        _guard_snapshot_budget(tight_context, counter, exact_limit)
+    assert str(run_err.value).startswith("llm_context_overflow: rendered prompt is ")
+    assert "llm_context_overflow: llm_context_overflow:" not in str(run_err.value)
+
+    over_policy_snapshot = replace(
+        snapshot,
+        rules=make_policy_document_present(".review/rules.md", "r" * 300),
+        execution_profile=replace(snapshot.execution_profile, max_policy_tokens=100),
+    )
+    with pytest.raises(PolicyError) as policy_err:
+        _guard_snapshot_budget(
+            replace(context, policy_snapshot=over_policy_snapshot), counter, 50_000
+        )
+    assert policy_err.value.code is PolicyErrorCode.PROMPT_BUDGET_EXCEEDED
+    assert str(policy_err.value).startswith("policy_prompt_budget_exceeded: rendered policy is ")
+    assert "policy_prompt_budget_exceeded: policy_prompt_budget_exceeded:" not in str(
+        policy_err.value
+    )

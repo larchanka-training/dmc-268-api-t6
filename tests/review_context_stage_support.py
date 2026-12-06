@@ -21,6 +21,7 @@ from app.modules.reviews.application.policy_documents import PolicyEntryKind, Po
 from app.modules.reviews.application.policy_errors import PolicyError
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta
 from app.modules.reviews.application.rag_context import CachedBlobSource
 from app.modules.reviews.application.rag_index import (
@@ -35,7 +36,6 @@ from app.modules.reviews.application.review_context import (
     Representation,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_trace import ContextPayloadStore, RunTrace
@@ -281,7 +281,7 @@ def _stage(
         context_builder=context_builder
         or (
             lambda run: BuildReviewContext(
-                source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+                source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
             )
         ),
         trace=trace,
@@ -391,7 +391,7 @@ def _rag_builder(
         return BuildReviewContext(
             source=source,
             parser=Parser(),
-            counter=EstimatedTokenCounter(),
+            counter=LegacyTokenCounter(),
             retriever=retriever,
             rag_blobs=CachedBlobSource(
                 repository_id=run.repository_id,

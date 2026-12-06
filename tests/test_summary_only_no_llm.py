@@ -53,7 +53,10 @@ from app.modules.reviews.application.process_run import (
     RunConventionsInput,
     RunVcsInput,
 )
-from app.modules.reviews.application.prompt_budget import verify_provenance_pre_send_guard
+from app.modules.reviews.application.prompt_budget import (
+    LegacyTokenCounter,
+    verify_provenance_pre_send_guard,
+)
 from app.modules.reviews.application.prompt_builder import (
     PromptBuilder,
     PullRequestMeta,
@@ -67,7 +70,6 @@ from app.modules.reviews.application.reflection_pass import (
 )
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_output import (
@@ -477,7 +479,7 @@ def _run(
             source_factory=lambda pins: Policy(),
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=trace,
         payloads=DiffFlag(runs),
@@ -1447,7 +1449,7 @@ def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_mas
                     source_factory=lambda pins: Policy(rules=rules),
                 ),
                 context_builder=lambda run: BuildReviewContext(
-                    source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+                    source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
                 ),
                 trace=trace,
                 payloads=DiffFlag(runs),

@@ -25,6 +25,7 @@ from app.modules.reviews.application.execute_review import ExecuteReviewRun, Rev
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, StoreDiffSnapshot
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.process_run import ReviewRunProcessor, RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import ReviewContext
 from app.modules.reviews.application.rag_index import OpenReviewIndex, RagReadiness
 from app.modules.reviews.application.review_context import (
@@ -33,7 +34,6 @@ from app.modules.reviews.application.review_context import (
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_output import NoModelAnswer
@@ -73,7 +73,7 @@ class Builder:
     def __call__(self, run: RunVcsInput) -> BuildReviewContext:
         self.runs.append(run)
         return BuildReviewContext(
-            source=SourceTree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=SourceTree(), parser=Parser(), counter=LegacyTokenCounter()
         )
 
 

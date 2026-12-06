@@ -203,7 +203,7 @@ def test_validate_v2_attribution_checks_manifest_evidence_and_policy() -> None:
     )
     valid, reason = validate_v2_attribution(invalid_range_finding, manifest)
     assert valid is False
-    assert "not shown" in str(reason)
+    assert reason == "evidence_not_shown"
 
     # Evidence pointing to nonexistent block
     invalid_block_finding = make_valid_finding_v2(
@@ -211,7 +211,7 @@ def test_validate_v2_attribution_checks_manifest_evidence_and_policy() -> None:
     )
     valid, reason = validate_v2_attribution(invalid_block_finding, manifest)
     assert valid is False
-    assert "not found" in str(reason)
+    assert reason == "evidence_not_shown"
 
     # Rule name is AGENTS.md but no AGENTS block in manifest
     missing_policy_finding = make_valid_finding_v2(
@@ -220,7 +220,7 @@ def test_validate_v2_attribution_checks_manifest_evidence_and_policy() -> None:
     )
     valid, reason = validate_v2_attribution(missing_policy_finding, manifest)
     assert valid is False
-    assert "AGENTS.md" in str(reason)
+    assert reason == "evidence_source_disallowed"
 
 
 def test_review_finding_v2_line_and_title_validation() -> None:
@@ -332,7 +332,7 @@ def test_validate_v2_attribution_additional_branches() -> None:
     )
     valid, reason = validate_v2_attribution(f_bad_role, manifest)
     assert valid is False
-    assert "has invalid role" in str(reason)
+    assert reason == "evidence_source_disallowed"
 
     # Rule name is .review/rules.md but no repository_rules in manifest
     f_missing_rules = make_valid_finding_v2(
@@ -341,7 +341,7 @@ def test_validate_v2_attribution_additional_branches() -> None:
     )
     valid, reason = validate_v2_attribution(f_missing_rules, manifest)
     assert valid is False
-    assert "no repository_rules in manifest" in str(reason)
+    assert reason == "evidence_source_disallowed"
 
     # Rule name is AGENTS.md and manifest HAS AGENTS.md
     f_agents = make_valid_finding_v2(
@@ -370,7 +370,7 @@ def test_validate_v2_attribution_additional_branches() -> None:
     )
     valid, reason = validate_v2_attribution(f_agents, manifest_no_agents)
     assert valid is False
-    assert "no project_conventions_document in manifest" in str(reason)
+    assert reason == "evidence_source_disallowed"
 
     # Rule name is service-defaults:id but no service_defaults in manifest
     f_defaults = make_valid_finding_v2(
@@ -379,7 +379,7 @@ def test_validate_v2_attribution_additional_branches() -> None:
     )
     valid, reason = validate_v2_attribution(f_defaults, manifest)
     assert valid is False
-    assert "no service_defaults in manifest" in str(reason)
+    assert reason == "evidence_source_disallowed"
 
     # Rule name is service-defaults:id and manifest HAS service_defaults
     manifest_with_defaults = CallManifest(
@@ -465,9 +465,7 @@ def test_validate_v2_attribution_refuses_a_head_side_block_off_the_pr_head(
     )
 
     assert valid is False
-    assert reason == (
-        f"revision_mismatch: block revision 'foreign_head' does not match PR revision '{head_sha}'"
-    )
+    assert reason == "revision_mismatch"
 
 
 @pytest.mark.parametrize("side", ["RIGHT", None], ids=["right", "side-less"])

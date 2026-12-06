@@ -30,9 +30,9 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     RunPolicyPins,
 )
 from app.modules.reviews.application.process_run import RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_failures import RunCancelled
@@ -143,7 +143,7 @@ class GitLabReviewWorkerResources:
                         else RedisTreeCache(self._redis, repository_id=run.repository_id),
                     ),
                     parser=SubprocessSourceParser(),
-                    counter=EstimatedTokenCounter(),
+                    counter=LegacyTokenCounter(),
                     cache=None
                     if self._redis is None
                     else RedisAstFactsCache(self._redis, repository_id=run.repository_id),

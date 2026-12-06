@@ -31,10 +31,10 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     RunPolicyPins,
     build_policy_snapshot,
 )
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.rerun_run import RerunOutcome, create_rerun
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_ignore import parse_review_ignore
@@ -632,7 +632,7 @@ def test_complete_pins_make_snapshot_ready_and_the_pinned_prompt_picks_the_path(
                 merge_base=vcs,
                 prepare_policy=prepare,
                 context_builder=lambda run: BuildReviewContext(
-                    source=SourceTree(), parser=Parser(), counter=EstimatedTokenCounter()
+                    source=SourceTree(), parser=Parser(), counter=LegacyTokenCounter()
                 ),
             )
             await stage.begin(run_id)

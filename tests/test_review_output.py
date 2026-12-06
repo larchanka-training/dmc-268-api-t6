@@ -1086,7 +1086,7 @@ def test_store_review_output_persists_dropped_findings_coercion_tail() -> None:
     # Corrupted drop record through store.execute raises InvalidReviewOutput with run_id
     corrupted_store_value = VerifiedReviewOutput(
         valid_output(),
-        dropped_findings=[{"finding": {"bad": 1}, "drop_reason": "x", "position": 0}],
+        dropped_findings=[{"finding": {"bad": 1}, "drop_reason": "duplicate", "position": 0}],
     )
     with pytest.raises(InvalidReviewOutput) as exc_info:
         asyncio.run(store.execute(RUN_ID, corrupted_store_value))
@@ -1096,9 +1096,10 @@ def test_store_review_output_persists_dropped_findings_coercion_tail() -> None:
     for bad_dropped in (
         "not-a-list",
         ["not-a-dict"],
-        [{"finding": "not-a-dict", "drop_reason": "x", "position": 0}],
+        [{"finding": "not-a-dict", "drop_reason": "duplicate", "position": 0}],
         [{"finding": {}, "drop_reason": "", "position": 0}],
-        [{"finding": {"bad": 1}, "drop_reason": "x", "position": 0}],
+        [{"finding": {"bad": 1}, "drop_reason": "unknown_reason", "position": 0}],
+        [{"finding": {"bad": 1}, "drop_reason": "duplicate", "position": 0}],
     ):
         with pytest.raises(InvalidReviewOutput) as exc_info:
             coerce_dropped_findings(RUN_ID, bad_dropped)

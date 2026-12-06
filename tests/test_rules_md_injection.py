@@ -986,8 +986,7 @@ def test_legacy_post_processing_publishes_no_false_custom_rule_attribution() -> 
     """§11 row «wrong rule_name», legacy v1 path: no false custom-rule attribution.
 
     A rule name the run does not have is never published as the finding's attribution.
-    What happens to the finding instead (today: a silent generic finding, which §8.2 does
-    not allow) is tracked in #247 part 3 and is not pinned here.
+    Snapshot-path attribution repair before the verifier is verified separately (RFS §8.2).
     """
     parsed = parse_review_output(_review_output(rule_name="Security"))
 
