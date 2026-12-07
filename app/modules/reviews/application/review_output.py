@@ -259,17 +259,22 @@ def validate_v2_coordinates(
     *,
     original_files: tuple[ChangedFile, ...],
     ignored_paths: frozenset[str] = frozenset(),
+    binary_paths: frozenset[str] = frozenset(),
 ) -> tuple[bool, DropReason | None]:
     """Validate finding coordinates against pre-fit hunks and post-fit visibility (CVS §6.2).
 
     ``ignored_paths``: the names of changed files the policy stage proved ignored. An anchor
     on one is ``ignored_file`` before any check of its line: their text is never shown.
+    ``binary_paths``: the names of proven non-ignored binary changed files. A binary anchor
+    has no lines on the diff and drops as ``line_absent`` (CVS §6.2), not ``unknown_path``.
     """
     line = finding.line
     start_line = finding.start_line
 
     if finding.path in ignored_paths:
         return False, "ignored_file"
+    if finding.path in binary_paths:
+        return False, "line_absent"
     orig_file = next((f for f in original_files if f.path == finding.path), None)
     if orig_file is None:
         return False, "unknown_path"

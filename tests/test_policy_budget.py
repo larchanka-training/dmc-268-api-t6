@@ -954,6 +954,15 @@ def test_verify_verifier_mandatory_budget_missing_prompt_asset_raises_integrity_
     msg = exc_info.value.message
     assert "Unable to read verifier prompt resource 'review.verifier.v999.md'" in msg
 
+    # Historical v1 verifier prompt cannot be paired with the v2 verifier envelope (RFS §8).
+    v1_snapshot = replace(
+        snapshot, prompt_bindings=replace(snapshot.prompt_bindings, verifier_version="v1")
+    )
+    with pytest.raises(PolicyError) as exc_v1:
+        verify_verifier_mandatory_budget(replace(context, policy_snapshot=v1_snapshot))
+    assert exc_v1.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert "v1" in exc_v1.value.message
+
 
 @pytest.mark.parametrize("rule_length", [11_804, 11_805], ids=["exact", "one-over"])
 def test_default_policy_cap_accepts_exact_limit_and_rejects_one_over(rule_length: int) -> None:

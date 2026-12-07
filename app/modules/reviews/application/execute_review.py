@@ -158,13 +158,12 @@ class ReviewReply:
 def build_deterministic_summary(
     final_findings: Sequence[ReviewFinding | ReviewFindingV2],
     *,
-    changed_files: tuple[ChangedFile, ...] | list[ChangedFile],
-    omitted_files: tuple[str, ...] | list[str] = (),
     below_threshold_count: int = 0,
 ) -> dict[str, object]:
-    """Construct deterministic ReviewSummary per CONTEXT_AND_VERIFICATION_SPEC §8.2.
+    """Construct intermediate cleansed ReviewSummary before StoreReviewOutput finalization.
 
-    Raw model summary is never published under any circumstances.
+    Raw model summary is never published under any circumstances (CVS §8.2). The final
+    author-facing scope/coverage summary comes from ``summary_from_result`` at storage time.
     """
     done_well = "Code analysis and policy verification were completed across all evaluated changes."
 
@@ -263,6 +262,11 @@ class ReviewContextFilter(Protocol):
         A mask, a built-in exclusion or the generated marker excluded them; an anchor on
         one of them is ``ignored_file`` (CVS §6.2 pass 2).
         """
+        ...
+
+    @property
+    def binary_file_paths(self) -> frozenset[str]:
+        """Names of proven non-ignored binary changed files (CVS §6.2 pass 2)."""
         ...
 
     def excluded(self, path: str) -> bool: ...
@@ -426,13 +430,9 @@ class ExecuteReviewRun:
         model_output: Mapping[str, object] | str | bytes
         if saved is not None:
             try:
-                ignored_paths = (
-                    frozenset()
-                    if self._context_filter is None
-                    else self._context_filter.ignored_file_paths
-                )
+                ignored_paths, binary_paths = _withheld_paths(self._context_filter)
                 if saved.fitted_context.get("filter_input_sha256") != _filter_input_sha256(
-                    changed_files, ignored_paths
+                    changed_files, ignored_paths, binary_paths
                 ):
                     raise ValueError("candidate filtering input changed")
                 context = _restore_fitted_context(context, saved.fitted_context)
@@ -598,10 +598,8 @@ class ExecuteReviewRun:
                 context, call_id=uuid.uuid4(), stage="review"
             )
 
-        # Names of changed files the policy stage proved ignored: their text is never shown.
-        ignored_paths = (
-            frozenset() if self._context_filter is None else self._context_filter.ignored_file_paths
-        )
+        # Names of changed files the policy stage proved ignored or binary: no text shown.
+        ignored_paths, binary_paths = _withheld_paths(self._context_filter)
         _dropped_findings: list[DroppedCandidateRecord] = []
         candidates: list[CandidateFindingItem] = []
         cand_positions: dict[int, int] = {}
@@ -648,6 +646,7 @@ class ExecuteReviewRun:
                 context.changed_files,
                 original_files=original_files,
                 ignored_paths=ignored_paths,
+                binary_paths=binary_paths,
             )
             if not valid_coords:
                 _LOGGER.info(
@@ -732,11 +731,7 @@ class ExecuteReviewRun:
                 original_files,
             )
             data["findings"] = []
-            data["summary"] = build_deterministic_summary(
-                (),
-                changed_files=context.changed_files,
-                omitted_files=context.omitted_files,
-            )
+            data["summary"] = build_deterministic_summary(())
             return VerifiedReviewOutput(
                 data,
                 dropped_findings=tuple(_dropped_findings),
@@ -844,8 +839,6 @@ class ExecuteReviewRun:
         # Deterministic summary is ALWAYS built from post-threshold supported findings (CVS §8.2)
         data["summary"] = build_deterministic_summary(
             final_findings,
-            changed_files=context.changed_files,
-            omitted_files=context.omitted_files,
             below_threshold_count=len(below_threshold_processed),
         )
 
@@ -886,6 +879,7 @@ class ExecuteReviewRun:
         incomplete_paths: tuple[str, ...],
         original_files: tuple[ChangedFile, ...],
     ) -> None:
+        ignored_paths, binary_paths = _withheld_paths(self._context_filter)
         saved = await self._publisher.checkpoint_candidates(
             run_id,
             output,
@@ -908,9 +902,8 @@ class ExecuteReviewRun:
             fitted_context=_fitted_context_checkpoint(
                 context,
                 original_files,
-                frozenset()
-                if self._context_filter is None
-                else self._context_filter.ignored_file_paths,
+                ignored_paths,
+                binary_paths,
             ),
         )
         if not saved:
@@ -923,10 +916,24 @@ def _prompt_sha256(context: ReviewContext) -> str:
     return sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _withheld_paths(
+    context_filter: ReviewContextFilter | None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    if context_filter is None:
+        return frozenset(), frozenset()
+    return context_filter.ignored_file_paths, context_filter.binary_file_paths
+
+
 def _filter_input_sha256(
-    original_files: tuple[ChangedFile, ...], ignored_paths: frozenset[str]
+    original_files: tuple[ChangedFile, ...],
+    ignored_paths: frozenset[str],
+    binary_paths: frozenset[str] = frozenset(),
 ) -> str:
-    payload = {"files": [asdict(file) for file in original_files], "ignored": sorted(ignored_paths)}
+    payload = {
+        "files": [asdict(file) for file in original_files],
+        "ignored": sorted(ignored_paths),
+        "binary": sorted(binary_paths),
+    }
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -935,10 +942,11 @@ def _fitted_context_checkpoint(
     context: ReviewContext,
     original_files: tuple[ChangedFile, ...],
     ignored_paths: frozenset[str],
+    binary_paths: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     return {
         "pr_meta": _PR_META_ADAPTER.dump_python(context.pr_meta, mode="json"),
-        "filter_input_sha256": _filter_input_sha256(original_files, ignored_paths),
+        "filter_input_sha256": _filter_input_sha256(original_files, ignored_paths, binary_paths),
         "changed_files": [
             {
                 "path": file.path,

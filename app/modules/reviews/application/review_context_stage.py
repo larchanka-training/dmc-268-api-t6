@@ -108,6 +108,7 @@ _RAG_BUILD_FAILED = "context_build_failed"
 # generated marker): an anchor on such a file is ``ignored_file`` (CVS §6.2 pass 2). A
 # binary or empty file is excluded too, yet an anchor on it is not proven ignored.
 _IGNORED_FILE_REASONS = frozenset({"ignored", "generated"})
+_BINARY_FILE_REASONS = frozenset({"binary"})
 
 
 def _service_excluded_names(
@@ -420,6 +421,7 @@ class ReviewContextStage:
         self._payloads = payloads
         self._denied_paths: frozenset[str] = frozenset()
         self._ignored_file_paths: frozenset[str] = frozenset()
+        self._binary_file_paths: frozenset[str] = frozenset()
         self._snapshot: PolicySnapshot | None = None
         # The snapshot the review is given; None on the legacy path.
         self._snapshot_for_llm: PolicySnapshot | None = None
@@ -449,6 +451,11 @@ class ReviewContextStage:
         empty file is withheld as well but is not among them.
         """
         return self._ignored_file_paths
+
+    @property
+    def binary_file_paths(self) -> frozenset[str]:
+        """Names of proven binary changed files that policy masks did not ignore."""
+        return self._binary_file_paths
 
     @property
     def diff_old_sha(self) -> str | None:
@@ -564,6 +571,7 @@ class ReviewContextStage:
         """
         self._denied_paths = frozenset()
         self._ignored_file_paths = frozenset()
+        self._binary_file_paths = frozenset()
         self._diff_old_sha = None
         self._head_sha = None
         self._pr_base_sha = None
@@ -645,6 +653,9 @@ class ReviewContextStage:
         # names and every name of a file whose identity is unresolved.
         self._ignored_file_paths = _service_excluded_names(
             stored, coverage, reasons=_IGNORED_FILE_REASONS
+        )
+        self._binary_file_paths = _service_excluded_names(
+            stored, coverage, reasons=_BINARY_FILE_REASONS
         )
         # The effective exclusion: a mask of the repository, a built-in exclusion of any
         # name of the file, or a binary file. Decided here, so a skip never depends on the

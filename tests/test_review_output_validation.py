@@ -304,12 +304,29 @@ def test_validate_v2_coordinates_drops_an_anchor_on_a_proven_ignored_file_first(
         )
 
     shown = ChangedFile("app/main.py", "modified", (DiffLine(10, "added", "x=1"),))
-    ignored = frozenset({"generated/api.py"})
+    ignored = frozenset({"generated/api.py", "generated/logo.png"})
+    binary = frozenset({"assets/logo.png", "generated/logo.png"})
 
     # CVS §6.2 pass 2: the stage proved the name, so the check precedes the lookup.
     assert validate_v2_coordinates(
         make_finding("generated/api.py"), (shown,), original_files=(shown,), ignored_paths=ignored
     ) == (False, "ignored_file")
+    # Ignored precedes binary: a binary file under a policy mask stays ignored_file.
+    assert validate_v2_coordinates(
+        make_finding("generated/logo.png"),
+        (shown,),
+        original_files=(shown,),
+        ignored_paths=ignored,
+        binary_paths=binary,
+    ) == (False, "ignored_file")
+    # A non-ignored binary changed file has no lines: line_absent (partial), not unknown_path.
+    assert validate_v2_coordinates(
+        make_finding("assets/logo.png"),
+        (shown,),
+        original_files=(shown,),
+        ignored_paths=ignored,
+        binary_paths=binary,
+    ) == (False, "line_absent")
     # It also precedes the existence of the line.
     masked = ChangedFile("generated/api.py", "modified", (DiffLine(1, "added", "y=1"),))
     assert validate_v2_coordinates(

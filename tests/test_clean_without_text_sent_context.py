@@ -114,8 +114,10 @@ class _Withheld:
             "src/moved.py",
             "generated/moved.py",
             "src/schema.py",
+            "generated/logo.png",
         }
     )
+    binary_file_paths = frozenset({"assets/logo.png"})
 
     def excluded(self, path: str) -> bool:
         return path.startswith("generated/") or path in {
@@ -140,6 +142,7 @@ def _review_beside_withheld_files(anchor: str) -> Repository:
                     previous_filename="generated/moved.py",
                 ),
                 DiffSnapshot("src/schema.py", None, omission_reason="generated"),
+                DiffSnapshot("generated/logo.png", None, omission_reason="binary"),
                 DiffSnapshot("assets/logo.png", None, omission_reason="binary"),
             ],
             rules="```review-ignore\ngenerated/**\n```\n",
@@ -206,8 +209,14 @@ def _review_beside_withheld_files(anchor: str) -> Repository:
 
 @pytest.mark.parametrize(
     "anchor",
-    ["generated/api.py", "generated/gone.py", "src/moved.py", "src/schema.py"],
-    ids=["masked", "masked-deleted", "renamed-out-of-mask", "fetch-generated"],
+    [
+        "generated/api.py",
+        "generated/gone.py",
+        "src/moved.py",
+        "src/schema.py",
+        "generated/logo.png",
+    ],
+    ids=["masked", "masked-deleted", "renamed-out-of-mask", "fetch-generated", "masked-binary"],
 )
 def test_anchor_on_an_ignored_changed_file_is_dropped_without_lowering_coverage(
     anchor: str,
@@ -237,9 +246,9 @@ def test_invented_path_under_the_mask_stays_unknown_path_and_partial() -> None:
 def test_binary_anchor_is_not_an_ignored_file_and_keeps_coverage_partial() -> None:
     saved = _review_beside_withheld_files("assets/logo.png").response
 
-    [dropped] = saved["dropped"]
-    assert dropped["drop_reason"] != "ignored_file"
+    assert saved["dropped"] == [{"index": 0, "drop_reason": "line_absent"}]
     assert saved["coverage"]["status"] == "partial"
+    assert saved["coverage"]["reason_counts"] == {"line_absent": 1}
 
 
 def test_actual_budget_fit_flows_through_reflection_early_return_and_finalization() -> None:

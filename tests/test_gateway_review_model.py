@@ -429,8 +429,13 @@ def test_a_2500_line_diff_is_fitted_first_and_never_overflows_prematurely() -> N
     assert published["summary"]["problem"] == NO_ISSUES
 
 
-def test_the_provenance_guard_blocks_a_disallowed_source_before_any_call() -> None:
-    pipeline = _Pipeline(_one_line("../secret.py"), _snapshot())
+@pytest.mark.parametrize(
+    "bad_path",
+    ["../secret.py", "src\\evil.py", "src/./main.py"],
+    ids=["traversal", "backslash", "dot-segment"],
+)
+def test_the_provenance_guard_blocks_a_disallowed_source_before_any_call(bad_path: str) -> None:
+    pipeline = _Pipeline(_one_line(bad_path), _snapshot())
     transport = Transport(json.dumps(EMPTY_ANSWER))
 
     with pytest.raises(RunFailure) as raised:
@@ -785,6 +790,7 @@ class _ExcerptStage:
     diff_old_sha: str | None = None
     head_sha: str | None = PINNED_HEAD
     ignored_file_paths: frozenset[str] = frozenset()
+    binary_file_paths: frozenset[str] = frozenset()
 
     def __init__(self, snapshot: PolicySnapshot | None, payload: ReviewContextPayload) -> None:
         self.snapshot_for_llm = snapshot
