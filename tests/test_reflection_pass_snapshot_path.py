@@ -608,6 +608,107 @@ def test_a_cited_rag_group_over_the_verifier_window_is_left_out() -> None:
     assert fitted[1].get_block(FIRST_PLACE.block_id) is None
 
 
+def test_a_dropped_rag_block_is_not_named_as_candidate_evidence() -> None:
+    # CVS §5.2: a block the fit left out is not in the prompt, so a copied ref cannot
+    # be the one the candidate XML still advertised (#596).
+    own_line = replace(
+        WITH_SLOT,
+        changed_files=(reflection_pass_module._with_lines(MAIN, (0,)),),
+        retrieved=(),
+    )
+    alone = _build((ON_PLACE,), own_line)
+
+    prompt, _manifest = _build((ON_PLACE,), WITH_SLOT, max_prompt_tokens=_prompt_tokens(alone[0]))
+
+    assert FIRST_PLACE.block_id not in prompt.user
+    assert f'block_id="{MAIN_BLOCK}"' in prompt.user
+
+
+class _CopyingVerifier:
+    """Supports every candidate by copying the evidence refs its ``<candidate>`` names.
+
+    That is the failure in #596: the model repeats a ref the prompt still advertises.
+    """
+
+    def __init__(self, candidates: tuple[CandidateFindingItem, ...]) -> None:
+        self._candidates = candidates
+        self.users: list[str] = []
+
+    def max_prompt_tokens(self) -> int:
+        own_line = replace(
+            WITH_SLOT,
+            changed_files=(reflection_pass_module._with_lines(MAIN, (0,)),),
+            retrieved=(),
+        )
+        return _prompt_tokens(_build(self._candidates, own_line)[0])
+
+    async def verify(self, *, user_prompt: str, **_: object) -> VerifierReply:
+        self.users.append(user_prompt)
+        decisions = []
+        for candidate_id, body in re.findall(
+            r'<candidate candidate_id="([^"]+)"[^>]*>(.*?)</candidate>', user_prompt, re.S
+        ):
+            refs = [
+                {"block_id": block_id, "start_line": int(start), "end_line": int(end)}
+                for block_id, start, end in re.findall(
+                    r'<ref block_id="([^"]+)" start_line="(\d+)" end_line="(\d+)" />',
+                    body,
+                )
+            ]
+            decisions.append(
+                {
+                    "candidate_id": candidate_id,
+                    "status": "supported",
+                    "reason": "The shown line has it.",
+                    "evidence_refs": refs,
+                    "requirement_refs": [],
+                }
+            )
+        return VerifierReply(output={"decisions": decisions})
+
+
+def test_a_verifier_that_copies_candidate_refs_is_accepted_when_rag_was_dropped() -> None:
+    # AC3 (#596): the verifier copies evidence_refs from the candidate prompt. The RAG
+    # block does not fit. On a prompt that still names it, the copy is
+    # ``not found in manifest``; once the ref is omitted, the shown diff line is accepted.
+    candidate = _candidate(
+        "c-place",
+        EvidenceRef(block_id=FIRST_PLACE.block_id, start_line=3, end_line=4),
+        EvidenceRef(block_id=MAIN_BLOCK, start_line=10, end_line=10),
+    )
+    verifier = _CopyingVerifier((candidate,))
+
+    record = asyncio.run(
+        ReflectionPass(verifier).verify_recorded(candidates=(candidate,), context=WITH_SLOT)
+    )
+
+    assert [(decision.candidate_id, decision.status) for decision in record.decisions] == [
+        ("c-place", "supported")
+    ]
+    assert verifier.users and FIRST_PLACE.block_id not in verifier.users[0]
+    assert f'block_id="{MAIN_BLOCK}" start_line="10" end_line="10"' in verifier.users[0]
+
+
+def test_a_ref_to_diff_lines_the_fit_cut_is_not_named_as_candidate_evidence() -> None:
+    # The file block stays, cut to the candidate's own line. A later range of that file
+    # is not shown, so the candidate XML does not ask the model to copy it.
+    candidate = _candidate(
+        "c-tail",
+        EvidenceRef(block_id=MAIN_BLOCK, start_line=10, end_line=10),
+        EvidenceRef(block_id=MAIN_BLOCK, start_line=38, end_line=39),
+    )
+    context = replace(_context(()), changed_files=(MAIN,))
+    own_line = replace(context, changed_files=(reflection_pass_module._with_lines(MAIN, (0,)),))
+    window = _prompt_tokens(_build((candidate,), own_line)[0])
+
+    prompt, manifest = _build((candidate,), context, max_prompt_tokens=window)
+
+    assert manifest.is_range_shown(MAIN_BLOCK, 10, 10)
+    assert not manifest.is_range_shown(MAIN_BLOCK, 38, 39)
+    assert 'start_line="38"' not in prompt.user
+    assert f'block_id="{MAIN_BLOCK}" start_line="10" end_line="10"' in prompt.user
+
+
 ON_DEFINITION = _candidate(
     "c-definition",
     EvidenceRef(block_id=RETRIEVED_DEFINITION.block_id, start_line=1, end_line=1),

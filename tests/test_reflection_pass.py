@@ -2677,13 +2677,15 @@ def test_reflection_pass_rejects_attributed_insufficient_context_without_require
     assert model.call_count == 1
 
 
-@pytest.mark.parametrize("send_budget", [152, 151], ids=["exact", "one-over"])
+@pytest.mark.parametrize("send_budget", [124, 123], ids=["exact", "one-over"])
 def test_reflection_pass_final_budget_counts_system_and_user(
     reflection_boundary_context: ReviewContext,
     send_budget: int,
 ) -> None:
-    # counter/v1: SYSTEM is 2 tokens; this fixed user envelope is 150 tokens.
-    # Empty diff context prevents fitting from hiding the final one-token overflow.
+    # counter/v1: SYSTEM is 2 tokens; this fixed user envelope is 122 tokens.
+    # The empty diff does not show the candidate's file, so its evidence ref is omitted
+    # (previously kept, 150 user tokens, 152 with SYSTEM). Fitting cannot hide the
+    # final one-token overflow.
     snapshot = make_snapshot()
     snapshot = replace(
         snapshot,
@@ -2715,7 +2717,7 @@ def test_reflection_pass_final_budget_counts_system_and_user(
         }
     )
     verifier = ReflectionPass(model, system_prompt="SYSTEM")
-    if send_budget == 152:
+    if send_budget == 124:
         decisions = asyncio.run(verifier.verify(candidates=(candidate,), context=context))
         assert tuple(decision.status for decision in decisions) == ("insufficient_context",)
         assert model.call_count == 1
@@ -2725,7 +2727,7 @@ def test_reflection_pass_final_budget_counts_system_and_user(
         with pytest.raises(RunFailure) as error:
             asyncio.run(verifier.verify(candidates=(candidate,), context=context))
         assert error.value.error_code == "verification_context_overflow"
-        assert error.value.message == "Verifier prompt is 152 tokens, limit is 151"
+        assert error.value.message == "Verifier prompt is 124 tokens, limit is 123"
         assert model.call_count == 0
 
 

@@ -50,6 +50,7 @@ from app.modules.reviews.application.prompt_builder import (
     PromptBuilder,
     ReviewContext,
     ReviewRule,
+    _calculate_shown_ranges,
     file_block_id,
     get_rule_check_ids,
     render_context_excerpts,
@@ -199,6 +200,94 @@ class VerifierWindow(Protocol):
     """
 
     def max_prompt_tokens(self) -> int: ...
+
+
+def _ref_is_shown(
+    ref: EvidenceRef, shown_ranges: Mapping[str, tuple[tuple[int, int], ...]]
+) -> bool:
+    """True when ``ref`` sits inside one range the fit actually rendered."""
+    ranges = shown_ranges.get(ref.block_id)
+    if not ranges:
+        return False
+    return any(start <= ref.start_line and ref.end_line <= end for start, end in ranges)
+
+
+def _shown_ranges(
+    files: tuple[ChangedFile, ...],
+    excerpts: tuple[ContextBlock, ...],
+    retrieved: tuple[RetrievedBlock, ...],
+) -> dict[str, tuple[tuple[int, int], ...]]:
+    """Shown line ranges by block id, the same ranges the verifier manifest records.
+
+    A diff file contributes ``_calculate_shown_ranges`` (RIGHT-side lines only). An excerpt
+    or a RAG block contributes its source ranges, and only when the fit kept the block.
+    """
+    shown = {file_block_id(file.path): _calculate_shown_ranges(file.lines) for file in files}
+    for excerpt in excerpts:
+        shown[excerpt.block_id] = tuple(
+            (item.start_line, item.end_line) for item in excerpt.source.ranges
+        )
+    for block in retrieved:
+        shown[block.block_id] = tuple(
+            (item.start_line, item.end_line) for item in block.source.ranges
+        )
+    return shown
+
+
+def _candidate_xml(
+    cand: CandidateFindingItem,
+    *,
+    shown_ranges: Mapping[str, tuple[tuple[int, int], ...]] | None,
+) -> str:
+    """One candidate as the verifier sees it.
+
+    ``shown_ranges`` drops evidence the fit did not keep (CVS §5.2): a ref whose block is
+    absent, or whose lines are not inside one shown range, is not something the model can
+    copy. ``None`` keeps every ref. The mandatory floor passes an empty map, because it
+    shows no code yet.
+    """
+    finding = cand.finding
+    suggestion = (
+        f"<suggestion>{xml_text(finding.suggestion)}</suggestion>\n"
+        if finding.suggestion is not None
+        else ""
+    )
+    rule = (
+        f'<rule_attribution name="{xml_attribute(finding.rule_name)}" />\n'
+        if finding.rule_name is not None
+        else ""
+    )
+    refs = finding.evidence_refs
+    if shown_ranges is not None:
+        refs = [ref for ref in refs if _ref_is_shown(ref, shown_ranges)]
+    evidence = ""
+    if refs:
+        refs_xml = "\n".join(
+            f'  <ref block_id="{xml_attribute(ref.block_id)}" '
+            f'start_line="{ref.start_line}" end_line="{ref.end_line}" />'
+            for ref in refs
+        )
+        evidence = f"<evidence_refs>\n{refs_xml}\n</evidence_refs>\n"
+    start = f'start_line="{finding.start_line}" ' if finding.start_line is not None else ""
+    return (
+        f'<candidate candidate_id="{xml_attribute(cand.candidate_id)}" '
+        f'path="{xml_attribute(finding.path)}" '
+        f"{start}"
+        f'line="{finding.line}" '
+        f'category="{xml_attribute(finding.category)}" '
+        f'severity="{xml_attribute(finding.severity)}">\n'
+        f"<title>{xml_text(finding.title)}</title>\n"
+        f"<body>{xml_text(finding.body)}</body>\n"
+        f"{suggestion}"
+        f"{rule}"
+        f"{evidence}"
+        f"</candidate>"
+    )
+
+
+def _candidates_xml(parts: list[str]) -> str:
+    findings = "\n".join(parts)
+    return f'<candidate_findings count="{len(parts)}">\n{findings}\n</candidate_findings>'
 
 
 def _verifier_code_context(
@@ -573,67 +662,29 @@ class VerifierPromptBuilder:
             conventions_rendered = builder.render_conventions(context.conventions)
             mandatory_blocks.append(conventions_rendered)
 
-        # 3. Candidate findings
-        cand_xml_list: list[str] = []
+        # 3. Candidate findings. The mandatory floor has no code blocks, so it omits evidence
+        # refs the same way the empty trial does. A later trial names only the refs whose
+        # lines that trial still shows.
+        cand_xml_list = [_candidate_xml(cand, shown_ranges={}) for cand in candidates]
         candidate_blocks: list[ManifestBlock] = []
-        for cand in candidates:
-            f = cand.finding
-            sugg_tag = (
-                f"<suggestion>{xml_text(f.suggestion)}</suggestion>\n"
-                if f.suggestion is not None
-                else ""
-            )
-            rule_tag = (
-                f'<rule_attribution name="{xml_attribute(f.rule_name)}" />\n'
-                if f.rule_name is not None
-                else ""
-            )
-            evidence_tag = ""
-            if f.evidence_refs:
-                refs_xml = "\n".join(
-                    f'  <ref block_id="{xml_attribute(ref.block_id)}" '
-                    f'start_line="{ref.start_line}" end_line="{ref.end_line}" />'
-                    for ref in f.evidence_refs
-                )
-                evidence_tag = f"<evidence_refs>\n{refs_xml}\n</evidence_refs>\n"
-
-            start_attr = f'start_line="{f.start_line}" ' if f.start_line is not None else ""
-            category_attr = f'category="{xml_attribute(f.category)}" '
-            cand_xml = (
-                f'<candidate candidate_id="{xml_attribute(cand.candidate_id)}" '
-                f'path="{xml_attribute(f.path)}" '
-                f"{start_attr}"
-                f'line="{f.line}" '
-                f"{category_attr}"
-                f'severity="{xml_attribute(f.severity)}">\n'
-                f"<title>{xml_text(f.title)}</title>\n"
-                f"<body>{xml_text(f.body)}</body>\n"
-                f"{sugg_tag}"
-                f"{rule_tag}"
-                f"{evidence_tag}"
-                f"</candidate>"
-            )
-            cand_xml_list.append(cand_xml)
-            start_l = f.start_line or f.line
+        for cand, cand_xml in zip(candidates, cand_xml_list, strict=True):
+            finding = cand.finding
+            start_l = finding.start_line or finding.line
             candidate_blocks.append(
                 ManifestBlock(
                     block_id=cand.candidate_id,
                     source_role=SourceRole.CANDIDATE,
                     source_kind="candidate_findings",
-                    path=f.path,
+                    path=finding.path,
                     start_line=start_l,
-                    end_line=f.line,
+                    end_line=finding.line,
                     shown_line_count=1,
-                    shown_ranges=((start_l, f.line),),
+                    shown_ranges=((start_l, finding.line),),
                     tokens=None if manifest_counter is None else manifest_counter.count(cand_xml),
                 )
             )
 
-        candidates_xml = (
-            f'<candidate_findings count="{len(candidates)}">\n'
-            + "\n".join(cand_xml_list)
-            + "\n</candidate_findings>"
-        )
+        candidates_xml = _candidates_xml(cand_xml_list)
         mandatory_blocks.append(candidates_xml)
 
         # Context fitting per CVS §7.1 (:782): reserve room for IDs, candidates, and policy docs
@@ -645,9 +696,11 @@ class VerifierPromptBuilder:
             files: tuple[ChangedFile, ...],
             excerpts: tuple[ContextBlock, ...],
             retrieved: tuple[RetrievedBlock, ...],
+            findings_xml: str | None = None,
         ) -> str:
             code = _verifier_code_context(files, excerpts, retrieved)
-            return "\n".join([*mandatory_blocks[:-1], code, candidates_xml])
+            findings = candidates_xml if findings_xml is None else findings_xml
+            return "\n".join([*mandatory_blocks[:-1], code, findings])
 
         fitted_files = context.changed_files
         shown_excerpts = _cited_excerpts(context.context_blocks, candidates)
@@ -677,7 +730,11 @@ class VerifierPromptBuilder:
                 excerpts: tuple[ContextBlock, ...],
                 retrieved: tuple[RetrievedBlock, ...],
             ) -> int:
-                return system_tokens + counter.count(user_message(files, excerpts, retrieved))
+                shown = _shown_ranges(files, excerpts, retrieved)
+                parts = [_candidate_xml(cand, shown_ranges=shown) for cand in candidates]
+                return system_tokens + counter.count(
+                    user_message(files, excerpts, retrieved, _candidates_xml(parts))
+                )
 
             if prompt_tokens((), (), ()) > max_send_budget:
                 raise RunFailure(
@@ -696,9 +753,18 @@ class VerifierPromptBuilder:
                 retrieved=shown_retrieved,
             )
 
+        sent_ranges = _shown_ranges(fitted_files, shown_excerpts, shown_retrieved)
+        sent_parts = [_candidate_xml(cand, shown_ranges=sent_ranges) for cand in candidates]
+        if manifest_counter is not None:
+            candidate_blocks = [
+                replace(block, tokens=manifest_counter.count(part))
+                for block, part in zip(candidate_blocks, sent_parts, strict=True)
+            ]
         prompt = VerifierPrompt(
             system=self._system_prompt,
-            user=user_message(fitted_files, shown_excerpts, shown_retrieved),
+            user=user_message(
+                fitted_files, shown_excerpts, shown_retrieved, _candidates_xml(sent_parts)
+            ),
         )
 
         # The manifest names exactly the shown code: never an uncited or dropped excerpt or
