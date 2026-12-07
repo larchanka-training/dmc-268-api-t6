@@ -1183,3 +1183,147 @@ def test_builtin_generated_dist_bundle_through_real_stage_drops_as_ignored_file(
     assert saved["coverage"]["status"] == "complete"
     assert saved["coverage"]["exclusion_counts"] == {"ignored": 1}
     assert "dist/bundle.ts" not in repository.body
+
+
+def test_checkpoint_filter_input_hash_invalidates_on_binary_paths_change_and_keeps_empty_hash(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Binary paths enter _filter_input_sha256 only when non-empty (so deploy keeps empty hashes)
+    and force reviewer rerun when binary_file_paths changes between checkpoint and restore."""
+    from app.modules.reviews.application.execute_review import (
+        _filter_input_sha256,
+        _fitted_context_checkpoint,
+    )
+    from app.modules.reviews.application.store_review_output import AcceptedReviewCheckpoint
+
+    changed_files = (ChangedFile("src/app.py", "modified", (DiffLine(1, "added", "new"),)),)
+    assert _filter_input_sha256(changed_files, frozenset()) == _filter_input_sha256(
+        changed_files, frozenset(), frozenset()
+    )
+
+    meta = PullRequestMeta("PR", None, "u", "f", "main", (), 1, 1, 1, False, False)
+    saved_ctx = ReviewContext(
+        system="Review.",
+        rules=(),
+        agents_md=None,
+        conventions=RepoConventions((), ()),
+        pr_meta=meta,
+        changed_files=changed_files,
+        omitted_files=(),
+        policy_snapshot=_make_test_snapshot(),
+    )
+    checkpoint_meta = _fitted_context_checkpoint(
+        saved_ctx,
+        changed_files,
+        frozenset(),
+        frozenset({"a.png"}),
+    )
+    checkpoint = AcceptedReviewCheckpoint(
+        output={"findings": [], "summary": answer()["summary"]},
+        accepted_call_id=None,
+        manifest=None,
+        incomplete_paths=(),
+        source_attempt=1,
+        fitted_context=checkpoint_meta,
+    )
+
+    class _Filter:
+        def __init__(self, binary_paths: frozenset[str]) -> None:
+            self._binary_paths = binary_paths
+
+        @property
+        def diff_old_sha(self) -> str | None:
+            return None
+
+        @property
+        def head_sha(self) -> str | None:
+            return None
+
+        @property
+        def snapshot_for_llm(self) -> PolicySnapshot | None:
+            return None
+
+        @property
+        def payload(self) -> None:
+            return None
+
+        @property
+        def ignored_file_paths(self) -> frozenset[str]:
+            return frozenset()
+
+        @property
+        def binary_file_paths(self) -> frozenset[str]:
+            return self._binary_paths
+
+        def excluded(self, path: str) -> bool:
+            return path in self._binary_paths
+
+    class _Processor:
+        async def prepare(self, run_id: UUID) -> Any:
+            return conventions()
+
+    class _Prompts:
+        async def get_review_prompt_input(self, run_id: UUID, saved: Any) -> ReviewPromptInput:
+            return ReviewPromptInput(
+                "Review.",
+                (),
+                None,
+                RepoConventions((), ()),
+                changed_files,
+                (),
+                policy_snapshot=_make_test_snapshot(),
+            )
+
+    class _Model:
+        def __init__(self) -> None:
+            self.draft_calls = 0
+
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return meta
+
+        async def draft_review(self, *, context: ReviewContext) -> dict[str, object]:
+            self.draft_calls += 1
+            return answer()
+
+    class _ResumePublisher(_AcceptingCheckpointPublisher):
+        def __init__(self, saved_cp: AcceptedReviewCheckpoint) -> None:
+            super().__init__()
+            self._saved = saved_cp
+
+        async def load_accepted_output(self, run_id: UUID) -> AcceptedReviewCheckpoint | None:
+            return self._saved
+
+        async def execute(
+            self, run_id: UUID, raw_output: Mapping[str, object] | str | bytes
+        ) -> bool:
+            return True
+
+    # Matching binary_file_paths={"a.png"} reuses checkpoint without calling draft_review.
+    model_reuse = _Model()
+    assert asyncio.run(
+        ExecuteReviewRun(
+            _Processor(),
+            _Prompts(),
+            model_reuse,
+            _ResumePublisher(checkpoint),
+            context_filter=_Filter(frozenset({"a.png"})),
+            reflection_pass=ReflectionPass(FakeVerifierModel({"decisions": []})),
+        ).execute(_RUN)
+    )
+    assert model_reuse.draft_calls == 0
+
+    # Changing binary_file_paths to empty set invalidates checkpoint and reruns reviewer.
+    model_rerun = _Model()
+    with caplog.at_level("INFO"):
+        assert asyncio.run(
+            ExecuteReviewRun(
+                _Processor(),
+                _Prompts(),
+                model_rerun,
+                _ResumePublisher(checkpoint),
+                context_filter=_Filter(frozenset()),
+                reflection_pass=ReflectionPass(FakeVerifierModel({"decisions": []})),
+            ).execute(_RUN)
+        )
+    assert "Accepted review checkpoint cannot be reused" in caplog.text
+    assert model_rerun.draft_calls == 1

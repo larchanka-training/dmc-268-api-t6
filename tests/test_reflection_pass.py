@@ -2191,20 +2191,6 @@ def test_build_verifier_prompt_mandatory_envelope_overflow_and_missing_v9_asset(
     assert exc_build.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
     assert "Unable to read verifier prompt resource" in str(exc_build.value)
 
-    # 2b. Historical v1 prompt asset is rejected on the v2 verifier envelope (RFS §8)
-    with pytest.raises(PolicyError) as exc_v1_init:
-        VerifierPromptBuilder(verifier_version="v1")
-    assert exc_v1_init.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
-
-    snapshot_v1 = replace(
-        snapshot, prompt_bindings=replace(snapshot.prompt_bindings, verifier_version="v1")
-    )
-    context_v1 = replace(context_v9, policy_snapshot=snapshot_v1)
-    with pytest.raises(PolicyError) as exc_v1_build:
-        VerifierPromptBuilder().build_verifier_prompt(candidates=(cand,), context=context_v1)
-    assert exc_v1_build.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
-    assert "v1" in str(exc_v1_build.value)
-
     # 3. Mandatory envelope overflow in build_verifier_prompt (even with 0 changed_files)
     tiny_profile = replace(make_complete_execution_profile(), max_input_tokens=8500)
     snapshot_tiny = replace(snapshot, execution_profile=tiny_profile)

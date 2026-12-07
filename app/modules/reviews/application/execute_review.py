@@ -929,11 +929,13 @@ def _filter_input_sha256(
     ignored_paths: frozenset[str],
     binary_paths: frozenset[str] = frozenset(),
 ) -> str:
-    payload = {
+    payload: dict[str, object] = {
         "files": [asdict(file) for file in original_files],
         "ignored": sorted(ignored_paths),
-        "binary": sorted(binary_paths),
     }
+    if binary_paths:
+        # Omit the key when empty so existing checkpoints keep identical hashes on deploy.
+        payload["binary"] = sorted(binary_paths)
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return sha256(canonical.encode("utf-8")).hexdigest()
 

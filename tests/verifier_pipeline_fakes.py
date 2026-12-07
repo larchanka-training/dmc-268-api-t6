@@ -32,12 +32,13 @@ from app.modules.reviews.application.prompt_builder import (
 from app.modules.reviews.application.review_output import (
     FindingPostProcessingInput,
 )
-from app.modules.reviews.application.run_coverage import snapshot_vcs_file
+from app.modules.reviews.application.run_coverage import RunCoverage, snapshot_vcs_file
 from app.modules.reviews.application.store_review_output import (
     AcceptedReviewCheckpoint,
     FinalizedReviewPlan,
     PublishingGuard,
 )
+from app.modules.reviews.application.verdict import SeverityThresholdValue
 from app.modules.reviews.infrastructure.suggestion_ast import validate_suggestion_tree
 from tests.findings_post_processor_fakes import _diff_map_from_vcs
 from tests.policy_snapshot_fakes import (
@@ -222,10 +223,17 @@ class FakePublishingRepository:
     """``StoreReviewOutput``'s repository for the run of ``FakeRepository``: ``app/main.py``
     with lines 10 and 11 added, held by ``WORKER_ID``. It keeps what the store wrote."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        coverage: RunCoverage | None = None,
+        severity_threshold: SeverityThresholdValue = "all",
+    ) -> None:
         self.stored: list[ProcessedReviewOutput] = []
         self.finalized: list[dict[str, Any]] = []
         self._plan: FinalizedReviewPlan | None = None
+        self._coverage = coverage
+        self._severity_threshold = severity_threshold
 
     async def get_post_processing_input(self, run_id: UUID) -> FindingPostProcessingInput:
         patch = "@@ -9,0 +10,2 @@\n+x = 1\n+y = 2"
@@ -235,6 +243,8 @@ class FakePublishingRepository:
             checked_paths=frozenset({"app/main.py"}),
             rule_names=frozenset(),
             allowed_v2_rules=frozenset(),
+            coverage=self._coverage,
+            severity_threshold=self._severity_threshold,
         )
 
     async def lock_for_publishing(self, run_id: UUID) -> PublishingGuard:
