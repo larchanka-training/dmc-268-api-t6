@@ -77,7 +77,9 @@ services:
     # No mem_limit. An estimate, not a bound: a job holds its archive (<= 100 MiB) and a
     # batch of parsed files (<= 12.5 MiB); the parser subprocess may map 128 MiB over its
     # start size (RLIMIT_AS). Measured locally: an idle worker ~110 MiB.
-    # app.env: GitHub App credentials; worker.env: LLM gateway and portal links (docs/SECRETS.md).
+    # app.env: GitHub App credentials; gitlab.env: GitLab keyring and origins;
+    # worker.env: LLM gateway and portal links; bitbucket.env: Bitbucket keyring
+    # (docs/SECRETS.md).
     env_file:
       - app.env
       - gitlab.env
@@ -127,7 +129,9 @@ services:
     command: ["python", "-m", "app.webhook_worker"]
     # SIGTERM: the pass is cancelled, resources close and queued spans flush (up to 5 s).
     stop_grace_period: 20s
-    # app.env: GitHub App credentials; webhook-worker.env: GITHUB_APP_BOT_LOGIN (docs/SECRETS.md).
+    # app.env: GitHub App credentials; gitlab.env: GitLab keyring and origins;
+    # webhook-worker.env: GITHUB_APP_BOT_LOGIN; bitbucket.env: Bitbucket keyring
+    # (docs/SECRETS.md).
     env_file:
       - app.env
       - gitlab.env

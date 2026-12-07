@@ -48,8 +48,8 @@ services:
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_API_URL: ${GITHUB_API_URL:-https://api.github.com}
       PORTAL_URL: ${PORTAL_URL:-}
-      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
-      GITLAB_BASE_URL: ${GITLAB_BASE_URL:-https://gitlab.com}
+      # GitLab publication uses the connection credential and that connection's
+      # instance origin. This service does not set a shared process token or origin.
       BITBUCKET_CREDENTIAL_KEYS: ${BITBUCKET_CREDENTIAL_KEYS:-}
       BITBUCKET_ACTIVE_KEY_ID: ${BITBUCKET_ACTIVE_KEY_ID:-}
       # LLM gateway (#33): without LLM_MODEL the worker starts and every run fails with

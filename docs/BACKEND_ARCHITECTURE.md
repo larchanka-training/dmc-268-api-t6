@@ -386,9 +386,13 @@ docker compose up -d worker        # сервис worker в docker-compose.yml
 `GITHUB_APP_PRIVATE_KEY` необязательны: без них процесс стартует, пишет предупреждение,
 а sweep «2 мин без CI», публикация в GitHub (ревью и check-run), consumer `index.repo`
 и сверка индекса с HEAD выключены; без consumer выключена и рассылка пробуждений индекса.
-`GITLAB_TOKEN` и `GITLAB_BASE_URL` (#97) включают публикацию discussions: без токена GitLab-прогон
-остаётся в `publishing` и HTTP к GitLab нет; `GITLAB_BASE_URL` — корень инстанса, код добавляет
-`/api/v4`, по умолчанию `https://gitlab.com`. `WORKER_ID`
+Публикацию discussions GitLab включает настроенный runtime (`GITLAB_CREDENTIAL_KEYS`,
+`GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`): токен — сохранённый credential
+connection, origin HTTP — его `instance_origin`, код добавляет `/api/v4`. Без runtime
+шлюз публикаций не собирается, GitLab-прогон остаётся в `publishing` и HTTP к GitLab
+нет. Отзыв connection переводит queued, running и publishing в `cancelled` с
+`installation_revoked` и стирает сохранённый токен; публикация при неактивном origin
+завершается `cancelled` / `installation_unavailable` без нового HTTP. `WORKER_ID`
 (по умолчанию `hostname:pid`) пишется в `runs.worker_id`, `PORTAL_URL` даёт ссылку на
 прогон в check-run. Некорректный непустой `PORTAL_URL` не даёт worker стартовать;
 [проверка и восстановление](SECRETS.md#portal_url) описаны в операторской документации.
