@@ -945,7 +945,7 @@ def test_sqlalchemy_run_repository_round_trips_unknown_line_counts_snapshots() -
                 return SimpleNamespace(all=lambda: rows)
             if "FOR UPDATE" in sql and "runs.id =" in sql:
                 return SimpleNamespace(one_or_none=lambda: (run_row, repo_row, inst_row))
-            return SimpleNamespace(one_or_none=lambda: None, all=lambda: [])
+            return SimpleNamespace(one_or_none=lambda: None, all=list)
 
         def add_all(self, rows: list[CodeChangeDiff]) -> None:
             self.stored_rows.extend(rows)
