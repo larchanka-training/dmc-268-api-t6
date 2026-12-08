@@ -22,22 +22,22 @@ def replace_comment(shown: list[str], comment: CommentSpan) -> None:
     """Replace one comment in ``shown``; the columns of what follows it on its lines change."""
     first = comment.start_line - 1
     last = comment.end_line - 1
-    head, head_end = body(shown[first])
+    head, head_end = split_return(shown[first])
     opening = head[comment.start_column :].decode("utf-8")
     marker = next((text for prefix, text in _MARKERS if opening.startswith(prefix)), _HTML_MARKER)
     before = head[: comment.start_column].decode("utf-8")
-    tail, tail_end = body(shown[last])
+    tail, tail_end = split_return(shown[last])
     after = tail[comment.end_column :].decode("utf-8")
     if first == last:
         shown[first] = before + marker + after + head_end
         return
     shown[first] = before + marker + head_end
     for index in range(first + 1, last):
-        shown[index] = body(shown[index])[1]
+        shown[index] = split_return(shown[index])[1]
     shown[last] = after + tail_end
 
 
-def body(line: str) -> tuple[bytes, str]:
+def split_return(line: str) -> tuple[bytes, str]:
     """The UTF-8 bytes of ``line`` without a closing carriage return, and that return."""
     if line.endswith("\r"):
         return line[:-1].encode("utf-8"), "\r"

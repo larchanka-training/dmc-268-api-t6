@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 
 from app.modules.reviews.application.ast_symbols import CommentSpan, StringSpan
-from app.modules.reviews.application.rag_comments import body, replace_comment
+from app.modules.reviews.application.rag_comments import replace_comment, split_return
 
 STRING_MARKER = "[string removed]"
 # The letters before the opening quote (``r``, ``b``, ``f``, ``rb``, ``u``) and the quote.
@@ -65,7 +65,7 @@ def replace_string(shown: list[str], string: StringSpan) -> None:
     """Replace the content of one string in ``shown``; what follows it on its lines moves."""
     first = string.start_line - 1
     last = string.end_line - 1
-    head, head_end = body(shown[first])
+    head, head_end = split_return(shown[first])
     text = head[string.start_column :].decode("utf-8")
     opening = _OPENING.match(text)
     if opening is None:
@@ -76,7 +76,7 @@ def replace_string(shown: list[str], string: StringSpan) -> None:
     delimiter = quote * 3 if triple else quote
     prefix = text[:quote_at]
     before = head[: string.start_column].decode("utf-8")
-    tail, tail_end = body(shown[last])
+    tail, tail_end = split_return(shown[last])
     after = tail[string.end_column :].decode("utf-8")
     head_text = before + prefix + delimiter + STRING_MARKER
     if first == last:
@@ -86,5 +86,5 @@ def replace_string(shown: list[str], string: StringSpan) -> None:
     continued = "" if triple or quote == "`" else "\\"
     shown[first] = head_text + continued + head_end
     for index in range(first + 1, last):
-        shown[index] = continued + body(shown[index])[1]
+        shown[index] = continued + split_return(shown[index])[1]
     shown[last] = delimiter + after + tail_end
