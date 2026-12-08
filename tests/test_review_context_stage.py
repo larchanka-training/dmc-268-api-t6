@@ -478,6 +478,8 @@ def test_stage_names_the_changed_files_an_anchor_proves_ignored() -> None:
     }
     # Withheld from every model input all the same, yet not proven ignored files.
     assert all(stage.excluded(path) for path in ("logo.png", "pkg/__init__.py"))
+    # Non-ignored binary stays separate from ignored_file_paths so pass 2 gives line_absent.
+    assert stage.binary_file_paths == {"logo.png"}
 
 
 def test_failed_context_build_keeps_the_exclusions_and_does_not_fail_the_review() -> None:
@@ -848,6 +850,7 @@ def test_review_prompt_gets_neither_the_content_nor_the_name_of_an_ignored_file(
         snapshot_for_llm: PolicySnapshot | None = None
         payload: ReviewContextPayload | None = None
         ignored_file_paths: frozenset[str] = frozenset()
+        binary_file_paths: frozenset[str] = frozenset()
 
         def excluded(self, path: str) -> bool:
             return path.startswith("generated/")

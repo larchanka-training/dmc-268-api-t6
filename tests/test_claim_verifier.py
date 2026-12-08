@@ -1282,6 +1282,7 @@ class _PipelineStub(_AcceptingCheckpointPublisher):
         self.head_sha = "858e1c1"
         self.snapshot_for_llm = snapshot
         self.ignored_file_paths: frozenset[str] = frozenset()
+        self.binary_file_paths: frozenset[str] = frozenset()
 
     async def prepare(self, run_id: UUID) -> GeneratedConventions:
         return GeneratedConventions(

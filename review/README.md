@@ -244,7 +244,7 @@ Under Policy Snapshot v2 (`policy_snapshot` present), prompts and candidate find
 - `<omitted_files>`: as in the legacy envelope.
 - `<excluded_files count="N" />`: the number of files the repository's ignore policy withholds, never their names; present only when N > 0.
 
-**Reflection Pass (packaged `prompts/review.verifier.v1.md` / `v2.md`, selected by the snapshot pin)**:
+**Reflection Pass (packaged `prompts/review.verifier.v2.md`; `prompts/review.verifier.v1.md` is historical from #133 and is rejected with `snapshot_integrity_error` on v2 snapshot envelopes)**:
 - Two-pass verification architecture to eliminate hallucinated findings.
 - **Pass 1 (Reviewer, snapshot/v2 contract)** generates candidate findings with required `evidence_refs` (pointing to visible `block_id` line ranges). This applies to the snapshot path: since #130 F2 a new run pins the active snapshot-contract prompt (`review.system.v4`; `v5` since #350, `v7` since #498, `v8` since #318), unless its repository overrides the review prompt, and the worker passes the reviewer's answer to the Reflection Pass, which main #130 F1 supplies lazily through the production attempt provider. A run pinned to `review.system.v3` or lower keeps the legacy path and the v1 response contract, without a Reflection Pass.
 - **Pass 2 (Verifier)** checks each candidate against visible code and requirements using the packaged verifier version selected by the snapshot binding.

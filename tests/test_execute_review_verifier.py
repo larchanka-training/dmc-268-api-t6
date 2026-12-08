@@ -15,6 +15,7 @@ from app.modules.reviews.application.execute_review import (
     ExecuteReviewRun,
     ReviewPromptInput,
 )
+from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.prompt_builder import (
     ChangedFile,
     DiffLine,
@@ -31,6 +32,7 @@ from app.modules.reviews.application.review_output import (
     InvalidReviewOutput,
     RequirementRef,
 )
+from app.modules.reviews.application.store_review_output import StoreReviewOutput
 from tests.execute_review_fakes import (
     MAIN_BLOCK_ID,
     RUN_ID,
@@ -41,6 +43,15 @@ from tests.execute_review_fakes import (
 )
 from tests.policy_snapshot_fakes import (
     make_policy_document_missing,
+)
+from tests.run_coverage_fakes import coverage
+from tests.verifier_pipeline_fakes import (
+    WORKER_ID,
+    FakeProcessor,
+    FakePublishingRepository,
+    FakeQueue,
+    FakeUnitOfWork,
+    NullSuggestionParser,
 )
 
 
@@ -887,6 +898,142 @@ def test_execute_review_run_severity_threshold_critical_drops_medium_clean_summa
         published_output["summary"]["done_well"]
         == "Code analysis and policy verification were completed across all evaluated changes."
     )
+
+
+def test_execute_review_run_to_store_review_output_threshold_critical_probe() -> None:
+    """Issue #258 Part 5(a) / #219 Part 4 E2E: ExecuteReviewRun -> real StoreReviewOutput.
+
+    Threshold critical with one supported medium finding and one contradicted critical finding
+    must store Russian clean summary «Подтверждённых замечаний нет.», verdict clean, and record
+    both ``contradicted`` and ``severity_threshold`` in dropped reasons.
+    """
+    patch = "@@ -9,0 +10,2 @@\n+x = 1\n+y = 2"
+    cov = coverage(
+        [
+            DiffSnapshot(
+                "app/main.py",
+                patch,
+                "d" * 40,
+                additions=2,
+                deletions=0,
+                changes=2,
+                review_patch=patch,
+            )
+        ]
+    )
+    repository = FakePublishingRepository(coverage=cov, severity_threshold="critical")
+    queue = FakeQueue()
+    store = StoreReviewOutput(
+        lambda: FakeUnitOfWork(repository),
+        queue,
+        worker_id=WORKER_ID,
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    )
+
+    class Prompts:
+        async def get_review_prompt_input(
+            self, run_id: UUID, saved: GeneratedConventions
+        ) -> ReviewPromptInput:
+            return ReviewPromptInput(
+                system="Review carefully.",
+                rules=(),
+                agents_md=None,
+                conventions=RepoConventions((), ()),
+                changed_files=(
+                    ChangedFile("app/main.py", "modified", (DiffLine(10, "added", "x = 1"),)),
+                ),
+                omitted_files=(),
+                policy_snapshot=_make_test_snapshot(),
+                severity_threshold="critical",
+            )
+
+    class Model:
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return PullRequestMeta("PR", None, "u", "b", "m", (), 1, 1, 1, False, False)
+
+        async def draft_review(self, *, context: ReviewContext) -> dict[str, Any]:
+            ev = [{"block_id": MAIN_BLOCK_ID, "start_line": 10, "end_line": 10}]
+            return {
+                "findings": [
+                    {
+                        "path": "app/main.py",
+                        "line": 10,
+                        "start_line": None,
+                        "severity": "critical",
+                        "category": "security",
+                        "title": "Contradicted flaw",
+                        "body": "Unsupported critical claim.",
+                        "suggestion": None,
+                        "confidence": 0.95,
+                        "rule_name": None,
+                        "evidence_refs": ev,
+                    },
+                    {
+                        "path": "app/main.py",
+                        "line": 10,
+                        "start_line": None,
+                        "severity": "medium",
+                        "category": "readability",
+                        "title": "Minor naming issue",
+                        "body": "Medium issue below critical threshold.",
+                        "suggestion": None,
+                        "confidence": 0.9,
+                        "rule_name": None,
+                        "evidence_refs": ev,
+                    },
+                ],
+                "summary": {
+                    "problem": "Hallucinated summary should never publish.",
+                    "done_well": "Ok.",
+                    "effort": "large",
+                },
+            }
+
+    class FakeVerifier:
+        async def verify(
+            self, *, system_prompt: str, user_prompt: str, **_: object
+        ) -> Mapping[str, Any]:
+            cand_ids = re.findall(r'candidate candidate_id="([^"]+)"', user_prompt)
+            ev = [{"block_id": MAIN_BLOCK_ID, "start_line": 10, "end_line": 10}]
+            return {
+                "decisions": [
+                    {
+                        "candidate_id": cand_ids[0],
+                        "status": "contradicted",
+                        "reason": "Contradicted.",
+                        "evidence_refs": ev,
+                        "requirement_refs": [],
+                    },
+                    {
+                        "candidate_id": cand_ids[1],
+                        "status": "supported",
+                        "reason": "Verified medium issue.",
+                        "evidence_refs": ev,
+                        "requirement_refs": [],
+                    },
+                ]
+            }
+
+    pipeline = ExecuteReviewRun(
+        FakeProcessor(),
+        Prompts(),
+        Model(),
+        store,
+        reflection_pass=ReflectionPass(FakeVerifier()),
+    )
+
+    assert asyncio.run(pipeline.execute(RUN_ID)) is True
+    saved = repository.finalized[-1]
+    assert saved["summary"]["problem"] == "Подтверждённых замечаний нет."
+    assert saved["verdict"] == "clean"
+    assert (saved["inline"], saved["body_only"]) == (0, 0)
+    assert {item["drop_reason"] for item in saved["dropped"]} == {
+        "contradicted",
+        "severity_threshold",
+    }
+    assert "Hallucinated summary" not in repository.stored[-1].review_body
 
 
 def test_execute_review_multi_files_snapshot_path_no_overflow() -> None:

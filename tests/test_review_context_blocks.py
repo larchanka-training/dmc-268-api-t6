@@ -516,6 +516,7 @@ class _Stage:
     diff_old_sha: str | None = None
     head_sha: str | None = None
     ignored_file_paths: frozenset[str] = frozenset()
+    binary_file_paths: frozenset[str] = frozenset()
 
     def __init__(self, snapshot: PolicySnapshot | None, payload: ReviewContextPayload | None):
         self.snapshot_for_llm = snapshot

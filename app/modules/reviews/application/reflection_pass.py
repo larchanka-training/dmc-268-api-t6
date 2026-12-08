@@ -497,6 +497,33 @@ def _fit_changed_files_for_verifier(
     return fitted
 
 
+_UNSUPPORTED_SNAPSHOT_VERIFIER_VERSIONS = frozenset({"v1"})
+
+
+def _load_verifier_prompt(verifier_version: str) -> tuple[str, str]:
+    """Load the verifier prompt asset and reject versions incompatible with the v2 envelope."""
+    if verifier_version in _UNSUPPORTED_SNAPSHOT_VERIFIER_VERSIONS:
+        raise PolicyError(
+            PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
+            f"Verifier prompt version {verifier_version!r} is incompatible with the "
+            "v2 verifier envelope (RULES_FORMAT_SPEC §8)",
+        )
+    filename = f"review.verifier.{verifier_version}.md"
+    try:
+        raw = files("review.prompts").joinpath(filename).read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError, OSError) as exc:
+        raise PolicyError(
+            PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
+            f"Unable to read verifier prompt resource '{filename}': {exc}",
+        ) from exc
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        system_prompt = parts[2].strip() if len(parts) >= 3 else raw
+    else:
+        system_prompt = raw
+    return raw, system_prompt
+
+
 def verify_verifier_mandatory_budget(
     context: ReviewContext,
     counter: TokenCounter | None = None,
@@ -533,19 +560,7 @@ def verify_verifier_mandatory_budget(
 
     bindings = context.policy_snapshot.prompt_bindings
     version = bindings.verifier_version or "v2"
-    filename = f"review.verifier.{version}.md"
-    try:
-        raw = files("review.prompts").joinpath(filename).read_text(encoding="utf-8")
-        if raw.startswith("---"):
-            parts = raw.split("---", 2)
-            system_prompt = parts[2].strip() if len(parts) >= 3 else raw
-        else:
-            system_prompt = raw
-    except (FileNotFoundError, ModuleNotFoundError, OSError) as exc:
-        raise PolicyError(
-            PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
-            f"Unable to read verifier prompt resource '{filename}': {exc}",
-        ) from exc
+    _, system_prompt = _load_verifier_prompt(version)
 
     if counter is None:
         counter_version = profile.counter_version
@@ -572,21 +587,7 @@ class VerifierPromptBuilder:
             self._system_prompt = system_prompt
             self._raw_prompt = system_prompt
         else:
-            filename = f"review.verifier.{verifier_version}.md"
-            try:
-                prompt_file = files("review.prompts").joinpath(filename)
-                raw = prompt_file.read_text(encoding="utf-8")
-            except (FileNotFoundError, ModuleNotFoundError, OSError) as exc:
-                raise PolicyError(
-                    PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
-                    f"Unable to read verifier prompt resource '{filename}': {exc}",
-                ) from exc
-            self._raw_prompt = raw
-            if raw.startswith("---"):
-                parts = raw.split("---", 2)
-                self._system_prompt = parts[2].strip() if len(parts) >= 3 else raw
-            else:
-                self._system_prompt = raw
+            self._raw_prompt, self._system_prompt = _load_verifier_prompt(verifier_version)
 
     def build_verifier_prompt(
         self,
@@ -602,23 +603,13 @@ class VerifierPromptBuilder:
         # Check prompt checksum if snapshot binds verifier prompt
         if context.policy_snapshot is not None:
             bindings = context.policy_snapshot.prompt_bindings
-            if bindings.verifier_version and bindings.verifier_version != self._verifier_version:
-                filename = f"review.verifier.{bindings.verifier_version}.md"
-                try:
-                    v_file = files("review.prompts").joinpath(filename)
-                    raw = v_file.read_text(encoding="utf-8")
-                except (FileNotFoundError, ModuleNotFoundError, OSError) as exc:
-                    raise PolicyError(
-                        PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
-                        f"Unable to read verifier prompt resource '{filename}': {exc}",
-                    ) from exc
-                self._verifier_version = bindings.verifier_version
-                self._raw_prompt = raw
-                if raw.startswith("---"):
-                    parts = raw.split("---", 2)
-                    self._system_prompt = parts[2].strip() if len(parts) >= 3 else raw
-                else:
-                    self._system_prompt = raw
+            bound_version = bindings.verifier_version
+            if bound_version and (
+                bound_version != self._verifier_version
+                or bound_version in _UNSUPPORTED_SNAPSHOT_VERIFIER_VERSIONS
+            ):
+                self._raw_prompt, self._system_prompt = _load_verifier_prompt(bound_version)
+                self._verifier_version = bound_version
 
             expected_checksum = bindings.verifier_checksum
             actual_checksum = sha256(self._raw_prompt.encode("utf-8")).hexdigest()

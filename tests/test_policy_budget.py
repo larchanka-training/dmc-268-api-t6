@@ -954,6 +954,15 @@ def test_verify_verifier_mandatory_budget_missing_prompt_asset_raises_integrity_
     msg = exc_info.value.message
     assert "Unable to read verifier prompt resource 'review.verifier.v999.md'" in msg
 
+    # Historical v1 verifier prompt cannot be paired with the v2 verifier envelope (RFS §8).
+    v1_snapshot = replace(
+        snapshot, prompt_bindings=replace(snapshot.prompt_bindings, verifier_version="v1")
+    )
+    with pytest.raises(PolicyError) as exc_v1:
+        verify_verifier_mandatory_budget(replace(context, policy_snapshot=v1_snapshot))
+    assert exc_v1.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert "v1" in exc_v1.value.message
+
 
 @pytest.mark.parametrize("rule_length", [11_804, 11_805], ids=["exact", "one-over"])
 def test_default_policy_cap_accepts_exact_limit_and_rejects_one_over(rule_length: int) -> None:
@@ -1106,3 +1115,64 @@ def test_pre_send_guard_exact_total_limit_boundary_and_candidate_role_kind() -> 
     assert "policy_prompt_budget_exceeded: policy_prompt_budget_exceeded:" not in str(
         policy_err.value
     )
+
+
+def test_verifier_prompt_builder_rejects_v1_asset_on_v2_envelope() -> None:
+    """Historical review.verifier.v1.md must never pair with the v2 verifier envelope (RFS §8)."""
+    from dataclasses import replace
+
+    from app.modules.reviews.application.reflection_pass import (
+        CandidateFindingItem,
+        VerifierPromptBuilder,
+    )
+    from app.modules.reviews.application.review_output import EvidenceRef, ReviewFindingV2
+
+    snapshot = make_snapshot(rules_text="1. Rule\n")
+    v1_snapshot = replace(
+        snapshot, prompt_bindings=replace(snapshot.prompt_bindings, verifier_version="v1")
+    )
+    cand = CandidateFindingItem(
+        "c-1",
+        ReviewFindingV2(
+            path="app/query.py",
+            line=10,
+            start_line=None,
+            severity="high",
+            category="security",
+            title="Finding title",
+            body="Finding body.",
+            suggestion=None,
+            confidence=0.9,
+            rule_name=None,
+            evidence_refs=[EvidenceRef(block_id="blk-1", start_line=10, end_line=10)],
+        ),
+    )
+    context_v1 = ReviewContext(
+        system="SYSTEM",
+        rules=(),
+        agents_md=None,
+        conventions=RepoConventions((), ()),
+        pr_meta=PullRequestMeta("T", None, "u", "b", "main", (), 1, 1, 0, False, False),
+        changed_files=(ChangedFile("app/query.py", "modified", (DiffLine(10, "added", "x = 1"),)),),
+        omitted_files=(),
+        policy_snapshot=v1_snapshot,
+    )
+
+    with pytest.raises(PolicyError) as exc_init:
+        VerifierPromptBuilder(verifier_version="v1")
+    assert exc_init.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert "v1" in exc_init.value.message
+
+    with pytest.raises(PolicyError) as exc_build:
+        VerifierPromptBuilder().build_verifier_prompt(candidates=(cand,), context=context_v1)
+    assert exc_build.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert "v1" in exc_build.value.message
+
+    # Custom system_prompt skips __init__ loading, so bound_version check in build_verifier_prompt
+    # must still reject snapshot bindings pinned to v1.
+    with pytest.raises(PolicyError) as exc_custom:
+        VerifierPromptBuilder(system_prompt="CUSTOM").build_verifier_prompt(
+            candidates=(cand,), context=context_v1
+        )
+    assert exc_custom.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert "v1" in exc_custom.value.message
