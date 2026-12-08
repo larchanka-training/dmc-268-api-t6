@@ -38,10 +38,11 @@ v1.2 по [#140](https://github.com/larchanka-training/dmc-268-api-t6/issues/140
 `max_comments`, `review_event`, `wait_for_ci`. Они не заменяют Git-файл требований.
 `enabled` и фильтр веток проверяются по текущему состоянию при допуске run,
 включая rerun; они не закрепляются правилом неизменяемости policy snapshot.
-Порог severity и inline cap `max_comments` уже закрепляются для новых legacy runs
-в транзакции создания (#212, §7.2); историческая NULL-пара использует live fallback
-к Repository. Перенос порога после verifier остаётся целевым профилем #107
-(CVS §6.2); порог не меняет ignore.
+Порог severity и inline cap `max_comments` уже закрепляются для новых runs
+в транзакции создания (#212, §7.2). Эту пару из Run читают оба пути: legacy (≤ v3)
+и snapshot/verifier (v4 и новее). Историческая NULL-пара на обоих путях использует
+live fallback к Repository при каждой обработке, включая retry. Перенос порога
+после verifier остаётся целевым профилем #107 (CVS §6.2); порог не меняет ignore.
 
 Единственный специальный файл требований к ревью — `.review/rules.md` относительно
 корня проверяемого репозитория. Сервис также читает только корневой `AGENTS.md` как
