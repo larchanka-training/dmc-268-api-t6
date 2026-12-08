@@ -31,6 +31,11 @@ def hide_strings(lines: Sequence[str], strings: Sequence[StringSpan]) -> list[st
     return shown
 
 
+class UntrustedSpans(ValueError):
+    """The spans do not fit the text: two overlap without one holding the other, or one does
+    not start a string. Nothing is replaced at offsets that may be stale."""
+
+
 def hide_spans(
     lines: Sequence[str], comments: Sequence[CommentSpan], strings: Sequence[StringSpan]
 ) -> list[str]:
@@ -38,18 +43,35 @@ def hide_spans(
 
     A replacement changes the columns after it on its line, so the spans of both kinds go from
     the last in the file to the first, whatever their kind: a comment after a string and a block
-    comment before a directive both keep the columns of what is still to come. A comment node
-    and a string node never overlap.
+    comment before a directive both keep the columns of what is still to come. A comment inside
+    a string, in a template substitution or in the field of an f-string, goes with the string:
+    only the outermost span is replaced. Spans that overlap without one holding the other
+    raise ``UntrustedSpans``.
     """
-    shown = list(lines)
     spans: list[CommentSpan | StringSpan] = [*comments, *strings]
-    spans.sort(key=lambda span: (span.start_line, span.start_column), reverse=True)
+    spans.sort(key=lambda span: (*_start(span), *(-n for n in _end(span))))
+    outer: list[CommentSpan | StringSpan] = []
     for span in spans:
+        if outer and _start(span) < _end(outer[-1]):
+            if _end(span) > _end(outer[-1]):
+                raise UntrustedSpans(f"line {span.start_line}")
+            continue
+        outer.append(span)
+    shown = list(lines)
+    for span in reversed(outer):
         if isinstance(span, CommentSpan):
             replace_comment(shown, span)
         else:
             replace_string(shown, span)
     return shown
+
+
+def _start(span: CommentSpan | StringSpan) -> tuple[int, int]:
+    return span.start_line, span.start_column
+
+
+def _end(span: CommentSpan | StringSpan) -> tuple[int, int]:
+    return span.end_line, span.end_column
 
 
 def replace_string(shown: list[str], string: StringSpan) -> None:
@@ -60,7 +82,7 @@ def replace_string(shown: list[str], string: StringSpan) -> None:
     text = head[string.start_column :].decode("utf-8")
     opening = _OPENING.match(text)
     if opening is None:
-        raise ValueError(f"no string opens at line {string.start_line}")
+        raise UntrustedSpans(f"no string opens at line {string.start_line}")
     quote = opening["quote"]
     quote_at = opening.end() - 1
     triple = quote != "`" and text.startswith(quote * 3, quote_at)
