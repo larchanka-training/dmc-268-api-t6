@@ -14,11 +14,13 @@ from app.modules.reviews.application import rag_index
 from app.modules.reviews.application.rag_index import (
     COMMENT_FREE_PROMPT_VERSIONS,
     RETRIEVED_PROMPT_VERSIONS,
+    STRING_FREE_PROMPT_VERSIONS,
     OpenReviewIndex,
     RagReadiness,
     ReviewIndexAccess,
     has_retrieved_section,
     hides_retrieved_comments,
+    hides_retrieved_strings,
 )
 
 REPOSITORY_ID = UUID("00000000-0000-0000-0000-000000000144")
@@ -140,3 +142,22 @@ def test_the_comment_set_is_read_when_the_gate_asks(monkeypatch: pytest.MonkeyPa
     assert hides_retrieved_comments("review.system", "v5") is True
     assert hides_retrieved_comments("review.system", "v7") is False
     assert hides_retrieved_comments("review.verifier", "v5") is False
+
+
+def test_no_review_prompt_hides_retrieved_strings_yet() -> None:
+    # The set is empty until the prompt that explains the marker is registered (#498).
+    assert frozenset() == STRING_FREE_PROMPT_VERSIONS
+    for version in ("v5", "v7", "v8"):
+        assert hides_retrieved_strings("review.system", version) is False
+
+
+def test_the_string_set_is_read_when_the_gate_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        rag_index, "STRING_FREE_PROMPT_VERSIONS", frozenset({("review.system", "v5")})
+    )
+
+    assert hides_retrieved_strings("review.system", "v5") is True
+    assert hides_retrieved_strings("review.system", "v7") is False
+    assert hides_retrieved_strings("review.verifier", "v5") is False
+    # The comment gate is its own set.
+    assert hides_retrieved_comments("review.system", "v5") is False
