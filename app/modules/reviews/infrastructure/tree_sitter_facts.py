@@ -27,6 +27,7 @@ from app.modules.reviews.application.ast_symbols import (
     CommentSpan,
     ImportForm,
     ImportKind,
+    StringSpan,
     SymbolKind,
 )
 from app.modules.reviews.application.context_provenance import LineRange
@@ -111,6 +112,38 @@ def _comment_query(language: AstLanguage) -> Query:
         )
         _COMMENT_QUERIES[language] = Query(grammar, " ".join(f"({kind}) @c" for kind in kinds))
     return _COMMENT_QUERIES[language]
+
+
+# Bare string statements, the docstrings of Python and the directives of JavaScript among
+# them: ``(expression_statement (string))`` anywhere in the tree, each part of a bare
+# concatenation, and the same in parentheses. An argument, a key, an import specifier or an
+# assigned value is not an expression statement. Go has no such statement (#498).
+_PYTHON_STRING_PATTERNS = (
+    "(expression_statement (string) @s)",
+    "(expression_statement (concatenated_string (string) @s))",
+    "(expression_statement (parenthesized_expression (string) @s))",
+    "(expression_statement (parenthesized_expression (concatenated_string (string) @s)))",
+)
+_JS_STRING_PATTERNS = (
+    "(expression_statement [(string) (template_string)] @s)",
+    "(expression_statement (parenthesized_expression [(string) (template_string)] @s))",
+)
+_STRING_PATTERNS = {
+    AstLanguage.PYTHON: _PYTHON_STRING_PATTERNS,
+    AstLanguage.TYPESCRIPT: _JS_STRING_PATTERNS,
+    AstLanguage.TSX: _JS_STRING_PATTERNS,
+    AstLanguage.JAVASCRIPT: _JS_STRING_PATTERNS,
+}
+_STRING_QUERIES: dict[AstLanguage, Query | None] = {}
+
+
+def _string_query(language: AstLanguage) -> Query | None:
+    if language not in _STRING_QUERIES:
+        patterns = _STRING_PATTERNS.get(language)
+        _STRING_QUERIES[language] = (
+            None if patterns is None else Query(_grammar(language), " ".join(patterns))
+        )
+    return _STRING_QUERIES[language]
 
 
 def extract_facts(
@@ -226,6 +259,7 @@ class _Extractor:
             build_constrained=self._constrained,
             has_errors=bool(self._errors),
             comments=tuple(self._comments()),
+            strings=tuple(self._strings()),
         )
 
     def _comments(self) -> Iterator[CommentSpan]:
@@ -235,6 +269,17 @@ class _Extractor:
         for node in sorted(captured.get("c", ()), key=lambda node: node.start_byte):
             start, end = node.start_point, node.end_point
             yield CommentSpan(start.row + 1, start.column, end.row + 1, end.column)
+
+    def _strings(self) -> Iterator[StringSpan]:
+        query = _string_query(self._language)
+        if query is None:
+            return
+        self._check_budget()
+        captured = QueryCursor(query).captures(self._root)
+        # A bare string holds no other bare string: ordered by start, they are in file order.
+        for node in sorted(captured.get("s", ()), key=lambda node: node.start_byte):
+            start, end = node.start_point, node.end_point
+            yield StringSpan(start.row + 1, start.column, end.row + 1, end.column)
 
     def _check_budget(self) -> None:
         """Stop the walk once the CPU budget of the file is spent."""

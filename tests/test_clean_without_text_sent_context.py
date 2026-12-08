@@ -1047,7 +1047,7 @@ def test_builtin_generated_dist_bundle_through_real_stage_drops_as_ignored_file(
             self, requests: tuple[ParseRequest, ...]
         ) -> dict[str, AstFacts | AstFailureReason]:
             return {
-                req.key: AstFacts(req.language, "v1", (), (), (), None, False, False, ())
+                req.key: AstFacts(req.language, "v1", (), (), (), None, False, False, (), ())
                 for req in requests
             }
 
