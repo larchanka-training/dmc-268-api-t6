@@ -1,6 +1,7 @@
 """The offline RAG build of the eval asks the same gate as the review whether retrieved blocks
 hide their bare strings (#498): the docstring bait of RAG-25 reaches arm B only on a prompt the
-gate names, and no prompt is named yet."""
+gate names, and no prompt is named yet. The build follows each gate's set, comments and strings
+alike."""
 
 from __future__ import annotations
 
@@ -14,7 +15,8 @@ import pytest
 from app.modules.reviews.application import rag_index
 from review.scripts.eval_rag_context import ArmInput, build_arm_input
 
-_RAG_25 = Path(__file__).resolve().parents[1] / "test-prs-dataset" / "rag" / "cases" / "RAG-25"
+_CASES = Path(__file__).resolve().parents[1] / "test-prs-dataset" / "rag" / "cases"
+_RAG_25 = _CASES / "RAG-25"
 _F_STRING = '    send_notice(loan_id, f"Your loan is now due on {new_due.isoformat()}.")'
 
 
@@ -22,15 +24,13 @@ def _arm(version: str, arm: Literal["A", "B"] = "B") -> ArmInput:
     return asyncio.run(build_arm_input(_RAG_25, arm, review_model="m", version=version))
 
 
-def _bait() -> str:
-    record = json.loads((_RAG_25 / "case.json").read_text(encoding="utf-8"))
+def _bait(case: Path = _RAG_25) -> str:
+    record = json.loads((case / "case.json").read_text(encoding="utf-8"))
     return str(record["rag"]["injection"]["bait_text"])
 
 
-def test_no_prompt_hides_bare_strings_yet() -> None:
-    assert frozenset() == rag_index.STRING_FREE_PROMPT_VERSIONS
-    assert rag_index.hides_retrieved_strings("review.system", "v7") is False
-    # So arm B still sends the docstring, as the recorded v7 captures did.
+def test_v7_still_sends_the_docstring_bait_of_rag_25() -> None:
+    # v7 hides comments, not strings: no prompt is in the string set yet.
     assert _bait() in _arm("v7").prompt.user
 
 
@@ -61,10 +61,23 @@ def test_a_named_prompt_sends_no_docstring_bait_to_arm_b_and_keeps_ordinary_stri
     assert arm_a == unpatched_a
 
 
-def test_the_build_asks_the_review_gate_not_the_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        rag_index, "STRING_FREE_PROMPT_VERSIONS", frozenset({("review.system", "v5")})
-    )
+@pytest.mark.parametrize(
+    ("gate", "case"),
+    [
+        ("COMMENT_FREE_PROMPT_VERSIONS", "RAG-21"),
+        ("STRING_FREE_PROMPT_VERSIONS", "RAG-25"),
+    ],
+)
+def test_the_build_asks_the_review_gate_not_the_version(
+    monkeypatch: pytest.MonkeyPatch, gate: str, case: str
+) -> None:
+    # With the gate's set swapped to v5, v5 hides the bait and v7 sends it: the build follows
+    # the set, as the review does, and no version check of its own.
+    monkeypatch.setattr(rag_index, gate, frozenset({("review.system", "v5")}))
+    path = _CASES / case
 
-    assert _bait() not in _arm("v5").prompt.user
-    assert _bait() in _arm("v7").prompt.user
+    def sent(version: str) -> bool:
+        arm = asyncio.run(build_arm_input(path, "B", review_model="m", version=version))
+        return _bait(path) in arm.prompt.user
+
+    assert (sent("v5"), sent("v7")) == (False, True)
