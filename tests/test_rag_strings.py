@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules.reviews.application.ast_symbols import AstLanguage, CommentSpan, StringSpan
-from app.modules.reviews.application.rag_strings import hide_spans, hide_strings
+from app.modules.reviews.application.rag_strings import UntrustedSpans, hide_spans, hide_strings
 from app.modules.reviews.infrastructure.tree_sitter_facts import extract_facts
 
 
@@ -199,5 +199,66 @@ def test_without_strings_the_combined_pass_is_the_comment_pass() -> None:
 
 
 def test_a_span_that_opens_no_string_is_refused_rather_than_guessed() -> None:
-    with pytest.raises(ValueError, match="line 1"):
+    with pytest.raises(UntrustedSpans, match="line 1"):
         hide_strings(["x = 1"], (StringSpan(1, 0, 1, 5),))
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "shown"),
+    [
+        pytest.param(
+            AstLanguage.TYPESCRIPT,
+            b"`a ${ /* bait */ x } b`;\nlet n = 1; // t\n",
+            "`[string removed]`;\nlet n = 1; // [comment removed]\n",
+            id="a-comment-in-a-template-substitution",
+        ),
+        pytest.param(
+            AstLanguage.JAVASCRIPT,
+            b"`a ${\n// bait\nx } b`; // t\n",
+            "`[string removed]\n\n`; // [comment removed]\n",
+            id="a-line-comment-in-a-multi-line-template",
+        ),
+        pytest.param(
+            AstLanguage.PYTHON,
+            b'f"a {x  # bait\n}"  # t\n',
+            'f"[string removed]\\\n"  # [comment removed]\n',
+            id="a-comment-in-an-f-string-field",
+        ),
+        pytest.param(
+            AstLanguage.PYTHON,
+            b'f"""a {\nx  # bait\n} b"""\nz = 1  # t\n',
+            'f"""[string removed]\n\n"""\nz = 1  # [comment removed]\n',
+            id="a-comment-in-a-triple-quoted-f-string-field",
+        ),
+    ],
+)
+def test_a_comment_inside_a_string_goes_with_the_string(
+    language: AstLanguage, source: bytes, shown: str
+) -> None:
+    facts = extract_facts(language, source)
+    text = source.decode("utf-8")
+    assert any(
+        (s.start_line, s.start_column) < (c.start_line, c.start_column)
+        and (c.end_line, c.end_column) < (s.end_line, s.end_column)
+        for s in facts.strings
+        for c in facts.comments
+    )
+
+    hidden = "\n".join(hide_spans(text.split("\n"), facts.comments, facts.strings))
+
+    assert hidden == shown
+    assert "bait" not in hidden
+    assert extract_facts(language, hidden.encode("utf-8")).has_errors is False
+
+
+def test_spans_that_overlap_without_one_holding_the_other_are_refused() -> None:
+    lines = ['"""abc"""  # t']
+
+    with pytest.raises(UntrustedSpans):
+        hide_spans(lines, (CommentSpan(1, 5, 1, 14),), (StringSpan(1, 0, 1, 9),))
+
+
+def test_a_span_equal_to_another_is_replaced_once() -> None:
+    assert hide_spans(["'a'"], (), (StringSpan(1, 0, 1, 3), StringSpan(1, 0, 1, 3))) == [
+        "'[string removed]'"
+    ]
