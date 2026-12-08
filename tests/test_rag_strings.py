@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules.reviews.application.ast_symbols import AstLanguage, CommentSpan, StringSpan
-from app.modules.reviews.application.rag_strings import UntrustedSpans, hide_spans, hide_strings
+from app.modules.reviews.application.rag_strings import UntrustedSpans, hide_spans
 from app.modules.reviews.infrastructure.tree_sitter_facts import extract_facts
 
 
@@ -96,13 +96,13 @@ def test_each_bare_string_keeps_its_delimiters_and_loses_its_text(
 ) -> None:
     strings = tuple(StringSpan(*span) for span in spans)
 
-    assert hide_strings(lines, strings) == shown
+    assert hide_spans(lines, (), strings) == shown
 
 
 def test_a_file_without_bare_strings_is_shown_as_it_is() -> None:
     lines = ["x = 'a'", "f('b')", ""]
 
-    assert hide_strings(lines, ()) == lines
+    assert hide_spans(lines, (), ()) == lines
 
 
 @pytest.mark.parametrize(
@@ -132,6 +132,18 @@ def test_a_file_without_bare_strings_is_shown_as_it_is() -> None:
         ),
         pytest.param(
             AstLanguage.JAVASCRIPT,
+            b'`a ${ (() => { "use strict"; return 1; })() } b`;\n',
+            "`[string removed]`;\n",
+            id="javascript-directive-in-a-template-substitution",
+        ),
+        pytest.param(
+            AstLanguage.PYTHON,
+            b'(("doc"))\n((("a" "b")))\n',
+            '(("[string removed]"))\n((("[string removed]" "[string removed]")))\n',
+            id="python-under-parentheses",
+        ),
+        pytest.param(
+            AstLanguage.JAVASCRIPT,
             b"'use strict';\nconst s = 'kept';\n",
             "'[string removed]';\nconst s = 'kept';\n",
             id="javascript",
@@ -144,13 +156,14 @@ def test_the_hidden_source_has_the_same_lines_and_parses_without_errors(
     facts = extract_facts(language, source)
     text = source.decode("utf-8")
 
-    hidden = "\n".join(hide_strings(text.split("\n"), facts.strings))
+    hidden = "\n".join(hide_spans(text.split("\n"), (), facts.strings))
 
     assert hidden == shown
     assert hidden.count("\n") == text.count("\n")
     again = extract_facts(language, hidden.encode("utf-8"))
     assert again.has_errors is False
-    assert len(again.strings) == len(facts.strings)
+    # Each marker is the whole content of one string that still parses as a bare string.
+    assert len(again.strings) == hidden.count("[string removed]")
 
 
 @pytest.mark.parametrize(
@@ -200,7 +213,7 @@ def test_without_strings_the_combined_pass_is_the_comment_pass() -> None:
 
 def test_a_span_that_opens_no_string_is_refused_rather_than_guessed() -> None:
     with pytest.raises(UntrustedSpans, match="line 1"):
-        hide_strings(["x = 1"], (StringSpan(1, 0, 1, 5),))
+        hide_spans(["x = 1"], (), (StringSpan(1, 0, 1, 5),))
 
 
 @pytest.mark.parametrize(

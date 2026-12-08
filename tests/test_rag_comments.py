@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules.reviews.application.ast_symbols import CommentSpan
-from app.modules.reviews.application.rag_comments import hide_comments
+from app.modules.reviews.application.rag_strings import hide_spans
 
 
 @pytest.mark.parametrize(
@@ -72,10 +72,10 @@ def test_each_comment_is_replaced_by_a_marker_and_lines_keep_their_numbers(
 ) -> None:
     comments = tuple(CommentSpan(*span) for span in spans)
 
-    assert hide_comments(lines, comments) == shown
+    assert hide_spans(lines, comments, ()) == shown
 
 
 def test_a_file_without_comments_is_shown_as_it_is() -> None:
     lines = ["def f():", "    return '# not a comment'", ""]
 
-    assert hide_comments(lines, ()) == lines
+    assert hide_spans(lines, (), ()) == lines

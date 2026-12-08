@@ -3,11 +3,10 @@
 A retrieved block is repository code the pull request did not change: a comment in it is text
 the model reads but nobody reviewed. Each comment becomes a marker in the syntax it had, and
 every line keeps its number, so the excerpt still shows one text line per source line.
+``rag_strings.hide_spans`` replaces the comments of a file together with its bare strings.
 """
 
 from __future__ import annotations
-
-from collections.abc import Sequence
 
 from app.modules.reviews.application.ast_symbols import CommentSpan
 
@@ -17,19 +16,6 @@ _MARKERS = (
     ("/*", "/* [comment removed] */"),
 )
 _HTML_MARKER = "<!-- [comment removed] -->"
-
-
-def hide_comments(lines: Sequence[str], comments: Sequence[CommentSpan]) -> list[str]:
-    """``lines`` of a file (split on ``\\n``) with every comment of its facts replaced.
-
-    The columns count UTF-8 bytes, as tree-sitter reports them. A carriage return that ends a
-    line stays: some grammars count it into the comment, others do not.
-    """
-    shown = list(lines)
-    # From the last comment back: a replacement changes the columns after it, never before.
-    for comment in reversed(comments):
-        replace_comment(shown, comment)
-    return shown
 
 
 def replace_comment(shown: list[str], comment: CommentSpan) -> None:
