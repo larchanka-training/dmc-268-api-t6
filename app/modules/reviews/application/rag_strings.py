@@ -18,19 +18,6 @@ STRING_MARKER = "[string removed]"
 _OPENING = re.compile(r"[A-Za-z]*(?P<quote>[\"'`])")
 
 
-def hide_strings(lines: Sequence[str], strings: Sequence[StringSpan]) -> list[str]:
-    """``lines`` of a file (split on ``\\n``) with the content of every bare string replaced.
-
-    The columns count UTF-8 bytes, as tree-sitter reports them. A carriage return that ends a
-    line stays.
-    """
-    shown = list(lines)
-    # From the last string back: a replacement changes the columns after it, never before.
-    for string in reversed(strings):
-        replace_string(shown, string)
-    return shown
-
-
 class UntrustedSpans(ValueError):
     """The spans do not fit the text: two overlap without one holding the other, or one does
     not start a string. Nothing is replaced at offsets that may be stale."""

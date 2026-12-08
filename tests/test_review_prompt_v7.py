@@ -12,7 +12,6 @@ import re
 from dataclasses import replace
 from hashlib import sha256
 
-from app.modules.reviews.application import rag_comments
 from app.modules.reviews.application.ast_symbols import AstLanguage
 from app.modules.reviews.application.diff_map import DiffSide
 from app.modules.reviews.application.policy_snapshot import PINNED_PROMPT_CHECKSUMS
@@ -21,6 +20,7 @@ from app.modules.reviews.application.rag_index import (
     has_retrieved_section,
     hides_retrieved_comments,
 )
+from app.modules.reviews.application.rag_strings import hide_spans
 from app.modules.reviews.application.review_context import RetrievedBlock
 from app.modules.reviews.application.review_path import SNAPSHOT_REVIEW_PROMPT_VERSIONS
 from app.modules.reviews.infrastructure.llm.answers import review_answer_contract
@@ -77,7 +77,7 @@ def _hidden(source: str, ranges: tuple[tuple[int, int], ...]) -> str:
     """The lines of ``ranges`` of a Python ``source`` as a v7 run selects them: every comment
     the parse found replaced by its marker."""
     facts = extract_facts(AstLanguage.PYTHON, source.encode("utf-8"))
-    lines = rag_comments.hide_comments(source.split("\n"), facts.comments)
+    lines = hide_spans(source.split("\n"), facts.comments, ())
     return "\n".join(line for start, end in ranges for line in lines[start - 1 : end])
 
 
