@@ -115,35 +115,51 @@ def _comment_query(language: AstLanguage) -> Query:
 
 
 # Bare string statements, the docstrings of Python and the directives of JavaScript among
-# them: ``(expression_statement (string))`` anywhere in the tree, each part of a bare
-# concatenation, and the same in parentheses. An argument, a key, an import specifier or an
-# assigned value is not an expression statement. Go has no such statement (#498).
-_PYTHON_STRING_PATTERNS = (
-    "(expression_statement (string) @s)",
-    "(expression_statement (concatenated_string (string) @s))",
-    "(expression_statement (parenthesized_expression (string) @s))",
-    "(expression_statement (parenthesized_expression (concatenated_string (string) @s)))",
-)
-_JS_STRING_PATTERNS = (
-    "(expression_statement [(string) (template_string)] @s)",
-    "(expression_statement (parenthesized_expression [(string) (template_string)] @s))",
-)
+# them: an expression statement that holds only a string, under any depth of parentheses, or
+# only a concatenation of strings. A query finds the statements whose first child can start
+# one; ``_bare_strings`` walks down from there, which a query cannot do. An argument, a key,
+# an import specifier or an assigned value is not an expression statement; a statement that
+# does something with its string (a call, an operator, a tuple) is not a bare string. Go has
+# no such statement (#498).
 _STRING_PATTERNS = {
-    AstLanguage.PYTHON: _PYTHON_STRING_PATTERNS,
-    AstLanguage.TYPESCRIPT: _JS_STRING_PATTERNS,
-    AstLanguage.TSX: _JS_STRING_PATTERNS,
-    AstLanguage.JAVASCRIPT: _JS_STRING_PATTERNS,
+    AstLanguage.PYTHON: "(expression_statement [(string) (concatenated_string)"
+    " (parenthesized_expression)] @s)",
+    AstLanguage.TYPESCRIPT: "(expression_statement [(string) (template_string)"
+    " (parenthesized_expression)] @s)",
 }
+_STRING_PATTERNS[AstLanguage.TSX] = _STRING_PATTERNS[AstLanguage.TYPESCRIPT]
+_STRING_PATTERNS[AstLanguage.JAVASCRIPT] = _STRING_PATTERNS[AstLanguage.TYPESCRIPT]
 _STRING_QUERIES: dict[AstLanguage, Query | None] = {}
+_STRING_TYPES = frozenset({"string", "template_string"})
 
 
 def _string_query(language: AstLanguage) -> Query | None:
     if language not in _STRING_QUERIES:
-        patterns = _STRING_PATTERNS.get(language)
-        _STRING_QUERIES[language] = (
-            None if patterns is None else Query(_grammar(language), " ".join(patterns))
-        )
+        pattern = _STRING_PATTERNS.get(language)
+        _STRING_QUERIES[language] = None if pattern is None else Query(_grammar(language), pattern)
     return _STRING_QUERIES[language]
+
+
+def _code_children(node: Node) -> list[Node]:
+    return [child for child in node.named_children if child.type not in _COMMENT_TYPES]
+
+
+def _bare_strings(node: Node) -> Iterator[Node]:
+    """The strings of an expression statement that holds only one, or only their
+    concatenation, under any depth of parentheses; none for any other statement."""
+    parent = node.parent
+    if parent is None or len(_code_children(parent)) != 1:
+        # Python reads ``"a", "b"`` as one statement of two strings: a tuple, not a docstring.
+        return
+    while node.type == "parenthesized_expression":
+        inner = _code_children(node)
+        if len(inner) != 1:
+            return
+        node = inner[0]
+    if node.type in _STRING_TYPES:
+        yield node
+    elif node.type == "concatenated_string":
+        yield from (part for part in node.named_children if part.type == "string")
 
 
 def extract_facts(
@@ -276,8 +292,10 @@ class _Extractor:
             return
         self._check_budget()
         captured = QueryCursor(query).captures(self._root)
-        # A bare string holds no other bare string: ordered by start, they are in file order.
-        for node in sorted(captured.get("s", ()), key=lambda node: node.start_byte):
+        # Ordered by start, outer before inner: a template substitution may hold a function
+        # with a directive of its own, so one bare string can hold another.
+        found = [part for node in captured.get("s", ()) for part in _bare_strings(node)]
+        for node in sorted(found, key=lambda node: (node.start_byte, -node.end_byte)):
             start, end = node.start_point, node.end_point
             yield StringSpan(start.row + 1, start.column, end.row + 1, end.column)
 

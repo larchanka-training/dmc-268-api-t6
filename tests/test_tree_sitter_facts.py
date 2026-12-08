@@ -436,6 +436,28 @@ _PY_DOCSTRINGS = (
             b'"a" "b"\n("c"\n "d")\n("e")\n',
             [(1, 0, 1, 3), (1, 4, 1, 7), (2, 1, 2, 4), (3, 1, 3, 4), (4, 1, 4, 4)],
         ),
+        # Under any depth of parentheses, concatenated parts too.
+        (
+            AstLanguage.PYTHON,
+            b'(("a"))\n((("b" "c")))\n( ("d")  # t\n)\n',
+            [(1, 2, 1, 5), (2, 3, 2, 6), (2, 7, 2, 10), (3, 3, 3, 6)],
+        ),
+        (
+            AstLanguage.TYPESCRIPT,
+            b'(("a"));\n(((`b`)));\n',
+            [(1, 2, 1, 5), (2, 3, 2, 6)],
+        ),
+        (
+            AstLanguage.JAVASCRIPT,
+            b'((("use strict")));\n',
+            [(1, 3, 1, 15)],
+        ),
+        # A bare string holds bare strings: a directive in a function in a template substitution.
+        (
+            AstLanguage.JAVASCRIPT,
+            b'`a ${ (() => { "use strict"; return 1; })() } b`;\n',
+            [(1, 0, 1, 48), (1, 15, 1, 27)],
+        ),
         # A multi-line string ends on its last line; columns count UTF-8 bytes.
         (AstLanguage.PYTHON, b'x = 1; """\xc3\xa9\n  doc"""  # t\n', [(1, 7, 2, 8)]),
         # Not bare: an import, an assignment, a dict key and value, an argument, an f-string in
@@ -487,6 +509,31 @@ def test_bare_string_statements_are_located_by_line_and_byte_column(
     spans = _facts(language, source).strings
 
     assert [(s.start_line, s.start_column, s.end_line, s.end_column) for s in spans] == strings
+
+
+@pytest.mark.parametrize(
+    ("language", "source"),
+    [
+        # Expression statements that are not bare strings stay as they are, by design: the
+        # statement does something with the string, and the string is code.
+        (AstLanguage.PYTHON, b'"""bait""".strip()\n'),
+        (AstLanguage.PYTHON, b'"""bait""" % ()\n'),
+        (AstLanguage.PYTHON, b'"a" + "b"\n'),
+        (AstLanguage.PYTHON, b'"a", "b"\n'),
+        (AstLanguage.PYTHON, b'("a", "b")\n'),
+        (AstLanguage.PYTHON, b'"""bait""" if x else ""\n'),
+        (AstLanguage.TYPESCRIPT, b'"bait".trim();\n'),
+        (AstLanguage.TYPESCRIPT, b'"a" + "b";\n'),
+        (AstLanguage.TYPESCRIPT, b'"a", "b";\n'),
+        (AstLanguage.TYPESCRIPT, b'("a", "b");\n'),
+        (AstLanguage.JAVASCRIPT, b'x ? "bait" : "";\n'),
+        (AstLanguage.JAVASCRIPT, b"`bait ${x}`.length;\n"),
+    ],
+)
+def test_expression_statements_that_are_not_bare_strings_collect_none(
+    language: AstLanguage, source: bytes
+) -> None:
+    assert _facts(language, source).strings == ()
 
 
 def test_facts_survive_the_json_round_trip_with_their_strings() -> None:
