@@ -57,6 +57,7 @@ from app.modules.reviews.application.rag_index import (
     RETRIEVED_PROMPT_VERSIONS,
     has_retrieved_section,
     hides_retrieved_comments,
+    hides_retrieved_strings,
 )
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
@@ -261,8 +262,11 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
     matcher = IgnoreMatcher(parse_review_ignore(None))
     bindings = snapshot.prompt_bindings
     # Arm B asks the gate the review asks (``review_context_stage``): the pinned prompt
-    # decides whether the retrieved blocks hide their comments (#498).
+    # decides whether the retrieved blocks hide their comments and their bare strings (#498).
     hide = hides_retrieved_comments(bindings.review_system_key, bindings.review_system_version)
+    hide_strings = hides_retrieved_strings(
+        bindings.review_system_key, bindings.review_system_version
+    )
     try:
         payload = await builder.execute(
             diff_map=diff_map,
@@ -270,7 +274,7 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
             matcher=matcher,
             ignore=apply_ignore(matcher, diff_map, builtin_excluded=is_generated_path),
             token_budget=FAST_CONTEXT_TOKEN_BUDGET,
-            rag=RagPlan(hide_comments=hide) if arm == "B" else None,
+            rag=RagPlan(hide_comments=hide, hide_strings=hide_strings) if arm == "B" else None,
         )
     finally:
         await parser.aclose()

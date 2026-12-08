@@ -36,6 +36,17 @@ def hides_retrieved_comments(review_system_key: str, review_system_version: str)
     return (review_system_key, review_system_version) in COMMENT_FREE_PROMPT_VERSIONS
 
 
+# The pinned review prompts whose retrieved blocks show every bare string, a docstring or a
+# directive, as a marker (#498): text in unchanged code never reaches the model as a string
+# either. No prompt is in it yet; the one that asks for it is registered with its own pin.
+STRING_FREE_PROMPT_VERSIONS: frozenset[tuple[str, str]] = frozenset()
+
+
+def hides_retrieved_strings(review_system_key: str, review_system_version: str) -> bool:
+    """Whether the retrieved blocks of a run pinned to this review prompt hide bare strings."""
+    return (review_system_key, review_system_version) in STRING_FREE_PROMPT_VERSIONS
+
+
 @dataclass(frozen=True)
 class RagReadiness:
     """The index as the review found it; ``index`` is None when RAG is not in effect.
