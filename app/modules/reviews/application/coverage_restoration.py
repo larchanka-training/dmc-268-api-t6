@@ -11,6 +11,7 @@ from app.common.application.git_identity import is_canonical_sha1
 from app.modules.reviews.application.coverage_model import RunCoverage
 from app.modules.reviews.application.coverage_projection import (
     empty_addition_candidate,
+    exclusion_capacity_exceeded,
     project_run_coverage_with_digest,
 )
 from app.modules.reviews.application.coverage_schema import (
@@ -178,11 +179,7 @@ def _restore_run_coverage(
     )
     if reviewed > available.reviewed_files:
         return None
-    if any(
-        count > available.exclusion_counts.get(reason, 0)
-        for reason, count in exclusions.items()
-        if reason != "ignored"
-    ):
+    if exclusion_capacity_exceeded(exclusions, available, snapshots, diff_map):
         return None
     if any(count > available.reason_counts.get(reason, 0) for reason, count in reasons.items()):
         return None

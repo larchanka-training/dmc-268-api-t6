@@ -82,6 +82,7 @@ class IgnoreResult:
 
     decisions: tuple[IgnoreDecision, ...]
     denied_paths: frozenset[str]
+    builtin_file_ids: frozenset[str] = frozenset()
 
     def decision_for(self, file_id: str) -> IgnoreDecision | None:
         return next((item for item in self.decisions if item.file_id == file_id), None)
@@ -432,6 +433,7 @@ def apply_ignore(
     """
     decisions: list[IgnoreDecision] = []
     denied: set[str] = set()
+    builtin_file_ids: set[str] = set()
     for file in diff_map.files:
         names = [path for path in (file.old_path, file.new_path) if path is not None]
         # The source of a copy still exists and is its own file: it is withheld only by
@@ -443,6 +445,8 @@ def apply_ignore(
         )
         if any(builtin_excluded(path) for path in names):
             denied.update(withheld)
+            if file.omission_reason is None:
+                builtin_file_ids.add(file.file_id)
         if file.omission_reason is not None:
             # Its paths cannot be matched reliably: no name of it is a source until its
             # identity is resolved, also when an allowed file imports it.
@@ -454,7 +458,7 @@ def apply_ignore(
                 decisions.append(IgnoreDecision(file.file_id, pattern, path))
                 denied.update(withheld)
                 break
-    return IgnoreResult(tuple(decisions), frozenset(denied))
+    return IgnoreResult(tuple(decisions), frozenset(denied), frozenset(builtin_file_ids))
 
 
 def resolve_unknown_line_counts(

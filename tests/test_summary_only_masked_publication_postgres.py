@@ -62,9 +62,9 @@ from tests.test_severity_threshold_postgres import RecordingQueue
 from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 _LINE = "@@ -1 +1 @@\n-old\n+new"
-# The worker withholds the lock, so both paths publish it as ignored, with the mask.
+# The built-in lock exclusion stays distinct as generated while the mask stays ignored.
 # The proven empty file is an exclusion and is not a summary-only row.
-_EXCLUSIONS = {"ignored": 2, "empty_file": 1}
+_EXCLUSIONS = {"ignored": 1, "generated": 1, "empty_file": 1}
 
 
 def _code(lines: int) -> DiffSnapshot:

@@ -228,8 +228,8 @@ def test_referenced_result_and_raw_response_cannot_read_another_runs_body(result
             assert detail.review.summary == {
                 "problem": "Подтверждённых замечаний нет; Проверка неполная: "
                 "нет достоверного сохранённого покрытия (3).",
-                "done_well": "Проанализировано файлов с текстовыми изменениями: 0; "
-                "исключено файлов: 0.",
+                "done_well": "Объём анализа не подтверждён: "
+                "нет достоверного сохранённого покрытия.",
                 "effort": "none",
             }
             assert raw.response is None

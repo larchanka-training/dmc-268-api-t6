@@ -18,7 +18,11 @@ from app.modules.reviews.application.get_run_diff import (
     is_proven_empty_snapshot,
 )
 from app.modules.reviews.application.review_ignore import IgnoreResult
-from app.modules.reviews.application.vcs_diff import VcsFile, is_empty_addition_candidate
+from app.modules.reviews.application.vcs_diff import (
+    VcsFile,
+    is_empty_addition_candidate,
+    is_generated_path,
+)
 
 # The technical skips of a legacy (<= v3) run. It still calls the model for an unsupported
 # path or an unresolved identity, so these stay incompleteness there (#130 F5, TL-Q3).
@@ -108,19 +112,16 @@ def project_run_coverage_with_digest(
         )
         if file.omission_reason is not None:
             reasons.append(CoverageItem(None, file.omission_reason.value, file.change_type.value))
-        elif ignore is not None and (
-            ignore.decision_for(file.file_id) is not None
-            or any(name in ignore.denied_paths for name in (file.old_path, file.new_path) if name)
-        ):
+        elif ignore is not None and ignore.decision_for(file.file_id) is not None:
             exclusions.append(CoverageItem(path, "ignored", file.change_type.value))
+        elif (
+            ignore is not None and file.file_id in ignore.builtin_file_ids
+        ) or snapshot.omission_reason == "generated":
+            exclusions.append(CoverageItem(path, "generated", file.change_type.value))
         elif is_proven_empty_snapshot(snapshot):
             exclusions.append(CoverageItem(path, "empty_file", file.change_type.value))
-        elif (
-            snapshot.omission_reason in {"binary", "generated"}
-            or file.patch_state is PatchState.BINARY
-        ):
-            reason = "generated" if snapshot.omission_reason == "generated" else "binary"
-            exclusions.append(CoverageItem(path, reason, file.change_type.value))
+        elif snapshot.omission_reason == "binary" or file.patch_state is PatchState.BINARY:
+            exclusions.append(CoverageItem(path, "binary", file.change_type.value))
         elif snapshot.omission_reason == "too_large":
             reasons.append(CoverageItem(path, "too_large", file.change_type.value))
         elif summary_only and snapshot.omission_reason == "missing_patch":
@@ -179,6 +180,36 @@ def project_run_coverage_with_digest(
         len(snapshots),
         diff_map.file_list_complete,
         durable_reviewable_paths=frozenset(reviewable_paths),
+    )
+
+
+def exclusion_capacity_exceeded(
+    exclusions: dict[str, int],
+    available: RunCoverage,
+    snapshots: list[DiffSnapshot],
+    diff_map: DiffMap,
+) -> bool:
+    """Reject saved exclusions exceeding durable capacity plus built-in generated paths."""
+    generated_extra = builtin_generated_capacity(snapshots, diff_map)
+    return any(
+        count
+        > available.exclusion_counts.get(reason, 0)
+        + (generated_extra if reason == "generated" else 0)
+        for reason, count in exclusions.items()
+        if reason != "ignored"
+    )
+
+
+def builtin_generated_capacity(snapshots: list[DiffSnapshot], diff_map: DiffMap) -> int:
+    """Count snapshots whose durable paths trigger built-in generated exclusion."""
+    return sum(
+        1
+        for snapshot, file in zip(snapshots, diff_map.files, strict=True)
+        if file.omission_reason is None
+        and snapshot.omission_reason != "generated"
+        and any(
+            is_generated_path(name) for name in (file.old_path, file.new_path) if name is not None
+        )
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import UUID
 
 from app.modules.reviews.application.diff_map import DiffMap, VcsProviderName, build_diff_map
@@ -35,7 +36,11 @@ def empty_snapshot() -> DiffSnapshot:
 
 
 def coverage_inputs(
-    files: list[DiffSnapshot], *, expected: int | None = None, rules: str = ""
+    files: list[DiffSnapshot],
+    *,
+    expected: int | None = None,
+    rules: str = "",
+    builtin_excluded: Callable[[str], bool] = lambda _path: False,
 ) -> tuple[RunCoverage, DiffMap]:
     pr = VcsPullRequest(
         PullRequestLocator(17, "octo/repo", 7),
@@ -62,13 +67,21 @@ def coverage_inputs(
         repository_id=UUID(int=1),
         diff_old_sha="c" * 40,
     )
-    ignore = apply_ignore(IgnoreMatcher(parse_review_ignore(rules)), diff)
-    diff = resolve_unknown_line_counts(diff, ignore)
+    ignore = apply_ignore(
+        IgnoreMatcher(parse_review_ignore(rules)), diff, builtin_excluded=builtin_excluded
+    )
+    diff = resolve_unknown_line_counts(diff, ignore, builtin_excluded=builtin_excluded)
     return project_run_coverage(files, diff, ignore=ignore), diff
 
 
 def coverage(
-    files: list[DiffSnapshot], *, expected: int | None = None, rules: str = ""
+    files: list[DiffSnapshot],
+    *,
+    expected: int | None = None,
+    rules: str = "",
+    builtin_excluded: Callable[[str], bool] = lambda _path: False,
 ) -> RunCoverage:
-    result, _ = coverage_inputs(files, expected=expected, rules=rules)
+    result, _ = coverage_inputs(
+        files, expected=expected, rules=rules, builtin_excluded=builtin_excluded
+    )
     return result

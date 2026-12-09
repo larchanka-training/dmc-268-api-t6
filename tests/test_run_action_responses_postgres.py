@@ -154,7 +154,7 @@ def test_run_detail_keeps_the_summary_when_the_review_output_is_truncated(env: E
             "Подтверждено замечаний: 1; Проверка неполная: "
             "нет достоверного сохранённого покрытия (1)."
         ),
-        "doneWell": "Проанализировано файлов с текстовыми изменениями: 0; исключено файлов: 0.",
+        "doneWell": "Объём анализа не подтверждён: нет достоверного сохранённого покрытия.",
         "effort": "small",
     }
     assert legacy_detail["summary"] == truncated_detail["summary"]
