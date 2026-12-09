@@ -22,12 +22,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, NoReturn, cast
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.common.domain.run_enums import RunStatus
 from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.conventions import (
     ConventionsRequest,
@@ -65,6 +66,7 @@ from app.modules.reviews.application.review_result_cache import (
     ReviewResultIdentity,
     ReviewResultModel,
     ReviewResultOperation,
+    ReviewResultSourceState,
     review_result_cache_key,
     stored_review_result,
 )
@@ -84,7 +86,6 @@ from app.modules.reviews.infrastructure.llm.models import (
 from app.modules.reviews.infrastructure.llm.settings import (
     GatewayPolicy,
     LlmSettings,
-    ModelPrice,
     ModelProfile,
 )
 from app.modules.reviews.infrastructure.llm.transport import (
@@ -106,7 +107,17 @@ from tests.policy_snapshot_fakes import (
     make_policy_document_missing,
     make_policy_document_present,
 )
-from tests.review_result_cache_fakes import _REPO_A
+from tests.review_result_cache_fakes import (
+    _BASE_MESSAGES,
+    _PROMPT_A,
+    _REPO_A,
+    _chat,
+    _MemoryCache,
+    _model,
+    _NoMeta,
+    _QueueTransport,
+    _Spec,
+)
 
 _REPO_B = UUID("22222222-2222-2222-2222-222222222222")
 _MODEL = ReviewResultModel(provider="openai", model_id="gpt-test")
@@ -417,15 +428,9 @@ def test_oversize_value_is_not_stored() -> None:
 _CACHE_NOW = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
 _CACHE_RUN = UUID("00000000-0000-4000-8000-000000000315")
 _CACHE_WORKSPACE = UUID("00000000-0000-4000-8000-000000000316")
-_PROMPT_A = UUID("00000000-0000-4000-8000-000000000317")
 _PROMPT_B = UUID("00000000-0000-4000-8000-000000000318")
 _REPO_C = UUID("33333333-3333-4333-8333-333333333333")
 _MAIN = "app/main.py"
-_BASE_MESSAGES = (
-    ChatMessage("system", "rules"),
-    ChatMessage("user", "policy"),
-    ChatMessage("user", "code"),
-)
 
 
 def _only_numbered(content: str) -> dict[str, object]:
@@ -439,38 +444,6 @@ def _only_numbered(content: str) -> dict[str, object]:
     if not isinstance(loaded.get("n"), int):
         raise InvalidAnswer(["n must be an int"])
     return cast(dict[str, object], loaded)
-
-
-def _chat(request: ChatRequest, content: str) -> ChatResponse:
-    return ChatResponse(
-        raw={"choices": [{"message": {"content": content}}]},
-        content=content,
-        finish_reason="stop",
-        model=request.profile.model,
-        prompt_tokens=11,
-        completion_tokens=7,
-        cached_tokens=0,
-        cost=None,
-        cost_currency=None,
-    )
-
-
-class _QueueTransport:
-    def __init__(self) -> None:
-        self.answers: list[str | BaseException] = []
-        self.requests: list[ChatRequest] = []
-
-    async def complete(
-        self, request: ChatRequest, *, checkpoint: RunProviderCheckpoint
-    ) -> ChatResponse:
-        await checkpoint()
-        self.requests.append(request)
-        if not self.answers:
-            raise AssertionError("unexpected provider call")
-        item = self.answers.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return _chat(request, item)
 
 
 class _StickyTransport:
@@ -488,26 +461,6 @@ class _StickyTransport:
         self.events.append("http")
         self.requests.append(request)
         return _chat(request, self.answer)
-
-
-class _MemoryCache:
-    def __init__(self, events: list[str] | None = None) -> None:
-        self.values: dict[str, dict[str, Any]] = {}
-        self.gets: list[str] = []
-        self.sets: list[str] = []
-        self.events = events
-
-    async def get(self, key: str) -> dict[str, Any] | None:
-        self.gets.append(key)
-        if self.events is not None:
-            self.events.append("get")
-        return self.values.get(key)
-
-    async def set(self, key: str, value: dict[str, Any]) -> None:
-        self.sets.append(key)
-        if self.events is not None:
-            self.events.append("set")
-        self.values[key] = value
 
 
 class _RaisingCache(_MemoryCache):
@@ -593,25 +546,6 @@ class _ManifestLog:
         self.events.append("manifest")
 
 
-@dataclass(frozen=True)
-class _Spec:
-    messages: tuple[ChatMessage, ...] = _BASE_MESSAGES
-    repository_id: UUID | None = None
-    prompt_version_id: UUID | None = _PROMPT_A
-    schema_name: str = "ReviewOutput"
-    provider: str = "router"
-    model: str = "review-model"
-    context_window: int = 100_000
-    max_output_tokens: int = 1_000
-    chars_per_token: float = 3.0
-    expensive: bool = False
-    snapshot: PolicySnapshot | None = None
-    operation: str = "review"
-    route: Literal["review", "verifier"] = "review"
-    verifier_model: str | None = None
-    extra_body: Mapping[str, object] = field(default_factory=dict)
-
-
 @dataclass
 class _Rig:
     cache: _MemoryCache = field(default_factory=_MemoryCache)
@@ -627,6 +561,7 @@ class _Rig:
         policy: GatewayPolicy | None = None,
         fallback: ModelProfile | None = None,
         trace: InMemoryLlmCallTrace | None = None,
+        source_run_state: ReviewResultSourceState | None = None,
     ) -> LlmGateway:
         verifier = None if spec.verifier_model is None else _model(spec.verifier_model, spec)
         return LlmGateway(
@@ -642,26 +577,8 @@ class _Rig:
             checkpoint=context_checkpoint,
             clock=self.clock,
             result_cache=self.cache,
+            source_run_state=source_run_state,
         )
-
-
-def _model(name: str, spec: _Spec) -> ModelProfile:
-    price = (
-        ModelPrice(Decimal("9"), Decimal("9"))
-        if spec.expensive
-        else ModelPrice(Decimal("1"), Decimal("1"))
-    )
-    return ModelProfile(
-        provider=spec.provider,
-        base_url="https://router.test/v1",
-        model=name,
-        context_window=spec.context_window,
-        max_output_tokens=spec.max_output_tokens,
-        price=price,
-        chars_per_token=spec.chars_per_token,
-        api_keys=("sk-test",),
-        extra_body=spec.extra_body,
-    )
 
 
 def _context(spec: _Spec, *, run_id: UUID = _CACHE_RUN) -> RunCallContext:
@@ -1061,11 +978,6 @@ async def _repair_and_fallback() -> None:
     assert len(rig.cache.values) == 0
 
 
-class _NoMeta:
-    async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta | None:
-        return None
-
-
 def _ready_snapshot(repository_id: UUID) -> PolicySnapshot:
     """A snapshot the review and verifier adapters accept, including the pinned verifier."""
     return PolicySnapshot(
@@ -1354,13 +1266,15 @@ class _StopWorkerStartup(Exception):
 
 
 class _GatewayResultCacheCapture:
-    """Record ``LlmGateway``'s public ``result_cache`` and build the real gateway."""
+    """Record ``LlmGateway``'s public cache and source state reader, then build it."""
 
     def __init__(self) -> None:
         self.caches: list[object] = []
+        self.source_run_states: list[object] = []
 
     def __call__(self, *args: Any, **kwargs: Any) -> LlmGateway:
         self.caches.append(kwargs.get("result_cache"))
+        self.source_run_states.append(kwargs.get("source_run_state"))
         return LlmGateway(*args, **kwargs)
 
 
@@ -1433,6 +1347,7 @@ def _start_worker_gateway(
     assert len(seen) == 1
     assert isinstance(seen[0], LlmGateway)
     assert len(constructed.caches) == 1
+    assert callable(constructed.source_run_states[0])
     return constructed.caches[0], redis
 
 
@@ -1467,3 +1382,133 @@ def test_worker_gateway_uses_result_cache_only_when_redis_url_is_set(
         idle_cache, idle_redis = _start_worker_gateway(monkeypatch, absent)
         assert idle_redis.calls == []
         assert idle_cache is None
+
+
+@pytest.mark.parametrize("operation", ["review", "verification"])
+def test_failed_source_run_misses_for_review_and_verification_and_overwrites_cache(
+    caplog: pytest.LogCaptureFixture,
+    operation: ReviewResultOperation,
+) -> None:
+    run_failed = UUID("00000000-0000-0000-0000-000000000701")
+    run_rerun = UUID("00000000-0000-0000-0000-000000000702")
+    states: dict[UUID, RunStatus] = {run_failed: RunStatus.RUNNING, run_rerun: RunStatus.RUNNING}
+
+    async def read_state(run_id: UUID) -> RunStatus | None:
+        return states.get(run_id)
+
+    rig = _Rig()
+    spec = _Spec(
+        repository_id=_REPO_A,
+        operation=operation,
+        route="verifier" if operation == "verification" else "review",
+        verifier_model="verifier-a" if operation == "verification" else None,
+        schema_name="verifier_output" if operation == "verification" else "review_output",
+    )
+    rig.transport.answers.extend(['{"n": 1}', '{"n": 2}'])
+    gw = rig.gateway(spec, source_run_state=read_state)
+    task = _task(spec)
+    primary_name = (
+        spec.verifier_model
+        if operation == "verification" and spec.verifier_model is not None
+        else spec.model
+    )
+    key = gw._review_result_key(task, _context(spec, run_id=run_failed), _model(primary_name, spec))
+    assert key is not None
+
+    first = asyncio.run(gw.generate(task, _context(spec, run_id=run_failed)))
+    assert first.output == {"n": 1}
+    states[run_failed] = RunStatus.FAILED
+
+    with caplog.at_level(logging.WARNING):
+        rerun = asyncio.run(gw.generate(task, _context(spec, run_id=run_rerun)))
+
+    assert rerun.output == {"n": 2}
+    assert rerun.calls == 1
+    assert len(rig.transport.requests) == 2
+    assert [action[1] for action in rig.trace.actions] == []
+    assert [record.call_no for _, record in rig.trace.records] == [1, 1]
+    stored = rig.cache.values[key]
+    assert stored["source"]["run_id"] == str(run_rerun)
+    assert stored["answer"] == {"n": 2}
+    messages = [
+        r
+        for r in caplog.records
+        if getattr(r, "run_id", None) == str(run_rerun)
+        and getattr(r, "source_run_id", None) == str(run_failed)
+    ]
+    assert messages
+    assert str(run_rerun) in messages[0].getMessage()
+    assert str(run_failed) in messages[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    "state",
+    [RunStatus.SUCCEEDED, RunStatus.CANCELLED, RunStatus.RUNNING, RunStatus.PUBLISHING],
+)
+def test_non_failed_source_run_states_keep_cache_hits(state: RunStatus) -> None:
+    run_source = UUID("00000000-0000-0000-0000-000000000711")
+    run_rerun = (
+        run_source if state == RunStatus.RUNNING else UUID("00000000-0000-0000-0000-000000000712")
+    )
+    states: dict[UUID, RunStatus] = {run_source: RunStatus.RUNNING}
+
+    async def read_state(run_id: UUID) -> RunStatus | None:
+        return states.get(run_id)
+
+    rig = _Rig()
+    spec = _Spec(repository_id=_REPO_A, operation="review")
+    rig.transport.answers.append('{"n": 7}')
+    gw = rig.gateway(spec, source_run_state=read_state)
+    task = _task(spec)
+
+    first = asyncio.run(gw.generate(task, _context(spec, run_id=run_source)))
+    assert first.output == {"n": 7}
+    states[run_source] = state
+
+    cached = asyncio.run(gw.generate(task, _context(spec, run_id=run_rerun)))
+    assert cached.output == {"n": 7}
+    assert cached.calls == 0
+    assert len(rig.transport.requests) == 1
+    assert [action[1] for action in rig.trace.actions] == ["llm.result_cache"]
+
+
+@pytest.mark.parametrize("case", ["missing", "error"])
+def test_missing_or_unreadable_source_run_misses_without_failing_run(
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    run_source = UUID("00000000-0000-0000-0000-000000000721")
+    run_rerun = UUID("00000000-0000-0000-0000-000000000722")
+    lookup_active = False
+
+    async def read_state(run_id: UUID) -> RunStatus | None:
+        if not lookup_active:
+            return RunStatus.RUNNING
+        if case == "error":
+            raise RuntimeError("pg unavailable")
+        return None
+
+    rig = _Rig()
+    spec = _Spec(repository_id=_REPO_A, operation="review")
+    rig.transport.answers.extend(['{"n": 10}', '{"n": 11}'])
+    gw = rig.gateway(spec, source_run_state=read_state)
+    task = _task(spec)
+
+    first = asyncio.run(gw.generate(task, _context(spec, run_id=run_source)))
+    assert first.output == {"n": 10}
+    lookup_active = True
+
+    with caplog.at_level(logging.WARNING):
+        rerun = asyncio.run(gw.generate(task, _context(spec, run_id=run_rerun)))
+
+    assert rerun.output == {"n": 11}
+    assert rerun.calls == 1
+    assert len(rig.transport.requests) == 2
+    assert [action[1] for action in rig.trace.actions] == []
+    messages = [
+        r
+        for r in caplog.records
+        if getattr(r, "run_id", None) == str(run_rerun)
+        and getattr(r, "source_run_id", None) == str(run_source)
+    ]
+    assert messages
