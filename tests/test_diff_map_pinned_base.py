@@ -34,6 +34,7 @@ from app.modules.reviews.application.vcs_diff import (
     PullRequestLocator,
     VcsPullRequest,
 )
+from tests.review_context_stage_support import Payloads
 from tests.run_coverage_fakes import code_snapshot, empty_snapshot
 from tests.test_review_context_stage import (
     _HEAD,
@@ -91,7 +92,9 @@ def _run(vcs: Vcs) -> tuple[Trace, DiffMap | None]:
     """
     trace = Trace()
     diff_maps: list[DiffMap] = []
-    stage = _stage(trace, vcs=vcs, context_builder=lambda run: CapturingBuild(diff_maps))
+    stage = _stage(
+        trace, vcs=vcs, context_builder=lambda run: CapturingBuild(diff_maps), payloads=Payloads()
+    )
     try:
         assert asyncio.run(stage.run(_RUN)) is not None
     except SummaryOnlyReview:

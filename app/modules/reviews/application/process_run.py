@@ -137,8 +137,9 @@ class ReviewContextStagePort(Protocol):
         """Enforce the attempt's policy, then build its context.
 
         On the snapshot path a change without analysable text raises ``NoReviewableText``
-        after its ``context.build`` (coverage none, #130 F5, or no-text partial). ``prepare``
-        lets it through; only ``ExecuteReviewRun`` handles it, around ``prepare``.
+        after its ``context.build`` (coverage none, #130 F5, or no-text partial), and a
+        summary-only stop (#313) raises ``SummaryOnlyReview``. ``prepare`` lets both
+        through; only ``ExecuteReviewRun`` handles them, around ``prepare``.
         """
         ...
 
@@ -186,8 +187,9 @@ class ReviewRunProcessor:
 
         The worker never calls it: ``ExecuteReviewRun`` calls ``prepare``. With a context
         stage, ``NoReviewableText`` (a snapshot-path change without analysable text, CVS §2.2)
-        leaves this method unhandled; only ``ExecuteReviewRun`` handles it, around
-        ``prepare``, and ``classify_failure`` would make it a retryable ``internal_error``.
+        and ``SummaryOnlyReview`` (#313) leave this method unhandled; only ``ExecuteReviewRun``
+        handles them, around ``prepare``, and ``classify_failure`` would make them a
+        retryable ``internal_error``.
         """
 
         return await self.prepare(run_id) is not None

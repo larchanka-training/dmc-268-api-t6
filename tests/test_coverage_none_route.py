@@ -233,6 +233,20 @@ def _too_large(lines: int) -> list[DiffSnapshot]:
     return _snapshot_with_reason("data/large.txt", "too_large", lines)
 
 
+def test_too_large_only_at_three_thousand_lines_stays_none() -> None:
+    at_limit = _too_large(3_000)
+    assert [item.summary_only for item in at_limit] == [False]
+    run = _stage(at_limit)
+    with pytest.raises(NoReviewableText):
+        asyncio.run(run.stage.run(RUN_ID))
+    assert run.builder.runs == []
+    [response] = run.steps("context.build")
+    assert response["coverage"]["status"] == "none"
+    assert response["coverage"]["reason_counts"] == {"too_large": 1}
+    assert response["status"] == "no_reviewable_text"
+    assert response["reason"] == "no_reviewable_text"
+
+
 def test_too_large_only_stays_none() -> None:
     large = _too_large(25_000)
     assert [item.summary_only for item in large] == [False]
@@ -272,10 +286,29 @@ def test_a_summary_only_flag_alone_does_not_choose_the_line_limit() -> None:
     run = _stage([replace(unsupported_path(), summary_only=True)])
 
     assert asyncio.run(run.stage.run(RUN_ID)) is not None
-
     assert len(run.builder.runs) == 1
     [response] = run.steps("context.build")
     assert response["reason"] != "diff_too_large"
+
+
+def test_summary_only_stop_without_payload_store_fails_explicitly() -> None:
+    trace, builder, rag = Trace(), Builder(), Rag()
+    stage = _context_stage(
+        trace,
+        store=_store("v4"),
+        snapshots=_snapshot_with_reason("src/missing.txt", "missing_patch", 3_001),
+        vcs=Vcs(files_changed=1),
+        context_builder=builder,
+        rag=rag,
+        payloads=None,
+    )
+
+    with pytest.raises(RuntimeError, match="payloads store"):
+        asyncio.run(stage.run(RUN_ID))
+
+    assert [tool for tool, _, _ in trace.steps] == ["policy.load"]
+    assert builder.runs == []
+    assert rag.opened == []
 
 
 @pytest.mark.parametrize(
