@@ -282,6 +282,32 @@ def test_stored_review_result_reads_a_uuid_source_and_rejects_a_bad_one() -> Non
         )
         is None
     )
+    assert (
+        stored_review_result(
+            {
+                "answer": answer,
+                "source": {
+                    "run_id": "00000000-0000-4000-8000-000000000401",
+                    "call_id": 123,
+                    "manifest_id": None,
+                },
+            }
+        )
+        is None
+    )
+    assert (
+        stored_review_result(
+            {
+                "answer": answer,
+                "source": {
+                    "run_id": "00000000-0000-4000-8000-000000000401",
+                    "call_id": None,
+                    "manifest_id": 123,
+                },
+            }
+        )
+        is None
+    )
 
 
 def test_same_input_in_two_repositories_does_not_share_a_key() -> None:
@@ -367,30 +393,41 @@ def test_miss_unavailable_redis_and_corrupt_entry_return_none(
     logger = "app.modules.reviews.infrastructure.redis_review_result_cache"
 
     async def scenario() -> None:
-        assert await cache.get("review-result:missing") is None
+        assert await cache.get("review-result:missing", run_id=_CACHE_RUN) is None
 
         redis.broken = True
-        await cache.set(key, {"body": _CUSTOMER_CODE})
-        assert await cache.get(key) is None
+        await cache.set(key, {"body": _CUSTOMER_CODE}, run_id=_CACHE_RUN)
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
         assert key not in redis.values
 
         redis.broken = False
         redis.hang = True
-        assert await asyncio.wait_for(cache.get(key), timeout=1) is None
-        await asyncio.wait_for(cache.set(key, {"body": _CUSTOMER_CODE}), timeout=1)
+        assert (
+            await asyncio.wait_for(
+                cache.get(key, run_id=_CACHE_RUN),
+                timeout=REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS * 2 + 0.05,
+            )
+            is None
+        )
+        await asyncio.wait_for(
+            cache.set(key, {"body": _CUSTOMER_CODE}, run_id=_CACHE_RUN),
+            timeout=REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS * 2 + 0.05,
+        )
         assert key not in redis.values
 
         redis.hang = False
         redis.values[key] = f"{{{_CUSTOMER_CODE}".encode()
-        assert await cache.get(key) is None
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
         redis.values[key] = json.dumps([_CUSTOMER_CODE]).encode()
-        assert await cache.get(key) is None
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
         redis.values[key] = json.dumps(_CUSTOMER_CODE).encode()
-        assert await cache.get(key) is None
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
         redis.values[key] = b"null"
-        assert await cache.get(key) is None
-        redis.values[key] = b"x" * (_MAX_STORED_BYTES + 1)
-        assert await cache.get(key) is None
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
+        oversize_valid_json = json.dumps({"body": "a" * (_MAX_STORED_BYTES + 1)}).encode("utf-8")
+        assert len(oversize_valid_json) > _MAX_STORED_BYTES
+        redis.values[key] = oversize_valid_json
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
 
     with caplog.at_level(logging.WARNING, logger=logger):
         asyncio.run(scenario())
@@ -401,10 +438,17 @@ def test_miss_unavailable_redis_and_corrupt_entry_return_none(
     assert any("get" in message and "TimeoutError" in message for message in messages)
     assert any("set" in message and "TimeoutError" in message for message in messages)
     assert any("get" in message and "JSONDecodeError" in message for message in messages)
+    assert any("get" in message and "ValueError" in message for message in messages)
+    assert all(str(_CACHE_RUN) in message for message in messages)
+    assert all(
+        getattr(record, "run_id", None) == str(_CACHE_RUN)
+        for record in caplog.records
+        if record.name == logger
+    )
     assert _CUSTOMER_CODE not in caplog.text
 
 
-def test_oversize_value_is_not_stored() -> None:
+def test_oversize_value_is_not_stored(caplog: pytest.LogCaptureFixture) -> None:
     redis = _FakeRedis()
     cache = RedisReviewResultCache(redis)
     key = "review-result:oversize"
@@ -413,14 +457,18 @@ def test_oversize_value_is_not_stored() -> None:
     smallest_utf8 = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     assert len(body.encode("utf-8")) > _MAX_STORED_BYTES
     assert len(smallest_utf8) > _MAX_STORED_BYTES
+    logger = "app.modules.reviews.infrastructure.redis_review_result_cache"
 
     async def scenario() -> None:
-        await cache.set(key, value)
-        assert await cache.get(key) is None
+        await cache.set(key, value, run_id=_CACHE_RUN)
+        assert await cache.get(key, run_id=_CACHE_RUN) is None
 
-    asyncio.run(scenario())
+    with caplog.at_level(logging.WARNING, logger=logger):
+        asyncio.run(scenario())
     assert redis.values == {}
     assert redis.lifetimes == {}
+    messages = [r.getMessage() for r in caplog.records if r.name == logger]
+    assert any("skipped" in m and str(_CACHE_RUN) in m for m in messages)
 
 
 # ---------- gateway hit and miss ----------
@@ -464,12 +512,14 @@ class _StickyTransport:
 
 
 class _RaisingCache(_MemoryCache):
-    async def get(self, key: str) -> dict[str, Any] | None:
+    async def get(self, key: str, *, run_id: UUID | None = None) -> dict[str, Any] | None:
         self.gets.append(key)
+        self.get_run_ids.append(run_id)
         raise RuntimeError("redis down")
 
-    async def set(self, key: str, value: dict[str, Any]) -> None:
+    async def set(self, key: str, value: dict[str, Any], *, run_id: UUID | None = None) -> None:
         self.sets.append(key)
+        self.set_run_ids.append(run_id)
         raise RuntimeError("redis down")
 
 
@@ -540,9 +590,11 @@ class _ManifestLog:
     def __init__(self, events: list[str]) -> None:
         self.events = events
         self.writes = 0
+        self.manifest_ids: list[UUID] = []
 
     async def record_manifest(self, run_id: UUID, entry: ManifestEntry) -> None:
         self.writes += 1
+        self.manifest_ids.append(entry.manifest_id)
         self.events.append("manifest")
 
 
@@ -692,6 +744,11 @@ def test_each_key_part_is_a_miss_and_a_normal_call() -> None:
     _assert_miss(legacy, replace(legacy, max_output_tokens=2_000))
     _assert_miss(legacy, replace(legacy, provider="other-provider"))
     _assert_miss(legacy, replace(legacy, extra_body={"reasoning": {"effort": "low"}}))
+    _assert_miss(legacy, replace(legacy, extra_body={"temperature": 0.2}))
+    _assert_miss(
+        replace(legacy, extra_body={"temperature": 0.2}),
+        replace(legacy, extra_body={"temperature": 0.7}),
+    )
     _assert_miss(legacy, replace(legacy, repository_id=_REPO_B))
     # Price is not one of the profile fields that change the call.
     _assert_hit(legacy, replace(legacy, expensive=True))
@@ -779,6 +836,30 @@ async def _verifier_schema_id_miss(monkeypatch: pytest.MonkeyPatch) -> None:
     assert second.output == {"n": 2}
     assert len(rig.transport.requests) == 2
 
+    # Same $id/name, edited ResponseSchema body also changes the key digest.
+    body_rig = _Rig()
+    body_rig.transport.answers.extend(['{"n": 10}', '{"n": 20}'])
+    legacy = _Spec(repository_id=_REPO_A)
+    schema_v1 = ResponseSchema(
+        legacy.schema_name,
+        {"type": "object", "properties": {"n": {"type": "integer", "description": "v1"}}},
+    )
+    schema_v2 = ResponseSchema(
+        legacy.schema_name,
+        {"type": "object", "properties": {"n": {"type": "integer", "description": "v2"}}},
+    )
+    before_body = await body_rig.gateway(legacy).generate(
+        replace(_task(legacy), schema=schema_v1),
+        _context(legacy),
+    )
+    after_body = await body_rig.gateway(legacy).generate(
+        replace(_task(legacy), schema=schema_v2),
+        _context(legacy),
+    )
+    assert before_body.output == {"n": 10}
+    assert after_body.output == {"n": 20}
+    assert len(body_rig.transport.requests) == 2
+
 
 def test_cached_verifier_answer_that_fails_the_manifest_check_calls_the_model(
     caplog: pytest.LogCaptureFixture,
@@ -823,6 +904,48 @@ async def _manifest_check_is_a_miss() -> None:
     assert second.calls == 1
     assert len(rig.transport.requests) == 2
     assert len(rig.ledger.events) == 2
+
+
+def test_cached_answer_whose_check_answer_raises_falls_back_to_model(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    spec = _Spec(
+        repository_id=_REPO_A,
+        operation="verification",
+        route="verifier",
+        verifier_model="verifier-model",
+    )
+    rig = _Rig()
+    rig.transport.answers.extend(['{"n": 1}', '{"n": 2}'])
+    base = CallManifest(call_id=uuid4(), stage="verification", blocks=())
+
+    def exploding_check(output: dict[str, object], _manifest: CallManifest) -> list[str]:
+        if output.get("n") == 1:
+            raise RuntimeError("manifest validator crashed")
+        return []
+
+    first = asyncio.run(
+        rig.gateway(spec).generate(
+            replace(_task(spec), base_manifest=base, check_answer=lambda _o, _m: []),
+            _context(spec),
+        )
+    )
+    second = asyncio.run(
+        rig.gateway(spec).generate(
+            replace(
+                _task(spec),
+                base_manifest=replace(base, call_id=uuid4()),
+                check_answer=exploding_check,
+            ),
+            _context(spec),
+        )
+    )
+    assert first.output == {"n": 1}
+    assert second.output == {"n": 2}
+    assert second.calls == 1
+    assert len(rig.transport.requests) == 2
+    assert "review result cache entry rejected error_type=RuntimeError" in caplog.text
 
 
 def test_two_repositories_do_not_share_a_cached_answer() -> None:
@@ -872,6 +995,14 @@ def test_corrupt_entry_and_unavailable_cache_call_the_model(
     asyncio.run(_corrupt_and_unavailable())
     assert "llm.result_cache trace write failed" in caplog.text
     assert "redis down" not in caplog.text
+    assert (
+        f"review result cache set failed run_id={_CACHE_RUN} error_type=RuntimeError" in caplog.text
+    )
+    assert any(
+        record.message.startswith("review result cache get failed")
+        and getattr(record, "run_id", None) == str(_CACHE_RUN)
+        for record in caplog.records
+    )
 
 
 async def _corrupt_and_unavailable() -> None:
@@ -1131,20 +1262,24 @@ async def _rerun_review_and_verifier() -> None:
     )
     snapshot = _ready_snapshot(_REPO_A)
     context = _review_context(snapshot)
+    rerun_id = UUID("00000000-0000-4000-8000-000000000318")
+    rerun_context_run = replace(run, run_id=rerun_id)
     review = GatewayReviewModel(gateway, run, _NoMeta())
+    review_rerun = GatewayReviewModel(gateway, rerun_context_run, _NoMeta())
     transport.answer = _review_answer()
     first_review = await review.draft_review(context=context)
-    second_review = await review.draft_review(context=context)
+    second_review = await review_rerun.draft_review(context=context)
     assert isinstance(first_review, ReviewReply)
     assert isinstance(second_review, ReviewReply)
-    assert dict(second_review.output)["findings"] == dict(first_review.output)["findings"]
+    expected_findings = json.loads(_review_answer())["findings"]
+    assert dict(second_review.output)["findings"] == expected_findings
     assert second_review.manifest.call_id != first_review.manifest.call_id
-    assert review.last_result is not None
-    assert review.last_result.calls == 0
-    assert review.last_result.usage == ()
-    assert review.last_result.accepted_call_id == first_review.manifest.call_id
-    assert review.last_result.accepted_manifest == second_review.manifest
-    assert review.last_result.accepted_manifest_id is not None
+    assert review_rerun.last_result is not None
+    assert review_rerun.last_result.calls == 0
+    assert review_rerun.last_result.usage == ()
+    assert review_rerun.last_result.accepted_call_id == first_review.manifest.call_id
+    assert review_rerun.last_result.accepted_manifest == second_review.manifest
+    assert review_rerun.last_result.accepted_manifest_id == manifests.manifest_ids[0]
     assert len(transport.requests) == 1
     assert len(ledger.events) == 1
     assert manifests.writes == 1
@@ -1171,13 +1306,14 @@ async def _rerun_review_and_verifier() -> None:
     assert re.findall(r'candidate_id="([^"]+)"', prompt_a.user) == ids_b
     transport.answer = _verifier_answer(ids_b[0])
     verifier = GatewayVerifierModel(gateway, run)
+    verifier_rerun = GatewayVerifierModel(gateway, rerun_context_run)
     first_pass = await verifier.verify(
         system_prompt=prompt_a.system,
         user_prompt=prompt_a.user,
         manifest=manifest_a,
         context=context,
     )
-    second_pass = await verifier.verify(
+    second_pass = await verifier_rerun.verify(
         system_prompt=prompt_b.system,
         user_prompt=prompt_b.user,
         manifest=manifest_b,
@@ -1187,23 +1323,24 @@ async def _rerun_review_and_verifier() -> None:
     assert isinstance(second_pass.output, dict)
     decisions = cast(list[dict[str, Any]], second_pass.output["decisions"])
     assert [item["candidate_id"] for item in decisions] == ids_b
-    assert second_pass.accepted_call_id == first_pass.accepted_call_id == manifest_a.call_id
-    assert second_pass.manifest_id == first_pass.manifest_id
-    assert second_pass.manifest_id is not None
+    assert second_pass.accepted_call_id == manifest_a.call_id
+    assert second_pass.manifest_id == manifests.manifest_ids[1]
     assert len(transport.requests) == 2
     assert len(ledger.events) == 2
     assert manifests.writes == 2
     assert len(trace.records) == 2
+    assert [action[0] for action in trace.actions] == [rerun_id, rerun_id]
     assert [action[1] for action in trace.actions] == ["llm.result_cache", "llm.result_cache"]
     review_hit, verifier_hit = trace.actions[0][2], trace.actions[1][2]
     assert review_hit["operation"] == "review"
     assert review_hit["cache"] == "hit"
     assert review_hit["source_run_id"] == str(_CACHE_RUN)
     assert review_hit["source_call_id"] == str(first_review.manifest.call_id)
-    assert review_hit["source_manifest_id"] == str(review.last_result.accepted_manifest_id)
+    assert review_hit["source_manifest_id"] == str(manifests.manifest_ids[0])
     assert verifier_hit["operation"] == "verification"
+    assert verifier_hit["source_run_id"] == str(_CACHE_RUN)
     assert verifier_hit["source_call_id"] == str(manifest_a.call_id)
-    assert verifier_hit["source_manifest_id"] == str(first_pass.manifest_id)
+    assert verifier_hit["source_manifest_id"] == str(manifests.manifest_ids[1])
     assert trace.actions[0][3] == {}
     assert trace.actions[1][3] == {}
 
@@ -1512,3 +1649,99 @@ def test_missing_or_unreadable_source_run_misses_without_failing_run(
         and getattr(r, "source_run_id", None) == str(run_source)
     ]
     assert messages
+
+
+def test_conventions_call_runs_only_call_checkpoints() -> None:
+    checkpoints = 0
+
+    async def counting_checkpoint(_context: RunCallContext) -> None:
+        nonlocal checkpoints
+        checkpoints += 1
+
+    rig = _Rig()
+    rig.transport.answers.append('{"n": 1}')
+    spec = _Spec(repository_id=_REPO_A, operation="conventions")
+    gw = LlmGateway(
+        LlmSettings(primary=_model(spec.model, spec), fallback=None),
+        rig.transport,
+        rig.ledger,
+        rig.trace,
+        checkpoint=counting_checkpoint,
+        clock=rig.clock,
+        result_cache=rig.cache,
+    )
+
+    asyncio.run(gw.generate(_task(spec), _context(spec)))
+
+    assert checkpoints == 3
+
+
+def test_review_with_disabled_cache_runs_only_call_checkpoints() -> None:
+    checkpoints = 0
+
+    async def counting_checkpoint(_context: RunCallContext) -> None:
+        nonlocal checkpoints
+        checkpoints += 1
+
+    rig = _Rig()
+    rig.transport.answers.append('{"n": 2}')
+    spec = _Spec(repository_id=_REPO_A, operation="review")
+    gw = LlmGateway(
+        LlmSettings(primary=_model(spec.model, spec), fallback=None),
+        rig.transport,
+        rig.ledger,
+        rig.trace,
+        checkpoint=counting_checkpoint,
+        clock=rig.clock,
+        result_cache=None,
+    )
+
+    asyncio.run(gw.generate(_task(spec), _context(spec)))
+
+    assert checkpoints == 3
+
+
+def test_cached_review_miss_and_hit_checkpoint_counts() -> None:
+    checkpoints = 0
+
+    async def counting_checkpoint(_context: RunCallContext) -> None:
+        nonlocal checkpoints
+        checkpoints += 1
+
+    rig = _Rig()
+    rig.transport.answers.append('{"n": 3}')
+    spec = _Spec(repository_id=_REPO_A, operation="review")
+    gw = LlmGateway(
+        LlmSettings(primary=_model(spec.model, spec), fallback=None),
+        rig.transport,
+        rig.ledger,
+        rig.trace,
+        checkpoint=counting_checkpoint,
+        clock=rig.clock,
+        result_cache=rig.cache,
+    )
+
+    miss = asyncio.run(gw.generate(_task(spec), _context(spec)))
+    assert miss.calls == 1
+    assert checkpoints == 4
+
+    checkpoints = 0
+    hit = asyncio.run(gw.generate(_task(spec), _context(spec)))
+    assert hit.calls == 0
+    assert checkpoints == 1
+
+
+def test_gateway_forwards_run_id_to_cache_get_and_set() -> None:
+    run_a = UUID("00000000-0000-0000-0000-000000000801")
+    run_b = UUID("00000000-0000-0000-0000-000000000802")
+    rig = _Rig()
+    spec = _Spec(repository_id=_REPO_A, operation="review")
+    rig.transport.answers.append('{"n": 5}')
+    gw = rig.gateway(spec)
+    task = _task(spec)
+
+    asyncio.run(gw.generate(task, _context(spec, run_id=run_a)))
+    asyncio.run(gw.generate(task, _context(spec, run_id=run_b)))
+
+    assert rig.cache.get_run_ids == [run_a, run_b]
+    assert rig.cache.set_run_ids == [run_a]

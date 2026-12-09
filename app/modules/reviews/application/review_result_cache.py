@@ -145,10 +145,10 @@ class ReviewResultCache(Protocol):
     dropped write. Neither operation raises to the caller.
     """
 
-    async def get(self, key: str) -> dict[str, Any] | None:
+    async def get(self, key: str, *, run_id: UUID | None = None) -> dict[str, Any] | None:
         """Return the stored JSON object, or None when the entry cannot be used."""
         ...
 
-    async def set(self, key: str, value: dict[str, Any]) -> None:
+    async def set(self, key: str, value: dict[str, Any], *, run_id: UUID | None = None) -> None:
         """Store ``value``. An oversize value or a backend failure is dropped."""
         ...
