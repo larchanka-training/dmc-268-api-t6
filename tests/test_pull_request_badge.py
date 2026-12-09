@@ -86,6 +86,14 @@ def test_no_data_matches_the_repository_badge(queries: _Queries) -> None:
     assert queries.calls == [("octo-org/hello.world", 4242)]
 
 
+def test_a_number_below_one_is_the_neutral_badge(queries: _Queries) -> None:
+    response = TestClient(app).get("/api/badges/github/octo-org/hello.world/pulls/0.svg")
+
+    assert response.status_code == 200
+    assert "<title>AI review: no data</title>" in response.text
+    assert queries.calls == []
+
+
 def test_an_invalid_name_never_reaches_the_query() -> None:
     queries = _Queries(BadgeRun(False, ("high",), None))
 
@@ -99,7 +107,9 @@ def test_the_spec_describes_the_pull_request_badge_without_bearer() -> None:
     spec = yaml.safe_load(SPEC.read_text(encoding="utf-8"))
     operation = spec["paths"][BADGE_PATH]["get"]
 
+    number = next(item for item in operation["parameters"] if item["name"] == "number")
+
     assert operation["operationId"] == "getGithubPullRequestBadge"
     assert operation["security"] == []
-    assert operation["parameters"][2]["schema"]["minimum"] == 1
+    assert "minimum" not in number["schema"]
     assert "image/svg+xml" in operation["responses"]["200"]["content"]

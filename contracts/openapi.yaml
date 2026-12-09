@@ -1112,10 +1112,10 @@ paths:
         hours, the same rule as `GET /api/badges/github/{owner}/{repo}.svg`.
 
         One neutral "no data" answer, with the same status, type, headers and body as that
-        badge, covers every other case: an unknown, private or unconfirmed repository, no
-        succeeded run of this pull request, a run without a verdict, a name GitHub cannot
-        have, and an API started without its database. The pull request number does not
-        appear in the SVG. Nothing from the address reaches the markup.
+        badge, covers every other case: an unknown, private or unconfirmed repository, a pull
+        request number below 1, no succeeded run of this pull request, a run without a verdict,
+        a name GitHub cannot have, and an API started without its database. The pull request
+        number does not appear in the SVG. Nothing from the address reaches the markup.
       x-service: portal-api
       x-issue: "#455"
       security: []
@@ -1136,7 +1136,6 @@ paths:
           description: The pull request number, before the `.svg` suffix of the path.
           schema:
             type: integer
-            minimum: 1
       responses:
         "200":
           description: The badge, with `<title>` and `aria-label` as its text alternative.
@@ -1592,7 +1591,8 @@ components:
         while the run is `running`. T8 atomically writes `review.publish_start`, changes the state
         to `publishing`, renews the lease, and notifies subscribers; the queue publish follows
         commit. `github.publish_review`, `gitlab.publish_review`, or `bitbucket.publish_review`
-        follows in `publishing`. Historical traces can have `llm.verify` and final
+        follows in `publishing`. `github.pr_description_badge` records the pull request
+        description badge after publication succeeds. Historical traces can have `llm.verify` and final
         `review.postprocess` at T8 without `review.finalize` or `review.publish_start`
         (docs/PIPELINE_SPEC.md §2).
       enum: [queued, running, publishing, succeeded, failed, cancelled, skipped]
@@ -2071,7 +2071,8 @@ components:
             `policy.load`, `vcs.fetch_diff`, `context.build`, `context.rag`,
             `llm.repo_conventions`, `llm.call`, `llm.result_cache`, `llm.review_output`,
             `review.finalize`, `review.publish_start`, `github.publish_review`,
-            `gitlab.publish_review`, and `bitbucket.publish_review`. Snapshot runs also write
+            `github.pr_description_badge`, `gitlab.publish_review`, and `bitbucket.publish_review`.
+            Snapshot runs also write
             `review.postprocess`, `llm.verify`, and `context.manifest`. The candidate
             `review.postprocess` precedes verifier `llm.verify`; `review.finalize` precedes T8,
             and `review.publish_start` is the T8 marker. A `context.manifest` step precedes each

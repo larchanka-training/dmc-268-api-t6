@@ -33,7 +33,7 @@ class RepositorySettings:
     rag_index: RagIndex
     provider: str
     # The stored preference. Unlike ``rag_enabled`` it is not masked by the installation.
-    pr_description_badge: bool = False
+    pr_description_badge: bool
 
 
 @dataclass(frozen=True)

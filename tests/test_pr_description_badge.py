@@ -47,6 +47,28 @@ def test_a_second_pass_with_the_same_block_does_not_change_the_text() -> None:
     assert description_with_badge(f"{BLOCK}\n", IMAGE) is None
 
 
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        pytest.param(None, BLOCK, id="empty-description"),
+        pytest.param("", BLOCK, id="empty-string"),
+        pytest.param(
+            f"{BLOCK.replace(chr(10), chr(13) + chr(10))}\r\nFixes the parser.\r\n",
+            None,
+            id="crlf-block-already-matches",
+        ),
+        pytest.param(
+            "<!-- ai-review-badge -->\r\nstill the author's text",
+            f"{BLOCK.replace(chr(10), chr(13) + chr(10))}\r\n"
+            "<!-- ai-review-badge -->\r\nstill the author's text",
+            id="unclosed-marker",
+        ),
+    ],
+)
+def test_newline_style_and_marker_edges(description: str | None, expected: str | None) -> None:
+    assert description_with_badge(description, IMAGE) == expected
+
+
 def test_repeated_blocks_collapse_to_one_at_the_start() -> None:
     old = (
         "<!-- ai-review-badge -->\n"
@@ -116,6 +138,7 @@ def _insert(
     target: PrDescriptionBadgeTarget | None,
     *,
     api_public_url: str | None = "https://api.test",
+    token_error: Exception | None = None,
 ) -> tuple[InsertPrDescriptionBadge, _Targets, _Trace, list[httpx.Request]]:
     requests: list[httpx.Request] = []
 
@@ -129,6 +152,8 @@ def _insert(
 
     class Tokens:
         async def get_installation_access_token(self, installation_id: int) -> str:
+            if token_error is not None:
+                raise token_error
             assert installation_id == 17
             return "installation-token"
 
@@ -165,7 +190,13 @@ def test_without_a_public_api_url_github_is_not_called() -> None:
     asyncio.run(use_case.execute(RUN_ID))
 
     assert requests == []
-    assert trace.records == []
+    assert trace.records == [
+        (
+            "github.pr_description_badge",
+            {"pr_number": 7},
+            {"skipped": "api_public_url_unset"},
+        )
+    ]
 
 
 def test_the_description_is_replaced_once_and_a_repeat_does_not_write() -> None:
@@ -217,6 +248,33 @@ def test_a_refused_read_does_not_write() -> None:
 
     assert [request.method for request in requests] == ["GET"]
     assert trace.records[0][2]["error"]["http_status"] == 403
+
+
+def test_invalid_json_on_success_is_traced() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"not-json")
+
+    use_case, _, trace, requests = _insert(handler, TARGET)
+
+    asyncio.run(use_case.execute(RUN_ID))
+
+    assert [request.method for request in requests] == ["GET"]
+    assert trace.records[0][2]["error"]["http_status"] is None
+    assert "GitHub request failed" in trace.records[0][2]["error"]["message"]
+
+
+def test_a_token_failure_is_traced_and_does_not_request_the_pull() -> None:
+    use_case, _, trace, requests = _insert(
+        lambda _request: _json(200, {"body": AUTHOR}),
+        TARGET,
+        token_error=ValueError("token payload is not an object"),
+    )
+
+    asyncio.run(use_case.execute(RUN_ID))
+
+    assert requests == []
+    assert trace.records[0][2]["error"]["http_status"] is None
+    assert "token payload" in trace.records[0][2]["error"]["message"]
 
 
 def test_a_transport_error_does_not_raise() -> None:

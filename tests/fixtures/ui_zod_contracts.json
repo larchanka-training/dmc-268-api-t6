@@ -1365,9 +1365,6 @@
         "ragEnabled": {
           "type": "boolean"
         },
-        "prDescriptionBadge": {
-          "type": "boolean"
-        },
         "ragIndex": {
           "type": "object",
           "properties": {
@@ -1443,7 +1440,6 @@
         "severityThreshold",
         "installationAvailable",
         "ragEnabled",
-        "prDescriptionBadge",
         "ragIndex"
       ],
       "additionalProperties": false
@@ -1499,9 +1495,6 @@
           ]
         },
         "ragEnabled": {
-          "type": "boolean"
-        },
-        "prDescriptionBadge": {
           "type": "boolean"
         }
       },

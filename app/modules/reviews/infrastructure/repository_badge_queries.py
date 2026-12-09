@@ -25,6 +25,38 @@ class _SucceededRun:
     summary_only: bool
 
 
+async def public_github_repository_id(session: AsyncSession, full_name: str) -> UUID | None:
+    """The one live GitHub row with this name, when it is confirmed public.
+
+    Two live rows share a name only when one still holds the old name of a renamed
+    repository. Nothing proves which was asked for, so neither answers (#454).
+    """
+    repositories = (
+        await session.execute(
+            select(
+                Repository.id,
+                Repository.private,
+                (Repository.private_observed_at > func.now() - VISIBILITY_MAX_AGE).label("fresh"),
+            )
+            .join(
+                ProviderInstallation,
+                Repository.provider_installation_id == ProviderInstallation.id,
+            )
+            .where(
+                func.lower(Repository.full_name) == full_name.lower(),
+                ProviderInstallation.provider == "github",
+                # Without the App no event says the repository went private.
+                ProviderInstallation.deleted_at.is_(None),
+                Repository.installation_available.is_(True),
+            )
+            .limit(2)
+        )
+    ).all()
+    if len(repositories) != 1 or repositories[0].private is not False or not repositories[0].fresh:
+        return None
+    return cast(UUID, repositories[0].id)
+
+
 class SqlAlchemyRepositoryBadgeQueries:
     """The rule of who may see what is here and only here: public GitHub repositories."""
 
@@ -53,38 +85,7 @@ class SqlAlchemyRepositoryBadgeQueries:
             return await self._badge_run(session, run)
 
     async def _public_repository_id(self, session: AsyncSession, full_name: str) -> UUID | None:
-        repositories = (
-            await session.execute(
-                select(
-                    Repository.id,
-                    Repository.private,
-                    (Repository.private_observed_at > func.now() - VISIBILITY_MAX_AGE).label(
-                        "fresh"
-                    ),
-                )
-                .join(
-                    ProviderInstallation,
-                    Repository.provider_installation_id == ProviderInstallation.id,
-                )
-                .where(
-                    func.lower(Repository.full_name) == full_name.lower(),
-                    ProviderInstallation.provider == "github",
-                    # Without the App no event says the repository went private.
-                    ProviderInstallation.deleted_at.is_(None),
-                    Repository.installation_available.is_(True),
-                )
-                .limit(2)
-            )
-        ).all()
-        # Two live rows mean one holds the old name of a renamed repository, and nothing
-        # proves which: neither of them answers.
-        if (
-            len(repositories) != 1
-            or repositories[0].private is not False
-            or not repositories[0].fresh
-        ):
-            return None
-        return cast(UUID, repositories[0].id)
+        return await public_github_repository_id(session, full_name)
 
     async def _latest_run(
         self, session: AsyncSession, repository_id: UUID, number: int | None

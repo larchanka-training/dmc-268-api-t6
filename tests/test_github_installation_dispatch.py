@@ -107,16 +107,15 @@ def _pull_request_delivery(
 
 
 @pytest.mark.parametrize(
-    ("action", "expected_enqueue", "sender"),
+    ("action", "expected_enqueue"),
     [
-        ("synchronize", True, None),
-        ("opened", False, None),
-        ("edited", False, None),
-        ("edited", False, {"type": "Bot", "login": "dmc268-t6-reviewer[bot]"}),
+        ("synchronize", True),
+        ("opened", False),
+        ("edited", False),
     ],
 )
 def test_projected_pr_actions_recheck_current_head_only_on_synchronize(
-    action: str, expected_enqueue: bool, sender: dict[str, object] | None
+    action: str, expected_enqueue: bool
 ) -> None:
     current_head = "c" * 40
     projected: list[str] = []
@@ -160,9 +159,7 @@ def test_projected_pr_actions_recheck_current_head_only_on_synchronize(
         )
     )
 
-    result = asyncio.run(
-        adapter.execute(_pull_request_delivery(action, sender=sender).to_receipt())
-    )
+    result = asyncio.run(adapter.execute(_pull_request_delivery(action).to_receipt()))
 
     assert result.status is InstallationDeliveryDispatchStatus.PROJECTED_PR
     assert projected == [action]

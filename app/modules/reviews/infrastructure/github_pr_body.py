@@ -45,8 +45,15 @@ class GitHubPullRequestBody:
         self._tokens = token_provider
 
     async def read_body(self, target: PrDescriptionBadgeTarget) -> str | None:
-        response = await self._request("GET", target, None)
-        payload: Any = response.json()
+        try:
+            response = await self._request("GET", target, None)
+            payload: Any = response.json()
+        except PullRequestBodyError:
+            raise
+        except httpx.TransportError as exc:
+            raise PullRequestBodyError(None, f"GitHub request failed: {exc}") from exc
+        except ValueError as exc:
+            raise PullRequestBodyError(None, f"GitHub request failed: {exc}") from exc
         if not isinstance(payload, dict):
             raise PullRequestBodyError(response.status_code, "pull request body is not an object")
         body = payload.get("body")
@@ -62,11 +69,20 @@ class GitHubPullRequestBody:
     async def _request(
         self, method: str, target: PrDescriptionBadgeTarget, payload: dict[str, str] | None
     ) -> httpx.Response:
-        token = await self._tokens.get_installation_access_token(target.installation_id)
-        path = f"{repository_path_from_full_name(target.full_name)}/pulls/{target.pr_number}"
-        response = await self._client.request(
-            method, path, headers=_headers(token), json=payload, timeout=_REQUEST_TIMEOUT
-        )
+        try:
+            token = await self._tokens.get_installation_access_token(target.installation_id)
+            path = f"{repository_path_from_full_name(target.full_name)}/pulls/{target.pr_number}"
+            response = await self._client.request(
+                method, path, headers=_headers(token), json=payload, timeout=_REQUEST_TIMEOUT
+            )
+        except httpx.TransportError as exc:
+            raise PullRequestBodyError(None, f"GitHub request failed: {exc}") from exc
+        except ValueError as exc:
+            raise PullRequestBodyError(None, f"GitHub request failed: {exc}") from exc
+        except httpx.HTTPStatusError as exc:
+            raise PullRequestBodyError(
+                exc.response.status_code, "GitHub installation token is unavailable"
+            ) from exc
         if response.status_code >= 400:
             raise PullRequestBodyError(response.status_code, _message(response))
         return response

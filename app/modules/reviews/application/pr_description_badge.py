@@ -15,8 +15,6 @@ from typing import Protocol
 from urllib.parse import quote
 from uuid import UUID
 
-import httpx
-
 from app.common.application.github_repository_name import is_github_repository_full_name
 from app.modules.reviews.application.run_trace import RunTrace
 
@@ -39,8 +37,26 @@ def pull_request_badge_url(api_public_url: str, full_name: str, pr_number: int) 
     )
 
 
-def _badge_block(image_url: str) -> str:
-    return f"{_START}\n![AI review]({image_url})\n{_END}"
+def _badge_block(image_url: str, line_break: str = "\n") -> str:
+    return f"{_START}{line_break}![AI review]({image_url}){line_break}{_END}"
+
+
+def _block_is_already_first_and_matches(description: str, image_url: str) -> bool:
+    """The marked block is already first and is this image.
+
+    Newlines inside the markers are compared as ``\\n``, so a GitHub ``\\r\\n`` body matches
+    without a write. A later well-formed badge block does not: it would still be removed.
+    """
+    normalized = description.replace("\r\n", "\n")
+    block = _badge_block(image_url)
+    if not normalized.startswith(block):
+        return False
+    rest = normalized[len(block) :]
+    if rest.startswith("\n"):
+        rest = rest[1:]
+    elif rest != "":
+        return False
+    return _without_badge_blocks(rest) == rest
 
 
 def _one_image(inner: str) -> bool:
@@ -86,10 +102,13 @@ def description_with_badge(description: str | None, image_url: str) -> str | Non
     Characters outside a well-formed badge block stay in order, unchanged.
     """
     original = "" if description is None else description
+    if original and _block_is_already_first_and_matches(original, image_url):
+        return None
+    line_break = "\r\n" if "\r\n" in original else "\n"
     rest = _without_badge_blocks(original)
-    block = _badge_block(image_url)
-    updated = block if rest == "" else f"{block}\n{rest}"
-    if original == updated or (rest == "" and original in {block, f"{block}\n", f"{block}\r\n"}):
+    block = _badge_block(image_url, line_break)
+    updated = block if rest == "" else f"{block}{line_break}{rest}"
+    if updated == original:
         return None
     return updated
 
@@ -148,6 +167,14 @@ class InsertPrDescriptionBadge:
                 "Pull request description badge skipped: API_PUBLIC_URL is unset run_id=%s",
                 run_id,
             )
+            await self._trace.record(
+                run_id,
+                BADGE_TOOL,
+                {"pr_number": target.pr_number},
+                {"skipped": "api_public_url_unset"},
+                self._now(),
+                0,
+            )
             return
         image_url = pull_request_badge_url(self._api_public_url, target.full_name, target.pr_number)
         started_at = self._now()
@@ -167,13 +194,6 @@ class InsertPrDescriptionBadge:
                 exc.http_status,
             )
             response = {"error": {"http_status": exc.http_status, "message": str(exc)[:1000]}}
-        except httpx.TransportError as exc:
-            _LOGGER.warning(
-                "Pull request description badge failed run_id=%s", run_id, exc_info=False
-            )
-            response = {
-                "error": {"http_status": None, "message": f"GitHub request failed: {exc}"[:1000]}
-            }
         await self._trace.record(
             run_id,
             BADGE_TOOL,

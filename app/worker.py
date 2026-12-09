@@ -563,7 +563,7 @@ class WorkerSettings:
     github_private_key: str | None
     github_api_url: str
     portal_url: str | None
-    api_public_url: str | None = None
+    api_public_url: str | None
     heartbeat_file: Path | None = None
     llm: LlmSettings | None = None
     redis_url: str | None = None

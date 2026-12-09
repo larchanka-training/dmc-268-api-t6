@@ -45,6 +45,7 @@ UPDATED = RepositorySettings(
     installation_available=True,
     rag_enabled=False,
     rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
+    pr_description_badge=False,
 )
 # The read after the purge differs from the update's result, so the test sees which one
 # the use case returns.

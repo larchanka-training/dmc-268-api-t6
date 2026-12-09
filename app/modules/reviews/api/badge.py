@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Response
+from fastapi import APIRouter, Depends, Response
 
 from app.bootstrap.reviews_api import get_pull_request_badge, get_repository_badge
 from app.modules.reviews.application.repository_badge import (
@@ -81,7 +81,7 @@ async def get_github_repository_badge(
 async def get_github_pull_request_badge(
     owner: str,
     repo: str,
-    number: Annotated[int, Path(ge=1)],
+    number: int,
     use_case: Annotated[GetPullRequestBadge, Depends(get_pull_request_badge)],
 ) -> Response:
     return _response(await use_case.execute(owner, repo, number))
