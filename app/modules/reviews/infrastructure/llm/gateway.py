@@ -362,12 +362,11 @@ class LlmGateway:
         )
         state = _AttemptState()
         attempt = self._attempt_calls(context)
-        # One cancellation check, then the result cache, before budget, FX, a call slot,
-        # the manifest, or the provider. A hit must not be refused for a call that will
-        # not happen.
-        await self._checkpoint(context)
         cache_key = self._review_result_key(task, context, primary)
         if cache_key is not None:
+            # One cancellation check before the result cache, before budget, FX, a call
+            # slot, the manifest, or the provider; uncached paths run it inside _call.
+            await self._checkpoint(context)
             cached = await self._cached_review_result(task, context, primary, cache_key)
             if cached is not None:
                 return cached
@@ -603,10 +602,11 @@ class LlmGateway:
         """A re-validated hit, or None when the entry cannot be used."""
         assert self._result_cache is not None
         try:
-            stored = await self._result_cache.get(cache_key)
+            stored = await self._result_cache.get(cache_key, run_id=context.run_id)
         except Exception as error:
             logger.warning(
-                "review result cache get failed error_type=%s",
+                "review result cache get failed run_id=%s error_type=%s",
+                context.run_id,
                 type(error).__name__,
                 extra={"run_id": str(context.run_id), "operation": task.operation},
             )
@@ -745,12 +745,14 @@ class LlmGateway:
                     cast(dict[str, Any], output),
                     ReviewResultSource(run_id=run_id, call_id=call_id, manifest_id=manifest_id),
                 ),
+                run_id=run_id,
             )
         except Exception as error:
             logger.warning(
-                "review result cache set failed error_type=%s",
+                "review result cache set failed run_id=%s error_type=%s",
+                run_id,
                 type(error).__name__,
-                extra={"error_type": type(error).__name__},
+                extra={"run_id": str(run_id), "error_type": type(error).__name__},
             )
 
     def _attempt_calls(self, context: RunCallContext) -> _AttemptCalls:

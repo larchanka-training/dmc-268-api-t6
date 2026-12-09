@@ -42,6 +42,7 @@ def test_load_prompt_assets_preserves_full_file_and_checksum() -> None:
         ("review.system", 8),
         ("review.verifier", 1),
         ("review.verifier", 2),
+        ("review.verifier", 3),
     ]
     for asset in assets:
         expected_content = (prompts_dir / f"{asset.key}.v{asset.version}.md").read_text(
@@ -84,6 +85,7 @@ def test_seeded_verifier_checksums_match_the_builder_reading() -> None:
     assert [(asset.version, asset.checksum) for asset in verifiers] == [
         (1, "e00128b211ca64c9a2dd2bb902ade9abf4a29f30c7ec9066501dc7694ddc5940"),
         (2, "1f676b4fea8477d77b83a106a6c62e78f67d19f71937d4a02093d11a9d276088"),
+        (3, "f48d78070f37f8377fc94d9d1e2c2980575bd3c20546a9e30e8d89f61e42eaf6"),
     ]
     for asset in verifiers:
         resource = files("review.prompts").joinpath(f"review.verifier.v{asset.version}.md")
@@ -154,7 +156,7 @@ def test_first_seed_makes_the_newest_version_of_each_prompt_active(
                     .order_by(PromptVersion.key)
                 )
                 active_versions = [(key, version) for key, version in rows.tuples().all()]
-                assert inserted == 12
+                assert inserted == 13
                 return active_versions
         finally:
             await engine.dispose()
@@ -163,7 +165,7 @@ def test_first_seed_makes_the_newest_version_of_each_prompt_active(
         ("review.conventions", 2),
         ("review.summary", 1),
         ("review.system", 8),
-        ("review.verifier", 2),
+        ("review.verifier", 3),
     ]
 
 
@@ -280,7 +282,7 @@ def test_full_seed_upgrades_v2_to_v3_once_and_preserves_old_content(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, legacy_assets) == 7
+                assert await seed_prompt_versions(session, legacy_assets) == 8
             async with factory() as session:
                 old = (
                     await session.scalars(
@@ -298,7 +300,7 @@ def test_full_seed_upgrades_v2_to_v3_once_and_preserves_old_content(
             # Read persisted rows through a fresh session, after both commits.
             async with factory() as session:
                 rows = list((await session.scalars(select(PromptVersion))).all())
-                assert len(rows) == 8
+                assert len(rows) == 9
                 active = [row for row in rows if row.key == "review.system" and row.is_active]
                 assert len(active) == 1
                 assert (active[0].version, active[0].content, active[0].checksum) == (
@@ -338,7 +340,7 @@ def test_seed_rejects_changed_v2_without_overwriting_its_persisted_content(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, assets) == 12
+                assert await seed_prompt_versions(session, assets) == 13
             with pytest.raises(ValueError, match=r"immutable prompt changed: review\.system\.v2"):
                 async with factory.begin() as session:
                     await seed_prompt_versions(session, (tampered,))
@@ -386,7 +388,7 @@ def test_full_seed_upgrades_v3_to_v4_once_and_preserves_v3(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, _up_to(assets, 3)) == 8
+                assert await seed_prompt_versions(session, _up_to(assets, 3)) == 9
             async with factory.begin() as session:
                 assert await seed_prompt_versions(session, _up_to(assets, 4)) == 1
             async with factory.begin() as session:
@@ -428,7 +430,7 @@ def test_full_seed_upgrades_v4_to_v5_once_and_preserves_v4(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, _up_to(assets, 4)) == 9
+                assert await seed_prompt_versions(session, _up_to(assets, 4)) == 10
             async with factory.begin() as session:
                 assert await seed_prompt_versions(session, _up_to(assets, 5)) == 1
             async with factory.begin() as session:
@@ -471,7 +473,7 @@ def test_full_seed_upgrades_v7_to_v8_once_and_preserves_v7(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, _up_to(assets, 7)) == 11
+                assert await seed_prompt_versions(session, _up_to(assets, 7)) == 12
             async with factory.begin() as session:
                 assert await seed_prompt_versions(session, assets) == 1
             async with factory.begin() as session:
@@ -514,7 +516,7 @@ def test_an_older_seed_after_v8_inserts_nothing_and_keeps_v8_active(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, assets) == 12
+                assert await seed_prompt_versions(session, assets) == 13
             async with factory.begin() as session:
                 assert await seed_prompt_versions(session, _up_to(assets, 7)) == 0
             async with factory.begin() as session:

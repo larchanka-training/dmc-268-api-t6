@@ -20,7 +20,8 @@ from the database; the separate snapshot verifier still loads a pinned package r
 | `prompts/review.system.v7.md`           | snapshot-path reviewer prompt: v5 + retrieved comments as markers, input that steers findings (#498) |
 | `prompts/review.system.v8.md`           | current snapshot-path reviewer prompt: v7 in fewer input tokens (#318) |
 | `prompts/review.verifier.v1.md`         | historical reflection verifier prompt from #133     |
-| `prompts/review.verifier.v2.md`         | current snapshot verifier default (#219): conventions & evidence refs |
+| `prompts/review.verifier.v2.md`         | historical reflection verifier prompt (#219): conventions & evidence refs |
+| `prompts/review.verifier.v3.md`         | current snapshot verifier default (#628): `candidate_id` described as 64-char SHA-256 hex |
 | `prompts/review.summary.v1.md`          | change summary agent (#316): what a PR changes, 1–3 sentences |
 | `prompts/review.conventions.v1.md`      | pre-review prompt: repository patterns, review plan |
 | `prompts/review.conventions.v2.md`      | v1 + explicit counts for omitted input context    |
@@ -38,7 +39,7 @@ from the database; the separate snapshot verifier still loads a pinned package r
 
 The current live prompt files are `review.system.v8` (#318) and
 `review.conventions.v2`; the active snapshot verifier prompt is
-`review.verifier.v2` (#219). `seed_prompt_versions` in `app/bootstrap/seed_prompts.py`
+`review.verifier.v3` (#628; historical `review.verifier.v2` remains pinned). `seed_prompt_versions` in `app/bootstrap/seed_prompts.py`
 activates the newest known version of each key in `prompt_versions` by setting
 `is_active`, so a new run pins v8, unless its repository overrides the review prompt
 (`repositories.prompt_version_id`), and takes the snapshot path; a run pinned to v7 stays on
@@ -58,9 +59,7 @@ still defaults to `review.system.v3` and `review.conventions.v2`. The recorded r
 the eval baseline moved to v5 with the single paid eval re-shoot (#130, R15 in
 [`130-snapshot-switch-plan.md`](https://github.com/larchanka-training/dmc-268-api-t6/blob/f1c1b9587f4edaecf784eefd5a0aed79488ec7fa/docs/plans/130-snapshot-switch-plan.md); #144): the
 [2026-10-28 capture](../test-prs-dataset/README.md#recorded-mistral-baseline--2026-10-28).
-`PromptBindings` dataclass defaults
-and snapshot test fixtures use v2 version labels; these are not universal
-runtime selections. At run creation, `SqlAlchemyWebhookRunStore` captures the
+`PromptBindings` dataclass defaults (`v2` on `PromptBindings` in `policy_snapshot.py` and in `verify_verifier_mandatory_budget` / `VerifierPromptBuilder.__init__` in `reflection_pass.py`) remain only as legacy fallbacks for older incomplete snapshots and test fixtures; runtime seeding selects `review.verifier.v3`. At run creation, `SqlAlchemyWebhookRunStore` captures the
 active `review.conventions` and `review.verifier` row IDs alongside the selected
 `review.system` ID. `SqlAlchemyPolicySnapshotStore.get_pins` restores each pinned row's
 version and checksum by ID, so activating a newer row does not change an existing run's
@@ -244,7 +243,7 @@ Under Policy Snapshot v2 (`policy_snapshot` present), prompts and candidate find
 - `<omitted_files>`: as in the legacy envelope.
 - `<excluded_files count="N" />`: the number of files the repository's ignore policy withholds, never their names; present only when N > 0.
 
-**Reflection Pass (packaged `prompts/review.verifier.v2.md`; `prompts/review.verifier.v1.md` is historical from #133 and is rejected with `snapshot_integrity_error` on v2 snapshot envelopes)**:
+**Reflection Pass (current packaged `prompts/review.verifier.v3.md` #628; `prompts/review.verifier.v2.md` #219 remains pinned for older runs and as the `"v2"` fallback in `PromptBindings`/`reflection_pass.py`, while `prompts/review.verifier.v1.md` is historical from #133 and is rejected with `snapshot_integrity_error` on v2 snapshot envelopes)**:
 - Two-pass verification architecture to eliminate hallucinated findings.
 - **Pass 1 (Reviewer, snapshot/v2 contract)** generates candidate findings with required `evidence_refs` (pointing to visible `block_id` line ranges). This applies to the snapshot path: since #130 F2 a new run pins the active snapshot-contract prompt (`review.system.v4`; `v5` since #350, `v7` since #498, `v8` since #318), unless its repository overrides the review prompt, and the worker passes the reviewer's answer to the Reflection Pass, which main #130 F1 supplies lazily through the production attempt provider. A run pinned to `review.system.v3` or lower keeps the legacy path and the v1 response contract, without a Reflection Pass.
 - **Pass 2 (Verifier)** checks each candidate against visible code and requirements using the packaged verifier version selected by the snapshot binding.

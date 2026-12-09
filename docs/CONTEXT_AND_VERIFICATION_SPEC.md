@@ -798,7 +798,7 @@ Legacy-путь ключует по ignore key попытки (NULL у run бе�
 | Разрешённые импорты | `(repository_id, revision_tree_sha, importer_blob_sha, resolver_version)` | TTL ≤7 дней; повторный policy guard обязателен |
 | Дерево | `(repository_id, revision_sha)` | TTL 1 час; фильтрация перед каждым использованием |
 | Конвенции | Полный ключ §4.2 | PG + Redis, TTL не заменяет проверку provenance |
-| Ответ модели ревью и верификатора | `review-result-v1`: operation (`review` или `verification`), `repository_id`, модель, версия промпта, версия выходной схемы, версия профиля, digest окончательных rendered messages и digest тела запроса без messages (`max_tokens`, sampling после `extra_body`, `response_format` целиком) | Существующий Redis, префикс `review-result:`; отдельный сервер не вводится; TTL 7 дней (`BLOB_CACHE_TTL`). Попадание пропускает вызов модели и `llm.call`, в трейсе — `llm.result_cache` с `source_run_id`, `source_call_id` и `source_manifest_id` принятого вызова; эти `call_id` и `manifest_id` отдаются как `accepted_call_id` и `manifest_id`. Попадание принимается только если прогон-источник (`source_run_id`) не завершился со статусом `failed` (`succeeded`, `cancelled`, `running`, `publishing`, включая повторную попытку того же прогона, остаются попаданием); источник `failed`, не найденный или непрочитанный статус отклоняются как промах. К обычному вызову модели также ведут промах, недоступность, испорченная запись и ответ, который проходит схему, но не проходит `check_answer` текущего manifest |
+| Ответ модели ревью и верификатора | `review-result-v1`: operation (`review` или `verification`), `repository_id`, модель, версия промпта, версия выходной схемы, версия профиля, digest окончательных rendered messages (`rendered_input_digest`) и digest тела запроса провайдеру без messages (`provider_request_options`: модель, `max_tokens`, `temperature: 0` по умолчанию с применением `extra_body`, где `null`-ключи `extra_body` удаляют одноимённые параметры из `provider_request_options`, включая `max_tokens` и дефолт `temperature: 0`, `response_format` целиком) | Существующий Redis, префикс `review-result:`; отдельный сервер не вводится; TTL 7 дней (`BLOB_CACHE_TTL`), лимит значения 256 KiB, socket/command timeout `0.2` с. Запись хранит конверт `{answer, source}`, где `source = {run_id, call_id, manifest_id}` принадлежит принятому вызову прогона `source_run_id`. Попадание пропускает вызов модели и `llm.call`, в трейсе — `llm.result_cache` с `source_run_id`, `source_call_id` и `source_manifest_id` принятого вызова (относятся к прогону `source_run_id`); эти `call_id` и `manifest_id` отдаются как `accepted_call_id` и `manifest_id`. Попадание принимается только если прогон-источник (`source_run_id`) не завершился со статусом `failed` (`succeeded`, `cancelled`, `running`, `publishing`, включая повторную попытку того же прогона, остаются попаданием); источник `failed`, не найденный или непрочитанный статус отклоняются как промах. Пороги, DiffMap, policy, источники и budgets входят в ключ только через `rendered_input_digest` окончательных rendered messages. К обычному вызову модели также ведут промах, превышение 256 KiB, недоступность/таймаут `0.2` с, испорченная запись и ответ, который проходит схему, но не проходит `check_answer` текущего manifest |
 
 Строка «Ответ модели ревью и верификатора» хранит принятый ответ модели, а не собранный контекст.
 Кэш собранного контекста v1 не вводится. Если появится, ключ включает policy,
@@ -1040,7 +1040,7 @@ RIGHT того же файла/ревизии, не имеющем inline-яко
 опубликованным комментарием (`linked_comment_id`), не сжигают слоты cap `Repository.max_comments` и исключаются из массива
 inline-комментариев отправляемого review batch без создания повторного комментария на VCS.
 
-Для каждого кандидата backend создаёт UUID `candidate_id`, хранит исходный digest,
+Для каждого кандидата backend создаёт 64-символьный SHA-256 hex `candidate_id` (`verifier_candidate_id` по `index` и `finding`), хранит исходный digest,
 accepted_call_id и все решения фильтров. ID не вычисляется только по координате.
 После фильтров ID и содержимое заморожены (на snapshot-пути при неверной атрибуции между проходом 4 и verifier у кандидата снимается только `rule_name` по [RULES_FORMAT_SPEC §8.2](RULES_FORMAT_SPEC.md#82-rule_name-и-ссылки-на-требования)). Ограничение количества inline применяется
 после verifier: поддержанные находки сверх cap идут в тело ревью, не исчезают
@@ -1087,7 +1087,7 @@ schema/DiffMap/manifest доказывают только форму, коорд
 {
   "decisions": [
     {
-      "candidate_id": "7d033785-0bf9-4d63-8db3-31d7a947290e",
+      "candidate_id": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
       "status": "supported",
       "reason": "Показанный вызов использует вход пользователя без проверки, требуемой правилом.",
       "evidence_refs": [
@@ -2233,7 +2233,7 @@ quality gates не объявляются достигнутыми без baseli
 | PIPELINE_SPEC §1: нет running → skipped для ignore | §2.2: добавить переход/уведомление all_changes_ignored |
 | PIPELINE_SPEC §4–6: общий budget/recovery без verifier | §7–8: slots/cost/time reserve, новые ошибки, checkpoints |
 | PIPELINE_SPEC §9–11 / review-output schema | v2 evidence_refs и новая attribution, coverage-aware verdict; v3 side отдельно |
-| TEST_PLAN §3.4: после #133 есть схемы ReviewOutput v2/verifier, исторический prompt `review.verifier.v1.md` (#133) и `review.verifier.v2.md` (#219, текущий pin по умолчанию), unit-сценарии; #130 F1 подключает Reflection Pass в worker только для закреплённого v4 или v5, F2 seed активировал v4, а после #350 новые runs закрепляют v5; v3 или ниже сохраняет legacy | §7/§11: v4 активирован F2, v5 — #350, полный lifecycle и quality baseline остаются целевыми; raw eval и независимый ручной oracle сохраняются |
+| TEST_PLAN §3.4: после #133 есть схемы ReviewOutput v2/verifier, исторический prompt `review.verifier.v1.md` (#133), `review.verifier.v2.md` (#219, остаётся pin-ом старых snapshots и fallback `"v2"` в `PromptBindings`/`reflection_pass.py`) и текущий активный seed `review.verifier.v3.md` (#628), unit-сценарии; #130 F1 подключает Reflection Pass в worker только для закреплённого v4 или v5, F2 seed активировал v4, а после #350 новые runs закрепляют v5; v3 или ниже сохраняет legacy | §7/§11: v4 активирован F2, v5 — #350, полный lifecycle и quality baseline остаются целевыми; raw eval и независимый ручной oracle сохраняются |
 | API RunDetail/RunSession/latestRun и UI | Добавить coverage, resultVersion/verificationMode; null verdict при partial без значимых supported findings |
 | Legacy review/postprocess/lint-filter.md, порог severity | В #107 перенести severity threshold за verifier (§6.2), сохранить код lint_pattern; legacy-порядок PS §9 отдельно |
 | Postprocess/lint-filter, prompt fixtures и review README | Версии evidence/атрибуции и фильтров; не восстанавливать raw summary |
