@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
@@ -14,8 +15,15 @@ from app.modules.reviews.application.publish_run_review import (
     PublishContext,
     publication_matches,
 )
-from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.review_output import (
+    PublishedFinding,
+    VerifiedReviewOutput,
+)
+from app.modules.reviews.application.store_review_output import StoreReviewOutput
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
+from tests.clean_without_text_fakes import RUN_ID, Queue, Repository, Uow, answer, finding
+from tests.run_coverage_fakes import code_snapshot, coverage
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 
 def context() -> PublishContext:
@@ -134,3 +142,63 @@ def test_active_bitbucket_publication_pins_repository_uuid_in_vcs_route() -> Non
         locator=replace(active.vcs_input.locator, repository_uuid=UUID(int=7)),
     )
     assert not publication_matches(active, replace(active, vcs_input=changed_route))
+
+
+def test_findings_hash_is_independent_of_review_body_variations() -> None:
+    """Overflow markers, run URLs and body text must not alter findings_hash (#390 Part 3)."""
+    shared_findings = [
+        {
+            **finding("src/app.py", severity="medium"),
+            "line": 99,
+            "title": f"Unchecked condition {idx}",
+            "body": f"Detail #{idx}: " + ("explain edge case " * 18),
+        }
+        for idx in range(8)
+    ]
+
+    def finalize_with(
+        *, change_summary: tuple[str, ...], run_url: str | None
+    ) -> tuple[Repository, Queue]:
+        repo = Repository(coverage([code_snapshot()]))
+        committed: list[str] = []
+        queue = Queue(committed)
+        payload = {**answer(), "findings": [dict(item) for item in shared_findings]}
+        verified = VerifiedReviewOutput(payload, change_summary=change_summary)
+        store = StoreReviewOutput(
+            lambda: Uow(repo, committed),
+            queue,
+            worker_id="worker",
+            expected_attempt=1,
+            run_url=lambda _: run_url,
+            parser=NullSuggestionParser(),
+        )
+        assert asyncio.run(store.execute(RUN_ID, verified)) is True
+        return repo, queue
+
+    long_change_summary = (
+        "First module summary: " + ("detail " * 55),
+        "Second module summary: " + ("detail " * 55),
+        "Third module summary: " + ("detail " * 55),
+    )
+    repo_plain, queue_plain = finalize_with(change_summary=(), run_url=None)
+    repo_overflow, queue_overflow = finalize_with(change_summary=long_change_summary, run_url=None)
+    url = "https://portal.example/runs/00000000-0000-0000-0000-0000000000d5"
+    repo_with_url, queue_with_url = finalize_with(change_summary=long_change_summary, run_url=url)
+
+    assert len({repo_plain.body, repo_overflow.body, repo_with_url.body}) == 3
+    assert repo_plain.response["omitted_body_only_count"] == 0
+    assert "**Ещё " not in repo_plain.body
+    assert repo_overflow.response["omitted_body_only_count"] > 0
+    assert "**Ещё " in repo_overflow.body
+    assert repo_with_url.response["omitted_body_only_count"] > 0
+    assert url in repo_with_url.body
+
+    hashes = {
+        repo_plain.response["findings_hash"],
+        repo_overflow.response["findings_hash"],
+        repo_with_url.response["findings_hash"],
+        queue_plain.pointers[0].findings_hash,
+        queue_overflow.pointers[0].findings_hash,
+        queue_with_url.pointers[0].findings_hash,
+    }
+    assert len(hashes) == 1
