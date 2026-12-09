@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -25,7 +24,7 @@ from app.modules.reviews.application.publish_run_review import (
     SubmittedReview,
 )
 from app.modules.reviews.application.review_output import PublishedFinding, comment_body
-from app.modules.reviews.application.run_failures import RunCancelled
+from app.modules.reviews.application.run_failures import RunCancelled, parse_retry_after
 from app.modules.reviews.infrastructure.github_vcs import InstallationTokenProvider
 
 _LOGGER = logging.getLogger(__name__)
@@ -128,11 +127,8 @@ def _publish_error(response: httpx.Response) -> PublishError:
     except ValueError:
         message, errors = response.text[:500], ""
     detail = f"{message} {errors}".strip()
-    retry_after = response.headers.get("Retry-After")
-    delay = (
-        timedelta(seconds=int(retry_after))
-        if retry_after and retry_after.isascii() and retry_after.isdigit()
-        else None
+    delay = parse_retry_after(
+        response.headers.get("Retry-After"), date=response.headers.get("Date")
     )
     rate_limited = response.headers.get("X-RateLimit-Remaining") == "0" or delay is not None
     if status == 422:
