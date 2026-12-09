@@ -33,10 +33,11 @@ v1.2 (RAG v1, #140) — [PR #157](https://github.com/larchanka-training/dmc-268-
 
 Спецификация определяет детерминированный контекст L0–L4, происхождение данных,
 маппинг координат, обязательную проверку кандидатов и воспроизводимую публикацию.
-Первая реализация использует GitHub и якоря `RIGHT`; контракт `LEFT` и полный GitLab
-ingress/diff проектируется сразу, внедряется отдельными задачами. Публикация MR discussions
-на GitLab уже есть на `main` (#97, [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), адаптер
+Первая реализация использует GitHub и якоря `RIGHT`; контракт `LEFT` проектируется
+сразу и внедряется отдельной задачей. Приём вебхуков и diff ingress GitLab уже на `main`
+(#169), публикация MR discussions на `main` — #97 и #171 ([SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), адаптер
 [`gitlab_review_publication.py`](../app/modules/reviews/infrastructure/gitlab_review_publication.py),
+[`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
 PIPELINE_SPEC §5.2, таблица «Сбои GitLab»). Embedding-модель, векторный
 поиск, исполнение проекта и автоматическое применение suggestions в эту работу не
 входят. RAG v1 по [ADR 0001](adr/0001-graph-rag-v1.md) — граф символов с
@@ -1858,12 +1859,13 @@ context old12/new13. SHA ниже — условные идентификато�
 `{"path":"a","line":11,"side":"LEFT","body":"…"}` без start-полей
 и без suggestion. Поле `side` не подставляется как RIGHT для всего массива.
 
-### 9.5. GitLab: целевой контракт, отдельная реализация
+### 9.5. GitLab: профиль координат и payload (#97, #171)
 
-На `main` (#97) реализована публикация MR discussions по более узкому профилю SD §8.4
-(маркеры `findings_hash`, `new_line` на новой стороне; без `line_code`/`line_range`/`old_line`
-из целевого §9.5); приём вебхуков, diff ingress и LEFT — вне scope #97. Ниже — целевой
-профиль координат и payload для расширения адаптера и тестов.
+На `main` реализованы приём GitLab MR (#169) и публикация MR discussions по профилю [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107)
+(#97 и #171): маркеры `findings_hash` и `position` с `line_code`/`line_range`/`old_line`/`old_path` из DiffMap
+([`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
+[`gitlab_review_publication.py`](../app/modules/reviews/infrastructure/gitlab_review_publication.py)). Целевыми остаются сторона
+LEFT, ключи операций §10 и отдельные receipts. Ниже — профиль координат и payload адаптера.
 
 Endpoint — `POST /projects/{id}/merge_requests/{iid}/discussions`.
 В payload обязательны `body` и для inline `position`: `position_type="text"`,
@@ -1884,7 +1886,7 @@ Endpoint — `POST /projects/{id}/merge_requests/{iid}/discussions`.
 [Line](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/diff/line.rb),
 [File](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/diff/file.rb)
 и [diff_line_code](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/git.rb)
-на 2026-10-09; реализация адаптера должна закрепить совместимый профиль GitLab.
+на 2026-10-09; совместимый профиль GitLab закреплён в [`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py) (#171).
 Курсор равен 0 только когда это следует из реального заголовка пустой стороны.
 
 Для пути `a` SHA1 равен `86f7e437faa5a7fce15d1ddcb9eaeaea377667b8`.
@@ -2135,10 +2137,12 @@ review. Подтверждённый legacy-object связывается с run
   fallback с фактом провайдера (`posted_inline_finding_ids`); при прочих случаях
   `run_lifecycle_store.complete_publication` связывает comments по порядку и равному
   количеству — нужен явный mapping подтверждённых remote объектов.
-- GitLab publication на `main` — [#97](https://github.com/larchanka-training/dmc-268-api-t6/issues/97)
-  (`gitlab_review_publication.py`, SD §8.4). Целевой #171 заполняет `position` по §9.5 из DiffMap,
-  сверяет head перед каждым POST, классифицирует 400/422 с position как coordinates. Ключи §10 /
-  отдельные receipts операций и LEFT — не реализованы.
+- GitLab publication на `main` — [#97](https://github.com/larchanka-training/dmc-268-api-t6/issues/97) и #171
+  (`gitlab_review_publication.py`, [`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
+  [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107)):
+  `position` заполняется по §9.5 из DiffMap (`line_code`/`line_range`/`old_line`/`old_path`),
+  `head` сверяется перед каждым POST, 400/422 с position классифицируются как coordinates. Ключи §10 /
+  отдельные receipts операций и LEFT остаются целевыми.
 
 ## 11. Приёмочные сценарии и оценка качества
 
@@ -2267,7 +2271,7 @@ quality gates не объявляются достигнутыми без baseli
    final result, API/UI coverage и write-back. Новый pipeline включается только
    после полной реализации и приёмки всей цепочки по §11. Первые отдельные PR
    не дают права заявить соответствие полному pipeline.
-4. Сквозные LEFT и полный GitLab ingress — отдельные задачи; публикация discussions #97 уже на `main`.
+4. Сквозные LEFT остаются целевыми; приём GitLab MR (#169) и публикация discussions с `position` по §9.5 (#97, #171) уже на `main`.
 
 Это порядок поставки компонентов, а не порядок обработки run: в runtime
 загрузка политики и применение ignore предшествуют контексту и любому LLM-вызову
