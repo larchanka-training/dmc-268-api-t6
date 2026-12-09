@@ -391,7 +391,7 @@ counted allowed, в том числе missing-patch-only 4 000 строк. Вс�
 | coverage=none | Текстовые изменения не проверены |
 | Остаток причин после пяти отображённых, n — их количество | Ещё причин: {n} |
 | Строчная метка verdict при partial без supported риска | проверка неполная |
-| summary.done_well; reviewed_files — проверенные текстовые файлы, excluded_files — сумма exclusions (в v2 инкремента — без `outside_incremental_delta`) | Проанализировано файлов с текстовыми изменениями: {reviewed_files}; исключено файлов: {excluded_files}. |
+| summary.done_well; reviewed_files — проверенные текстовые файлы, excluded_files — сумма exclusions (в v2 инкремента — без `outside_incremental_delta`); при `classification_unavailable` — без числовых счётчиков | Проанализировано файлов с текстовыми изменениями: {reviewed_files}; исключено файлов: {excluded_files}. При `classification_unavailable`: Объём анализа не подтверждён: нет достоверного сохранённого покрытия. |
 | Число проверенных текстовых файлов в partial/none overview | **Проверено файлов с текстовыми изменениями:** {reviewed_files} |
 | summary.problem при наличии findings; n — число оставшихся findings | Подтверждено замечаний: {n} |
 | Строка coverage в partial/none overview; summary_problem включает точку | **Coverage:** {status} — {summary_problem} |

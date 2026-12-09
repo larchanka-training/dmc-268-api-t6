@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 
 from app.modules.reviews.application.findings_post_processor import ProcessedReviewOutput
+from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.review_output import (
     PublishReviewOutput,
     ReviewOutput,
@@ -18,6 +19,7 @@ from app.modules.reviews.application.review_output import (
 )
 from app.modules.reviews.application.run_coverage import RunCoverage
 from app.modules.reviews.application.store_review_output import StoreReviewOutput
+from app.modules.reviews.application.vcs_diff import is_generated_path
 from tests.clean_without_text_fakes import Queue, Repository, Uow, answer
 from tests.review_output_fakes import RecordingFactory, RecordingProvider, RecordingRepository
 from tests.run_coverage_fakes import code_snapshot, coverage
@@ -165,3 +167,58 @@ def test_author_path_list_never_discloses_ignored_unsupported_or_unknown_scope(
         assert "**Checked files:**\n- src/app.py" in result.review_body
     if private_scope == "ignored":
         assert "Проанализировано файлов с текстовыми изменениями: 1" in result.review_body
+    elif private_scope == "unknown":
+        assert "Проанализировано файлов с текстовыми изменениями: 0" not in result.review_body
+        assert (
+            "Объём анализа не подтверждён: нет достоверного сохранённого покрытия."
+            in result.review_body
+        )
+
+
+def test_builtin_lock_file_keeps_checked_files_visible_while_review_ignore_hides_them() -> None:
+    from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
+    from app.modules.reviews.application.review_output import parse_review_output
+
+    lock_diff = DiffSnapshot(
+        "pnpm-lock.yaml",
+        "@@ -1 +1 @@\n-old\n+new",
+        "e" * 40,
+        additions=1,
+        deletions=1,
+        changes=2,
+        review_patch="@@ -1 +1 @@\n-old\n+new",
+    )
+    lock_cov = coverage([code_snapshot(), lock_diff], builtin_excluded=is_generated_path)
+    assert lock_cov.reviewed_files == 1
+    assert lock_cov.exclusion_counts == {"generated": 1}
+    lock_ctx = asyncio.run(Repository(lock_cov).get_post_processing_input(_RUN))
+    lock_res = FindingsPostProcessor.from_default_patterns().process(
+        parse_review_output(answer()),
+        diff_map=lock_ctx.diff_map,
+        checked_paths=frozenset({"src/app.py"}),
+        rule_names=frozenset(),
+        coverage=lock_cov,
+    )
+    assert "**Checked files:**\n- src/app.py\n\n" in lock_res.review_body
+    assert "pnpm-lock.yaml" not in lock_res.review_body
+
+    masked = replace(code_snapshot(), filename="private/secret.py")
+    masked_cov = coverage(
+        [code_snapshot(), lock_diff, masked],
+        rules="```review-ignore\nprivate/**\n```\n",
+        builtin_excluded=is_generated_path,
+    )
+    assert masked_cov.exclusion_counts == {"generated": 1, "ignored": 1}
+    masked_ctx = asyncio.run(Repository(masked_cov).get_post_processing_input(_RUN))
+    masked_res = FindingsPostProcessor.from_default_patterns().process(
+        parse_review_output(answer()),
+        diff_map=masked_ctx.diff_map,
+        checked_paths=frozenset({"src/app.py", "private/secret.py"}),
+        rule_names=frozenset(),
+        coverage=masked_cov,
+    )
+    assert (
+        "**Checked files:**\n(список не показывается: имена файлов в этом ревью скрыты)\n\n"
+        in masked_res.review_body
+    )
+    assert "private/secret.py" not in masked_res.review_body

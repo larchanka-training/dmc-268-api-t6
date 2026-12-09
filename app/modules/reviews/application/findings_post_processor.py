@@ -503,8 +503,12 @@ def summary_from_result(
     return ReviewSummary(
         problem=problem if name_summary_only else problem + ".",
         done_well=(
-            f"Проанализировано файлов с текстовыми изменениями: {coverage.reviewed_files}; "
-            f"исключено файлов: {sum(coverage.exclusion_counts.values())}."
+            "Объём анализа не подтверждён: нет достоверного сохранённого покрытия."
+            if "classification_unavailable" in coverage.reason_counts
+            else (
+                f"Проанализировано файлов с текстовыми изменениями: {coverage.reviewed_files}; "
+                f"исключено файлов: {sum(coverage.exclusion_counts.values())}."
+            )
         ),
         effort=effort,
     )

@@ -9,7 +9,9 @@ import pytest
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.run_coverage import (
     restore_context_coverage,
+    restore_run_coverage,
 )
+from app.modules.reviews.application.vcs_diff import is_generated_path
 from tests.run_coverage_fakes import code_snapshot, coverage, coverage_inputs, empty_snapshot
 from tests.vcs_facts import EMPTY_BLOB_SHA as _EMPTY
 
@@ -269,3 +271,56 @@ def test_collapsed_unknown_line_counts_stays_incomplete_without_matching_ignore(
         "missing_patch": 1,
         "summary_only": 1,
     }
+
+
+def test_builtin_generated_and_renamed_out_files_restore_as_generated_not_ignored() -> None:
+    lock = DiffSnapshot(
+        "pnpm-lock.yaml",
+        "@@ -1 +1 @@\n-old\n+new",
+        "e" * 40,
+        additions=1,
+        deletions=1,
+        changes=2,
+    )
+    renamed_out = DiffSnapshot(
+        "src/moved.ts",
+        "@@ -1 +1 @@\n-old\n+new",
+        "f" * 40,
+        status="renamed",
+        previous_filename="dist/old.ts",
+        additions=1,
+        deletions=1,
+        changes=2,
+    )
+    snapshots = [code_snapshot(), lock, renamed_out]
+    saved, diff = coverage_inputs(snapshots, builtin_excluded=is_generated_path)
+    assert saved.status.value == "complete"
+    assert saved.reviewed_files == 1
+    assert saved.exclusion_counts == {"generated": 2}
+
+    restored = restore_context_coverage(
+        {"head_sha": "a" * 40},
+        {
+            "status": "context",
+            "reason": None,
+            "coverage": saved.to_json(),
+            "diff": {"digest": diff.digest, "diff_old_sha": "c" * 40},
+        },
+        snapshots=snapshots,
+        diff_map=diff,
+    )
+    assert restored is not None
+    assert restored.exclusion_counts == {"generated": 2}
+
+    spoofed = coverage([code_snapshot(), empty_snapshot()]).to_json()
+    spoofed["exclusion_counts"] = {"generated": 1}
+    spoofed["exclusions"] = [
+        {"path": "pkg/__init__.py", "reason": "generated", "change_type": "added"}
+    ]
+    _, plain_diff = coverage_inputs([code_snapshot(), empty_snapshot()])
+    assert (
+        restore_run_coverage(
+            spoofed, snapshots=[code_snapshot(), empty_snapshot()], diff_map=plain_diff
+        )
+        is None
+    )

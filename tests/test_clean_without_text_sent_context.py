@@ -1181,7 +1181,7 @@ def test_builtin_generated_dist_bundle_through_real_stage_drops_as_ignored_file(
     saved = repository.response
     assert saved["dropped"] == [{"index": 0, "drop_reason": "ignored_file"}]
     assert saved["coverage"]["status"] == "complete"
-    assert saved["coverage"]["exclusion_counts"] == {"ignored": 1}
+    assert saved["coverage"]["exclusion_counts"] == {"generated": 1}
     assert "dist/bundle.ts" not in repository.body
 
 
