@@ -26,8 +26,11 @@ GitHub webhook → `webhook-api` (HMAC, delivery idempotency) → PostgreSQL `Ru
 
 Текущий legacy `ReviewOutput` — объект `{findings, summary}`, максимум 10 findings, форма из [JSON Schema](../review/schemas/review-output.schema.json). Целевой `ReviewOutput v2` сохраняет предел и координаты `path/start_line/line` на **новой** стороне diff, добавляет обязательные `evidence_refs` и атрибуцию по [RULES_FORMAT_SPEC §8](RULES_FORMAT_SPEC.md#8-атрибуция-prompt-envelope-и-защита-от-инъекций). `side: RIGHT` задаёт backend, SHA берётся из `Run.head_sha`; схема и prompt обновляются вместе. Однострочная находка: `start_line: null`, API `newLine = line`, `endLine = null`; диапазон: `start_line < line`, API `newLine = start_line`, `endLine = line`. Будущий v3 добавит явный side сквозь API/storage/eval/hash; для LEFT и GitLab diff ingress
 предусмотрены отдельные contract fixtures, без заявления о готовой интеграции. Публикация
-GitLab MR discussions на `main` покрыта #97 ([`test_gitlab_review_publication.py`](../tests/test_gitlab_review_publication.py),
+GitLab MR discussions на `main` покрыта #97 и #171 ([`test_gitlab_review_publication.py`](../tests/test_gitlab_review_publication.py),
+[`test_publication_coordinates.py`](../tests/test_publication_coordinates.py),
+[`test_gitlab_publication_diffmap_postgres.py`](../tests/test_gitlab_publication_diffmap_postgres.py),
 [`gitlab_review_publication.py`](../app/modules/reviews/infrastructure/gitlab_review_publication.py),
+[`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
 PIPELINE_SPEC §5.2, таблица «Сбои GitLab»).
 
 Публикатор передаёт `path`, `line`, `side`, для диапазона оба `start_line/start_side`, `commit_id = Run.head_sha`, максимум 10 inline-комментариев. Только `supported` findings входят в final result; inline cap меняет размещение, но не counts или verdict. Summary строит backend из final findings и coverage, без fallback к модельному summary. Пустой набор или только info даёт `clean` лишь при coverage complete; при partial/none — null. Supported critical/high даёт blocking, medium/low — attention, включая partial coverage. До `succeeded`, а также для skipped/failed/cancelled API verdict null. `REQUEST_CHANGES` используется только при `Repository.reviewEvent = REQUEST_CHANGES` и `verdict = blocking`, иначе `COMMENT` ([PIPELINE_SPEC §11](PIPELINE_SPEC.md#11-вердикт-и-бейджи-d3)).
