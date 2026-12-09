@@ -481,7 +481,7 @@ Grafana → Explore → источник **Tempo** → TraceQL:
 
 ### JSON-логи
 
-`api`, `worker` и `webhook-worker` пишут в stderr одну JSON-строку на запись (`configure_logging`). Логи uvicorn идут через тот же обработчик.
+`api`, `worker` и `webhook-worker` пишут в stderr одну JSON-строку на запись (`configure_logging`). В `api` `configure_logging("api")` вызывается уже при импорте `app.main` (и повторно в `lifespan`), поэтому стартовые строки `uvicorn` (`Started server process`, `Waiting for application startup.`) тоже выходят в JSON.
 
 ```json
 {"ts": "2026-11-01T17:08:35.221+00:00", "level": "ERROR", "service": "worker", "logger": "app.modules.reviews.infrastructure.amqp", "message": "Message … handling failed (attempt 1/5); it is redelivered", "run_id": "489809f4-…", "trace_id": "65c1eeeb…", "span_id": "f1010322…", "error_type": "RuntimeError", "exc_info": "Traceback (most recent call last):\n  File \"…/amqp.py\", line …, in handle_run_delivery\nRuntimeError"}

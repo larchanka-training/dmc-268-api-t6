@@ -246,6 +246,10 @@ KEEPALIVE_INTERVAL_SECONDS = 15.0
 REPLAY_OVERLAP_SECONDS = 30.0
 REPLAY_LIMIT = 500
 
+# Configure JSON logging at module import so uvicorn startup records
+# ("Started server process", "Waiting for application startup.") also use JsonFormatter.
+configure_logging("api")
+
 app = FastAPI(title="AI Code Reviewer browser API", lifespan=lifespan)
 app.add_middleware(RequestBodyLimitMiddleware)
 # Outermost: the span covers every other middleware and the handler.
