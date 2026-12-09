@@ -436,6 +436,13 @@ class SqlAlchemyRunLifecycleStore:
             cancel_requested=run.cancel_requested,
         )
 
+    async def run_state(self, run_id: UUID) -> RunState | None:
+        """Return ``Run.state`` for ``run_id``, or None when absent."""
+        state: RunState | None = await self._session.scalar(
+            select(Run.state).where(Run.id == run_id)
+        )
+        return state
+
     async def run_message(self, run_id: UUID) -> PendingRunMessage | None:
         row = (await self._session.execute(_pointer_rows().where(Run.id == run_id))).one_or_none()
         return None if row is None else _message(*row)

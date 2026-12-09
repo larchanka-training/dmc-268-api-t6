@@ -36,6 +36,7 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.common.domain.run_enums import RunStatus
 from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger
 from app.modules.reviews.application.conventions import ConventionsDraft, ConventionsRequest
 from app.modules.reviews.application.llm import (
@@ -122,6 +123,10 @@ def build_gateway(
         if reason is not None:
             raise RunCancelled(reason)
 
+    async def source_run_state(run_id: UUID) -> RunStatus | None:
+        async with SqlAlchemyRunLifecycleUnitOfWork(session_factory) as uow:
+            return await uow.runs.run_state(run_id)
+
     return LlmGateway(
         settings,
         OpenAICompatibleTransport(client),
@@ -135,6 +140,7 @@ def build_gateway(
             partial(SqlAlchemyContextManifestUnitOfWork, session_factory)
         ),
         result_cache=result_cache,
+        source_run_state=source_run_state,
     )
 
 

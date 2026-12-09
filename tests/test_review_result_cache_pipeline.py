@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -12,6 +14,9 @@ from types import TracebackType
 from typing import Any, cast
 from uuid import UUID
 
+import pytest
+
+from app.common.domain.run_enums import RunStatus
 from app.modules.reviews.application.conventions import (
     CachedConventions,
     GeneratedConventions,
@@ -45,19 +50,31 @@ from app.modules.reviews.application.reflection_pass import (
     ReflectionPass,
     VerifierReply,
 )
+from app.modules.reviews.application.run_failures import RunFailure
 from app.modules.reviews.infrastructure.llm.gateway import (
     GatewayResult,
     LlmGateway,
 )
+from app.modules.reviews.infrastructure.llm.memory import InMemoryLlmCallTrace, InMemoryUsageLedger
+from app.modules.reviews.infrastructure.llm.models import GatewayReviewModel
+from app.modules.reviews.infrastructure.llm.settings import GatewayPolicy, LlmSettings
 from app.worker import attempt_model_provider
 from tests.execute_review_fakes import _AcceptingCheckpointPublisher
+from tests.llm_fakes import FakeClock, context_checkpoint
 from tests.policy_snapshot_fakes import (
     make_complete_execution_profile,
     make_complete_prompt_bindings,
     make_policy_document_missing,
     make_policy_document_present,
 )
-from tests.review_result_cache_fakes import _REPO_A
+from tests.review_result_cache_fakes import (
+    _REPO_A,
+    _MemoryCache,
+    _model,
+    _NoMeta,
+    _QueueTransport,
+    _Spec,
+)
 
 _RUN_ID = UUID("00000000-0000-0000-0000-000000031503")
 _BLOCK_ID = "file-app-main-py-990f7e41"
@@ -442,3 +459,199 @@ def test_call_context_receives_repository_id_from_the_claimed_attempt() -> None:
         deadline=_CALL_NOW + timedelta(minutes=8),
     )
     assert bare.repository_id is None
+
+
+def test_rerun_after_verification_context_overflow_misses_cache_and_overwrites(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_failed = UUID("00000000-0000-0000-0000-000000031591")
+    run_rerun = UUID("00000000-0000-0000-0000-000000031592")
+    states: dict[UUID, RunStatus] = {run_failed: RunStatus.RUNNING, run_rerun: RunStatus.RUNNING}
+    cache = _MemoryCache()
+    transport = _QueueTransport()
+    ledger = InMemoryUsageLedger()
+    trace = InMemoryLlmCallTrace()
+
+    async def read_state(run_id: UUID) -> RunStatus | None:
+        return states.get(run_id)
+
+    gateway = LlmGateway(
+        LlmSettings(primary=_model("model-a", _Spec()), fallback=None, policy=GatewayPolicy()),
+        transport,
+        ledger,
+        trace,
+        checkpoint=context_checkpoint,
+        clock=FakeClock(_CALL_NOW),
+        result_cache=cache,
+        source_run_state=read_state,
+    )
+
+    class _GatewayRunModel:
+        def __init__(self, context: RunCallContext) -> None:
+            self._delegate = GatewayReviewModel(gateway, context, _NoMeta())
+
+        async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta:
+            return PullRequestMeta("Title", None, "u", "b", "m", (), 1, 1, 0, False, False)
+
+        async def draft_review(self, *, context: ReviewContext) -> Any:
+            return await self._delegate.draft_review(context=context)
+
+    class _VerifierOverflowThenSupport:
+        def __init__(self) -> None:
+            self.fail_overflow = True
+
+        async def verify(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            manifest: CallManifest,
+            context: ReviewContext,
+            check: object | None = None,
+        ) -> VerifierReply:
+            if self.fail_overflow:
+                raise RunFailure(
+                    "verification_context_overflow", "Verifier prompt context overflow"
+                )
+            decisions = [
+                {
+                    "candidate_id": candidate_id,
+                    "status": "supported",
+                    "reason": "Visible in diff.",
+                    "evidence_refs": [{"block_id": _BLOCK_ID, "start_line": 10, "end_line": 10}],
+                    "requirement_refs": [],
+                }
+                for candidate_id in re.findall(r'candidate candidate_id="([^"]+)"', user_prompt)
+            ]
+            return VerifierReply(output={"decisions": decisions})
+
+    verifier = _VerifierOverflowThenSupport()
+    finding = json.dumps(
+        {
+            "findings": [_finding(line=10, title=_STABLE_TITLE)],
+            "summary": {"problem": "A bug.", "done_well": "Clean structure.", "effort": "small"},
+        }
+    )
+    transport.answers.extend([finding, finding])
+
+    class _SnapshotRepository(_Repository):
+        async def get_review_prompt_input(
+            self, run_id: UUID, saved: GeneratedConventions
+        ) -> ReviewPromptInput:
+            prompt_input = await super().get_review_prompt_input(run_id, saved)
+            snap = prompt_input.policy_snapshot
+            assert snap is not None
+            return replace(
+                prompt_input,
+                policy_snapshot=replace(
+                    snap,
+                    prompt_bindings=replace(
+                        snap.prompt_bindings,
+                        review_system_version="v4",
+                    ),
+                ),
+            )
+
+    def make_pipeline(run_id: UUID) -> ExecuteReviewRun:
+        call_ctx = RunCallContext(
+            run_id=run_id,
+            workspace_id=_CALL_WORKSPACE,
+            attempt=1,
+            engine="fast",
+            deadline=_CALL_NOW + timedelta(hours=1),
+            repository_id=_REPO_A,
+        )
+        return ExecuteReviewRun(
+            _Processor(),
+            _SnapshotRepository(),
+            _GatewayRunModel(call_ctx),
+            _Publisher(),
+            reflection_pass=ReflectionPass(verifier),
+        )
+
+    with pytest.raises(RunFailure, match="Verifier prompt context overflow"):
+        asyncio.run(make_pipeline(run_failed).execute(run_failed))
+    states[run_failed] = RunStatus.FAILED
+    verifier.fail_overflow = False
+
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(make_pipeline(run_rerun).execute(run_rerun)) is True
+
+    assert len(transport.requests) == 2
+    assert len(trace.records) == 2
+    assert [action[1] for action in trace.actions] == []
+    assert len(cache.values) == 1
+    only_entry = next(iter(cache.values.values()))
+    assert only_entry["source"]["run_id"] == str(run_rerun)
+    assert any(
+        getattr(r, "run_id", None) == str(run_rerun)
+        and getattr(r, "source_run_id", None) == str(run_failed)
+        for r in caplog.records
+    )
+
+
+def test_build_gateway_source_run_state_reads_run_state_and_closes_session() -> None:
+    import httpx
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.bootstrap.llm_gateway import build_gateway
+    from app.modules.reviews.infrastructure.llm.settings import GatewayPolicy, LlmSettings
+
+    stored: dict[UUID, RunStatus] = {
+        UUID("00000000-0000-0000-0000-000000000801"): RunStatus.FAILED,
+        UUID("00000000-0000-0000-0000-000000000802"): RunStatus.RUNNING,
+    }
+    missing = UUID("00000000-0000-0000-0000-000000000803")
+    sessions: list[_FakeSession] = []
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self.statements: list[object] = []
+            self.rolled_back = False
+            self.closed = False
+
+        async def scalar(self, statement: object) -> RunStatus | None:
+            self.statements.append(statement)
+            compiled = statement.compile()  # type: ignore[attr-defined]
+            run_id = next(iter(compiled.params.values()))
+            return stored.get(run_id)
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+        async def close(self) -> None:
+            self.closed = True
+
+    def session_factory() -> AsyncSession:
+        session = _FakeSession()
+        sessions.append(session)
+        return cast(AsyncSession, session)
+
+    client = httpx.AsyncClient()
+    try:
+        gateway = build_gateway(
+            LlmSettings(primary=_model("m1", _Spec()), fallback=None, policy=GatewayPolicy()),
+            client,
+            cast(Any, session_factory),
+        )
+    finally:
+        asyncio.run(client.aclose())
+
+    read_state = gateway._source_run_state
+    assert read_state is not None
+    run_failed, run_running = stored
+
+    async def exercise() -> tuple[RunStatus | None, RunStatus | None, RunStatus | None]:
+        return (
+            await read_state(run_failed),
+            await read_state(run_running),
+            await read_state(missing),
+        )
+
+    assert asyncio.run(exercise()) == (RunStatus.FAILED, RunStatus.RUNNING, None)
+    assert len(sessions) == 3
+    assert all(
+        session.rolled_back and session.closed and len(session.statements) == 1
+        for session in sessions
+    )
+    assert all("FROM runs" in str(session.statements[0]) for session in sessions)

@@ -11,11 +11,14 @@ module does not open a Redis connection and does not call the gateway.
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from hashlib import sha256
 from typing import Any, Protocol, cast
 from uuid import UUID
+
+from app.common.domain.run_enums import RunStatus
 
 REVIEW_RESULT_NAMESPACE = "review-result-v1"
 REVIEW_RESULT_KEY_PREFIX = "review-result:"
@@ -130,6 +133,9 @@ def review_result_digest(identity: ReviewResultIdentity) -> str:
 def review_result_cache_key(identity: ReviewResultIdentity) -> str:
     """Redis key ``review-result:`` plus the identity digest."""
     return f"{REVIEW_RESULT_KEY_PREFIX}{review_result_digest(identity)}"
+
+
+type ReviewResultSourceState = Callable[[UUID], Awaitable[RunStatus | None]]
 
 
 class ReviewResultCache(Protocol):
