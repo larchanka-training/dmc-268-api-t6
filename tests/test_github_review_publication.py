@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -11,13 +12,16 @@ import httpx
 import pytest
 
 from app.modules.reviews.application.publish_run_review import (
+    PublishError,
     ReviewSubmission,
     SubmittedReview,
 )
 from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.run_failures import RETRY_AFTER_CEILING
 from app.modules.reviews.infrastructure.github_review_publication import (
     GitHubPullRequestReviewGateway,
     _posted_inline_finding_ids,
+    _publish_error,
 )
 from tests.installation_onboarding_fakes import provider_checkpoint
 
@@ -255,3 +259,71 @@ def test_fresh_post_treats_every_inline_finding_as_posted() -> None:
     assert asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint)) == (
         SubmittedReview(77, (908,), posted_inline_finding_ids=frozenset({_ID_A}))
     )
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "date_header", "expected_delay"),
+    [
+        ("soon", None, None),
+        ("1²", None, None),
+        ("99999999999999", None, RETRY_AFTER_CEILING),
+        ("9" * 5000, None, RETRY_AFTER_CEILING),
+        ("Wed, 21 Oct 2015 07:30:00 GMT", "Wed, 21 Oct 2015 07:28:00 GMT", timedelta(seconds=120)),
+        ("120", None, timedelta(seconds=120)),
+    ],
+)
+def test_publish_error_uses_shared_retry_after_parser(
+    retry_after: str, date_header: str | None, expected_delay: timedelta | None
+) -> None:
+    raw_headers: list[tuple[bytes, bytes]] = [(b"Retry-After", retry_after.encode("latin-1"))]
+    if date_header is not None:
+        raw_headers.append((b"Date", date_header.encode("ascii")))
+    response = httpx.Response(
+        429, headers=httpx.Headers(raw_headers), json={"message": "slow down"}
+    )
+
+    error = _publish_error(response)
+
+    assert error.kind == "retryable"
+    assert error.http_status == 429
+    assert error.retry_after == expected_delay
+
+
+def test_publish_error_403_ignores_non_numeric_retry_after_without_raising() -> None:
+    response = httpx.Response(
+        403,
+        headers=httpx.Headers([(b"Retry-After", "1²".encode("latin-1"))]),
+        json={"message": "Resource not accessible by integration"},
+    )
+
+    error = _publish_error(response)
+
+    assert error.kind == "forbidden"
+    assert error.http_status == 403
+    assert error.retry_after is None
+
+
+def test_submit_review_caps_oversized_retry_after_as_rate_limited_publish_error() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/pulls/7/reviews"):
+            return httpx.Response(
+                403,
+                headers={"Retry-After": "9" * 5000},
+                json={"message": "API rate limit exceeded"},
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url.path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    with pytest.raises(PublishError) as exc_info:
+        asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    assert exc_info.value.kind == "retryable"
+    assert exc_info.value.http_status == 403
+    assert exc_info.value.retry_after == RETRY_AFTER_CEILING
