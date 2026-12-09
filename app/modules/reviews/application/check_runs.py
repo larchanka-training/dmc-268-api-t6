@@ -13,7 +13,7 @@ from app.modules.reviews.application.run_failures import (
 )
 from app.modules.reviews.application.verdict import ReviewEvent, Verdict, severity_count_phrase
 
-# Plan D-5. The size line is only ``diff_too_large``; the other two reasons never use it.
+# PIPELINE_SPEC §7. The size line is only ``diff_too_large``; the other reasons never use it.
 SUMMARY_ONLY_LINES = {
     "diff_too_large": "Построчное AI-ревью не выполнено: превышен лимит diff",
     "diff_inventory_incomplete": (
@@ -21,6 +21,7 @@ SUMMARY_ONLY_LINES = {
     ),
     "no_reviewable_files": "Построчное AI-ревью не выполнено: нет проверяемых файлов",
 }
+_FALLBACK_SUMMARY_ONLY_LINE = "Построчное AI-ревью не выполнено"
 
 # Author-facing texts of the §6 error_code catalog.
 _ERROR_TEXTS = {
@@ -166,7 +167,7 @@ def summary_only_line(reason: str | None) -> str:
     """Check-run line for a summary-only reason. An unnamed flag is the size limit."""
     if reason is None:
         return SUMMARY_ONLY_LINES["diff_too_large"]
-    return SUMMARY_ONLY_LINES.get(reason, SUMMARY_ONLY_LINES["diff_too_large"])
+    return SUMMARY_ONLY_LINES.get(reason, _FALLBACK_SUMMARY_ONLY_LINE)
 
 
 def summary_only_reason_of(summary: object) -> str | None:

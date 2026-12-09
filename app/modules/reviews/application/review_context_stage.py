@@ -906,9 +906,12 @@ class ReviewContextStage:
 
         The store marks, flushes, reloads and writes ``context_payloads`` in one
         transaction. Coverage is hashed from that reload, so publication does not guess
-        the pre-mark patch. A stage with no payload store records the rows it already
-        holds and leaves them unmarked: nothing durable can be rewritten.
+        the pre-mark patch. A payload store is required so a summary-only stop is never
+        dropped silently.
         """
+
+        if self._payloads is None:
+            raise RuntimeError("summary-only stop requires a payloads store")
 
         def summarize(rows: list[DiffSnapshot]) -> dict[str, Any]:
             marked = coverage_published_for_summary_only(
@@ -929,10 +932,7 @@ class ReviewContextStage:
                 reason=reason,
             )
 
-        if self._payloads is None:
-            response = summarize(stored)
-        else:
-            response = await self._payloads.save_summary_only_stop(run_id, summarize)
+        response = await self._payloads.save_summary_only_stop(run_id, summarize)
         request = {"head_sha": diff_map.head_sha, "policy_snapshot_id": str(snapshot.snapshot_id)}
         async with traced_step(self._trace, run_id, "context.build", request) as step:
             step.response = response

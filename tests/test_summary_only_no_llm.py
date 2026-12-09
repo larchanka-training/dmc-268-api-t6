@@ -25,6 +25,7 @@ from app.modules.reviews.application.check_runs import (
     CheckRunView,
     RunProviderCheckpoint,
     check_run_view,
+    summary_only_line,
 )
 from app.modules.reviews.application.conventions import (
     ActiveConventionsPrompt,
@@ -118,7 +119,7 @@ _PNG_BLOB = "9" * 40
 _PNG = b"\x89PNG\r\n\x1a\n"
 _MODEL_TOOLS = frozenset({"llm.call", "llm.repo_conventions", "llm.review_output", "llm.verify"})
 _PATTERNS = ("Pattern one.", "Pattern two.", "Pattern three.")
-# Plan D-5, copied here so a wrong production sentence fails the test.
+# PIPELINE_SPEC §7, copied here so a wrong production sentence fails the test.
 _DIFF_TOO_LARGE = "Построчное AI-ревью не выполнено: превышен лимит diff"
 _DIFF_INVENTORY_INCOMPLETE = "Построчное AI-ревью не выполнено: список изменённых файлов неполон"
 _NO_REVIEWABLE_FILES = "Построчное AI-ревью не выполнено: нет проверяемых файлов"
@@ -604,12 +605,10 @@ def _assert_named_summary(reason: str) -> None:
     )
     assert view.title == "AI-ревью: только сводка"
     assert view.conclusion == "neutral"
-    assert view.summary.startswith(sentence)
-    assert "https://app.example/runs/1" in view.summary
+    assert view.summary == (
+        f"{sentence}\n{sentence}.\n{summary.done_well}\n\nhttps://app.example/runs/1"
+    )
     assert "PR слишком большой" not in view.summary
-    if reason != "diff_too_large":
-        assert _DIFF_TOO_LARGE not in view.summary
-        assert _DIFF_TOO_LARGE not in summary.problem
 
 
 def _assert_published_without_a_model(published: list[object]) -> None:
@@ -643,7 +642,7 @@ def test_three_thousand_one_allowed_lines_make_no_model_call(version: str, file:
     _assert_summary_only_trace(outcome.trace)
     _assert_no_model_call(outcome.trace)
     _assert_published_without_a_model(outcome.published)
-    _assert_named_summary(build["reason"])
+    _assert_named_summary("diff_too_large")
 
 
 @pytest.mark.parametrize("version", ["v2", "v5"])
@@ -677,7 +676,7 @@ def test_incomplete_file_list_is_summary_only_without_a_model_call(
     _assert_summary_only_trace(outcome.trace)
     _assert_no_model_call(outcome.trace)
     _assert_published_without_a_model(outcome.published)
-    _assert_named_summary(build["reason"])
+    _assert_named_summary("diff_inventory_incomplete")
 
 
 def test_incomplete_file_list_wins_over_the_line_threshold() -> None:
@@ -693,7 +692,7 @@ def test_incomplete_file_list_wins_over_the_line_threshold() -> None:
     _assert_summary_only_trace(outcome.trace)
     _assert_no_model_call(outcome.trace)
     _assert_published_without_a_model(outcome.published)
-    _assert_named_summary(build["reason"])
+    _assert_named_summary("diff_inventory_incomplete")
 
 
 @pytest.mark.parametrize("version", ["v2", "v5"])
@@ -739,6 +738,8 @@ def test_exactly_three_thousand_allowed_lines_still_calls_the_review_model() -> 
 
     assert outcome.skipped is None
     assert outcome.result is True
+    assert build["status"] == "review"
+    assert build["reason"] is None
     assert build["diff"]["file_list_complete"] is True
     assert any(call.get("operation") == "review" for call in _calls(outcome.trace))
 
@@ -764,8 +765,8 @@ def test_too_large_next_to_allowed_code_reviews_allowed_lines_with_partial_cover
 
     assert outcome.skipped is None
     assert outcome.result is True
-    assert build["status"] != "summary_only"
-    assert build["reason"] != "diff_too_large"
+    assert build["status"] == "review"
+    assert build["reason"] is None
     assert build["coverage"]["status"] == "partial"
     assert build["coverage"]["reason_counts"] == {"too_large": 1}
     assert build["coverage"]["reviewed_files"] == 1
@@ -865,8 +866,8 @@ def test_three_thousand_allowed_lines_beside_uncounted_file_calls_model(
 
     assert outcome.skipped is None
     assert outcome.result is True
-    assert build["status"] != "summary_only"
-    assert build["reason"] != "diff_too_large"
+    assert build["status"] == "review"
+    assert build["reason"] is None
     assert build["coverage"]["reviewed_files"] == 1
     assert any(call.get("operation") == "review" for call in _calls(outcome.trace))
 
@@ -979,7 +980,7 @@ def test_residual_unreviewable_file_makes_no_model_call() -> None:
     _assert_summary_only_trace(outcome.trace)
     _assert_no_model_call(outcome.trace)
     _assert_published_without_a_model(outcome.published)
-    _assert_named_summary(build["reason"])
+    _assert_named_summary("no_reviewable_files")
 
 
 _LOCK = VcsFile("package-lock.json", "modified", None, None, 4, 0, 4, "@@ -1 +1 @@\n-a\n+b")
@@ -1496,3 +1497,13 @@ def test_gitlab_collapsed_file_with_review_ignore_decides_completeness_after_mas
         assert build["reason"] == "diff_inventory_incomplete"
         _assert_no_model_call(trace)
         _assert_published_without_a_model(publisher.published)
+
+
+def test_summary_only_line_falls_back_by_reason() -> None:
+    assert summary_only_line(None) == _DIFF_TOO_LARGE
+    unknown = summary_only_line("future_reason")
+    assert unknown == "Построчное AI-ревью не выполнено"
+    assert "превышен лимит diff" not in unknown
+    assert summary_only_line("diff_too_large") == _DIFF_TOO_LARGE
+    assert summary_only_line("diff_inventory_incomplete") == _DIFF_INVENTORY_INCOMPLETE
+    assert summary_only_line("no_reviewable_files") == _NO_REVIEWABLE_FILES

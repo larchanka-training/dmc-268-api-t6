@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from uuid import UUID
 
 import pytest
@@ -60,6 +60,14 @@ from tests.test_clean_without_text_acceptance_postgres import RevisionSource, ch
 from tests.test_review_context_stage import Parser, Policy, Vcs
 from tests.test_severity_threshold_postgres import RecordingQueue
 from tests.verifier_pipeline_fakes import NullSuggestionParser
+
+
+def _excluded_for(stage: ReviewContextStage) -> Callable[[DiffSnapshot], bool]:
+    def excluded(item: DiffSnapshot) -> bool:
+        return stage.excludes_change(item.filename, item.previous_filename)
+
+    return excluded
+
 
 _LINE = "@@ -1 +1 @@\n-old\n+new"
 # The built-in lock exclusion stays distinct as generated while the mask stays ignored.
@@ -235,18 +243,6 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                         ),
                         {"version": version, "id": run_id},
                     )
-                async with SqlAlchemyRunProcessingUnitOfWork(factory) as processing:
-                    await StoreDiffSnapshot(processing.repository).execute(
-                        run_id=run_id,
-                        code_change_id=PR_NEW,
-                        head_sha=head,
-                        files=list(files),
-                        excluded=lambda item: (
-                            item.filename.startswith("generated/")
-                            or is_generated_path(item.filename)
-                        ),
-                    )
-                    await processing.commit()
                 trace = TransactionalRunTrace(lambda: SqlAlchemyRunTraceUnitOfWork(factory))
                 stage = ReviewContextStage(
                     runs=SqlAlchemyRunRepository(factory, scope=scope),
@@ -266,6 +262,16 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                     payloads=trace,
                     builtin_excluded=is_generated_path,
                 )
+                await stage.begin(run_id)
+                async with SqlAlchemyRunProcessingUnitOfWork(factory) as processing:
+                    await StoreDiffSnapshot(processing.repository).execute(
+                        run_id=run_id,
+                        code_change_id=PR_NEW,
+                        head_sha=head,
+                        files=list(files),
+                        excluded=_excluded_for(stage),
+                    )
+                    await processing.commit()
                 with pytest.raises(signal):
                     await stage.run(run_id)
                 async with factory() as session:
@@ -322,6 +328,12 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                     await uow.commit()
                 async with factory() as session:
                     report = await SqlAlchemyRunLifecycleStore(session).check_run_report(run_id)
+                    tools = (
+                        await session.scalars(
+                            select(RunAction.tool).where(RunAction.run_id == run_id)
+                        )
+                    ).all()
+                assert "llm.call" not in tools
                 assert report is not None
                 assert report.summary_only is summary_only
                 assert report.summary_reason == report_reason

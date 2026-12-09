@@ -619,7 +619,7 @@ def test_binary_file_of_the_change_is_not_read_through_an_import() -> None:
 def test_incomplete_file_list_does_not_prove_that_every_change_is_excluded() -> None:
     # The pull request reports two files, one is known and it is ignored.
     trace = Trace()
-    stage = _stage(trace, snapshots=[_snapshots()[1]])
+    stage = _stage(trace, snapshots=[_snapshots()[1]], payloads=Payloads())
 
     with pytest.raises(SummaryOnlyReview):
         asyncio.run(stage.run(_RUN))
@@ -665,7 +665,7 @@ def test_change_without_files_is_skipped_only_when_the_provider_counts_none() ->
     # The provider counts two files and none is known: that is not an empty change.
     trace = Trace()
     with pytest.raises(SummaryOnlyReview):
-        asyncio.run(_stage(trace, snapshots=[], empty=True).run(_RUN))
+        asyncio.run(_stage(trace, snapshots=[], empty=True, payloads=Payloads()).run(_RUN))
     assert trace.steps[-1][2]["reason"] == "diff_inventory_incomplete"
 
 

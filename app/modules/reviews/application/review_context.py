@@ -613,6 +613,8 @@ class BuildReviewContext:
                 return payload(ContextStatus.ALL_CHANGES_IGNORED, "all_changes_ignored")
             # Nothing can be reviewed line by line, and it is not because of ignore.
             return payload(ContextStatus.SUMMARY_ONLY, "no_reviewable_files")
+        # Direct-caller guard (#313): ReviewContextStage stops before the build via
+        # _summary_only_reason, so worker runs never reach this branch.
         if reviewable > MAX_DIFF_LINES:
             return payload(ContextStatus.SUMMARY_ONLY, "diff_too_large")
 
