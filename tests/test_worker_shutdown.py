@@ -81,6 +81,16 @@ def test_idle_review_intake_stops_without_needing_a_delivery() -> None:
     asyncio.run(scenario())
 
 
+async def _poll_message(reader: AbstractQueue, *, timeout: float = 2.0) -> AbstractIncomingMessage:
+    """Poll basic.get until the broker completes an asynchronous requeue or publish."""
+    async with asyncio.timeout(timeout):
+        message = await reader.get(fail=False)
+        while message is None:
+            await asyncio.sleep(0.01)
+            message = await reader.get(fail=False)
+        return message
+
+
 @pytest.fixture
 def rabbitmq_url() -> str:
     url = os.environ.get("TEST_RABBITMQ_URL") or (
@@ -216,11 +226,7 @@ def test_real_broker_busy_stop_cancels_intake_without_settling_active_work_or_re
             # The broker requeues the unacked buffer asynchronously after the iterator's
             # basic.cancel, and basic_get answers one message or None without waiting,
             # so poll until the requeue arrives instead of a single get.
-            async with asyncio.timeout(2):
-                returned = await reader.get(fail=False)
-                while returned is None:
-                    await asyncio.sleep(0.01)
-                    returned = await reader.get(fail=False)
+            returned = await _poll_message(reader)
             assert returned.body == b"buffered"
             await returned.ack()
             await queue.declare()
@@ -405,8 +411,8 @@ def test_real_broker_idle_stop_owns_receive_cleanup_without_resubscribing_or_dou
             await queue.declare()
             assert queue.declaration_result.consumer_count == 0
             await observer.default_exchange.publish(aio_pika.Message(b"after-stop"), queue.name)
-            available = await reader.get(timeout=2)
-            assert available is not None and available.body == b"after-stop"
+            available = await _poll_message(reader)
+            assert available.body == b"after-stop"
             await available.ack()
             assert not channel.is_closed
         finally:
@@ -479,11 +485,7 @@ def test_real_broker_fetched_stop_tie_is_unprocessed_until_its_channel_closes(
             assert await reader.get(fail=False) is None
             assert not channel.is_closed
             await channel.close()
-            async with asyncio.timeout(2):
-                returned = await reader.get(fail=False)
-                while returned is None:
-                    await asyncio.sleep(0.01)
-                    returned = await reader.get(fail=False)
+            returned = await _poll_message(reader)
             assert returned.body == b"stop-tie" and returned.redelivered
             await returned.ack()
         finally:
