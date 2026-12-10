@@ -38,7 +38,10 @@ cleanup; that operation does not arm the signal-owned hard deadline.
 
 Review and index consumers intentionally share stop coordination during shutdown.
 With a stop event, both stop intake while their active work drains or is cancelled.
-With `stop=None`, index consumption retains its legacy serial behavior.
+With `stop=None`, index consumption retains its legacy serial behavior. Both the review
+consumers (`app/modules/reviews/infrastructure/amqp.py`) and the `index.repo` consumer
+(`app/bootstrap/code_index_worker.py`, #245) register their queues with passive `ensure=True`
+so `RobustChannel` restores subscriptions across channel replacement.
 
 Stopping intake closes the queue subscription without closing the dedicated
 channel beneath an active handler. The SDK returns its internally buffered
@@ -72,11 +75,13 @@ delivery gets one best-effort NACK(false); a failure of that settlement is logge
 and the consumer continues. Cancellation
 propagates. Existing publish-confirm, ACK/fallback-NACK and three-error retry
 behavior remains in place. Invalid x-attempt values log a warning and use the
-existing fallback. A GitHub Retry-After that is neither ASCII delta-seconds nor an
-HTTP-date is ignored; oversized numeric Retry-After values and HTTP-dates more than
-a day ahead keep the `10m` routing key and wait the one-day ceiling through
-`available_at` (PIPELINE_SPEC §4.2). Valid representable delays and leading zeros retain their
-semantics.
+existing fallback. A GitHub `Retry-After` that is neither ASCII delta-seconds nor an
+HTTP-date is ignored across both run-path VCS reads and GitHub review publication
+(`parse_retry_after` with the one-day ceiling); oversized numeric values and HTTP-dates
+more than a day ahead are capped at one day (`10m` routing key plus `available_at` on the
+run path per PIPELINE_SPEC §4.2; publication honors delays up to `MAX_RETRY_AFTER` and
+otherwise falls back to its fixed retry pauses per PIPELINE_SPEC §5.2). Valid
+representable delays and leading zeros retain their semantics.
 
 SIGKILL, OOM, an unavailable database or forced process exit cannot promise a
 committed lease update. Existing lease expiry, owner fencing and reconciliation

@@ -348,6 +348,7 @@ Prod App публичный: [ai-codereviewer-bot](https://github.com/apps/ai-co
 | [docs/SECRETS.md](docs/SECRETS.md) | Перечень secrets, доставка на staging, git и логи |
 | [docs/GITHUB_APP.md](docs/GITHUB_APP.md) | Публичная страница GitHub App: владельцы, манифест, права |
 | [docs/WEBHOOK_WORKER.md](docs/WEBHOOK_WORKER.md) | webhook-worker: запуск, проекция событий PR и лейбла `ai-review`, повторы квитанций |
+| [docs/WORKER_SHUTDOWN.md](docs/WORKER_SHUTDOWN.md) | worker: graceful shutdown (35/40 с), доставка ревью/индекса, возврат lease и recovery |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Процесс работы: роли, путь задачи, треды ревью, вердикты, споры, мерж; §10 — автору вне команды |
 
 ## Pre-commit
