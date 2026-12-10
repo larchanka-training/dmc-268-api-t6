@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
 )
 
+import app.bootstrap.code_index_worker as code_index_worker_module
 import app.modules.code_index.infrastructure.amqp as index_amqp
 import app.worker as worker_module
 from app.modules.reviews.application.reconcile_runs import ReconcileRuns
@@ -618,5 +619,100 @@ def test_main_worker_stop_releases_persisted_leases_before_connection_close_and_
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
             await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_main_worker_stop_drains_and_cancels_real_index_leader_tasks(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop cancels all real #143 leader tasks cleanly before resource close (#245 ch.4b)."""
+    import app.bootstrap.worker_shutdown as shutdown
+
+    monkeypatch.setattr(shutdown, "_DRAIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(shutdown, "_CLEANUP_TIMEOUT", 2.0)
+
+    async def scenario() -> None:
+        engine = env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        github, llm = FakeGitHubApi(), FakeLlm()
+        stop, reconcile_entered = asyncio.Event(), asyncio.Event()
+        leader_task_names: list[str] = []
+        reconcile_cancelled = False
+        before_close: list[bool] = []
+
+        async with factory.begin() as session:
+            repository_id = await session.scalar(
+                text("SELECT repository_id FROM code_changes WHERE id = :id"), {"id": env.pr_id}
+            )
+            assert isinstance(repository_id, UUID)
+            await session.execute(
+                text("UPDATE repositories SET rag_enabled = true WHERE id = :id"),
+                {"id": repository_id},
+            )
+            await session.execute(
+                text("INSERT INTO code_index_states (repository_id, generation) VALUES (:id, 1)"),
+                {"id": repository_id},
+            )
+
+        async def github_response(request: httpx.Request) -> httpx.Response:
+            nonlocal reconcile_cancelled
+            if request.url.path in {"/repos/octo/repo", "/repos/octo/repo/commits/main"}:
+                if request.url.path == "/repos/octo/repo/commits/main":
+                    reconcile_entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        reconcile_cancelled = True
+                        raise
+                return httpx.Response(200, json={"default_branch": "main"})
+            return github(request)
+
+        original_index_leader_tasks = code_index_worker_module.index_leader_tasks
+
+        def recording_leader_tasks(*args: Any, **kwargs: Any) -> list[Any]:
+            tasks = original_index_leader_tasks(*args, **kwargs)
+            leader_task_names.extend(item.name for item in tasks)
+            return tasks
+
+        original_channels = amqp_channels
+
+        @contextlib.asynccontextmanager
+        async def observed_channels(url: str, delays: RetryDelays) -> AsyncIterator[AmqpChannels]:
+            async with original_channels(url, delays) as channels:
+                try:
+                    yield channels
+                finally:
+                    if not before_close:
+                        before_close.append(not channels.connection.is_closed)
+
+        monkeypatch.setattr(worker_module, "index_leader_tasks", recording_leader_tasks)
+        monkeypatch.setattr(worker_module, "amqp_channels", observed_channels)
+        task: asyncio.Task[None] | None = None
+        try:
+            async with asyncio.timeout(20):
+                task = asyncio.create_task(
+                    run_worker(
+                        _main_settings(env, LLM_ENV),
+                        stop=stop,
+                        leader_period=0.05,
+                        delays=SHORT_DELAYS,
+                        github_transport=httpx.MockTransport(github_response),
+                        llm_transport=httpx.MockTransport(llm),
+                    )
+                )
+                await reconcile_entered.wait()
+                stop.set()
+                await task
+        finally:
+            stop.set()
+            if task is not None and not task.done():
+                await asyncio.gather(task, return_exceptions=True)
+            await engine.dispose()
+
+        assert set(leader_task_names) == {"converge", "dispatch", "gc", "ttl", "reconcile"}
+        assert reconcile_cancelled is True
+        assert before_close == [True]
 
     asyncio.run(scenario())
