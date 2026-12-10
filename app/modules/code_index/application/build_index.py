@@ -599,7 +599,9 @@ class _Job:
         except PolicyError as error:
             self._http_status = error.http_status
             self._pin_terminal_head = error.pin_head
-            return await self._release(BuildStatus.RELEASED, error.error_code)
+            status = BuildStatus.TRANSIENT if error.retryable else BuildStatus.RELEASED
+            retry_after = error.retry_after if error.retryable else None
+            return await self._release(status, error.error_code, retry_after)
         except BaseException as error:
             await self._abandon(_unexpected_error_code(error))
             raise
