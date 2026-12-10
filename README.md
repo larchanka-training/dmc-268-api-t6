@@ -195,7 +195,11 @@ npx smee-client --url "<smee channel URL>" --target http://localhost:8000/webhoo
 
 The API stores each delivery and webhook-worker (above) projects it. The dev App is installed
 (installation `172685946`) on the sandbox repository `axyi/dmc268-t6-sandbox-dev`: events of its
-pull requests, such as the `ai-review` label, arrive along this path.
+pull requests, such as the `ai-review` label, arrive along this path. Under GitHub App settings
+(**Permissions & events -> Subscribe to events**), enable the active events: `pull_request`, `push`
+(rules status refresh and RAG index updates on default-branch commits), `check_suite`,
+`workflow_run`, `status`, `installation`, `installation_repositories`, and `repository` (canonical
+table and permissions: [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md#82-github-события-и-права)).
 
 ## LLM gateway
 
