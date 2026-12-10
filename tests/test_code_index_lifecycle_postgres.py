@@ -157,7 +157,11 @@ from tests.code_index_postgres import (
     publish_index,
 )
 from tests.template_database import MigratedDatabase
-from tests.test_github_installation_dispatch import _merge_delivery, _push_delivery
+from tests.test_github_installation_dispatch import (
+    _merge_delivery,
+    _pull_request_delivery,
+    _push_delivery,
+)
 
 pytest_plugins = ("tests.migrated_postgres",)
 
@@ -390,9 +394,15 @@ async def _remove_a(fleet: _Fleet) -> None:
     await _remove(fleet, 101, delivery_id=f"removed-{uuid4()}")
 
 
+async def _delete_a(fleet: _Fleet) -> None:
+    """`installation.deleted` of `fleet.installation`, a new delivery each time."""
+    await _delete(fleet, delivery_id=f"deleted-{uuid4()}")
+
+
 _TRIGGERS = [
     pytest.param(_turn_off, PurgeReason.DISABLED, id="toggle-off"),
     pytest.param(_remove_a, PurgeReason.REMOVED, id="removed"),
+    pytest.param(_delete_a, PurgeReason.REMOVED, id="deleted"),
 ]
 
 
@@ -796,8 +806,11 @@ def test_ac1_other_pull_request_events_leave_the_row_and_the_marker_alone(fleet:
                 _merge_delivery(base="feature", merge_commit_sha=merge),
                 _merge_delivery(merged=False, merge_commit_sha=merge),
                 _merge_delivery("opened", merged=False),
+                _merge_delivery("reopened", merged=False),
+                _merge_delivery("ready_for_review", merged=False),
                 _merge_delivery("synchronize", merged=False),
                 _merge_delivery("edited", merged=False),
+                _pull_request_delivery("labeled", label={"name": "ai-review"}),
             )
         ]
 
@@ -805,9 +818,13 @@ def test_ac1_other_pull_request_events_leave_the_row_and_the_marker_alone(fleet:
             "action=closed projected",
             "action=closed projected",
             "action=opened projected",
-            # Without a run trigger the dispatcher defers it, after the projection.
+            # Without a run trigger the dispatcher defers `reopened`, `ready_for_review`,
+            # `synchronize` and `labeled`.
+            "action=reopened",
+            "action=ready_for_review",
             "action=synchronize",
             "action=edited projected",
+            "action=labeled",
         ]
         assert await indexer.state(index.a) == before
         assert await _marker(index, index.a) is None
