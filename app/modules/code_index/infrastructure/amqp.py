@@ -45,7 +45,7 @@ from aio_pika.abc import AbstractChannel, AbstractExchange, AbstractIncomingMess
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.code_index.application.build_index import BuildOutcome, BuildStatus
-from app.modules.code_index.application.vcs import VCS_RATE_LIMITED
+from app.modules.code_index.application.vcs import POLICY_RATE_LIMITED, VCS_RATE_LIMITED
 from app.modules.reviews.application.run_failures import RetryDelays
 from app.modules.reviews.infrastructure import amqp as review_amqp
 from app.modules.reviews.infrastructure.amqp import (
@@ -240,7 +240,10 @@ def retry_delay_key(attempt: int, outcome: BuildOutcome, delays: RetryDelays) ->
     """The retry queue of a TRANSIENT outcome, as for review runs (`RetryDelays`):
     attempt 1 → 30s, 2 → 2m; a rate limit or a `Retry-After` → at least 2m, and a
     `Retry-After` over the 2m delay → 10m. The consumer never sleeps on it."""
-    limited = outcome.error_code == VCS_RATE_LIMITED or outcome.retry_after is not None
+    limited = (
+        outcome.error_code in {VCS_RATE_LIMITED, POLICY_RATE_LIMITED}
+        or outcome.retry_after is not None
+    )
     if limited and outcome.retry_after is not None and outcome.retry_after > delays.medium:
         return "10m"
     if limited or attempt >= 2:

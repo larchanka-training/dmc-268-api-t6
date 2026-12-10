@@ -1147,6 +1147,25 @@ def test_a_merge_the_index_does_not_take_leaves_the_detail_alone() -> None:
     assert refresh.calls == [(17, 101, _MERGE_SHA)]
 
 
+def test_a_merge_requests_an_index_update_even_without_a_pull_request_projector() -> None:
+    refresh = FakeIndexRefresh()
+    adapter = GitHubWebhookDispatchAdapter(
+        GitHubInstallationDeliveryDispatcher(
+            resolver=FakeInstallationResolver(),
+            onboarding=FakeOnboarding(),
+            index_refresh=refresh,
+        )
+    )
+
+    result = asyncio.run(adapter.execute(_merge_delivery().to_receipt()))
+
+    assert result == InstallationDeliveryDispatchResult(
+        InstallationDeliveryDispatchStatus.DEFERRED_KNOWN_EVENT,
+        "action=closed index=requested",
+    )
+    assert refresh.calls == [(17, 101, _MERGE_SHA)]
+
+
 def test_a_failed_index_request_is_logged_and_keeps_the_committed_merge_projection(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -428,6 +428,26 @@ def test_busy_goes_to_the_30s_queue_with_the_same_attempt_confirmed_before_the_a
             ),
             "10m",
         ),
+        (1, BuildOutcome(BuildStatus.TRANSIENT, error_code="policy_fetch_transient"), "30s"),
+        (
+            1,
+            BuildOutcome(
+                BuildStatus.TRANSIENT,
+                error_code="policy_fetch_transient",
+                retry_after=timedelta(seconds=90),
+            ),
+            "2m",
+        ),
+        (1, BuildOutcome(BuildStatus.TRANSIENT, error_code="policy_rate_limited"), "2m"),
+        (
+            1,
+            BuildOutcome(
+                BuildStatus.TRANSIENT,
+                error_code="policy_rate_limited",
+                retry_after=timedelta(seconds=121),
+            ),
+            "10m",
+        ),
     ],
     ids=[
         "first",
@@ -437,6 +457,10 @@ def test_busy_goes_to_the_30s_queue_with_the_same_attempt_confirmed_before_the_a
         "retry-after-121s",
         "retry-after-5s-not-limited",
         "one-day",
+        "policy-fetch-transient",
+        "policy-fetch-transient-retry-after",
+        "policy-rate-limited",
+        "policy-rate-limited-121s",
     ],
 )
 def test_a_transient_outcome_is_retried_with_the_next_attempt(

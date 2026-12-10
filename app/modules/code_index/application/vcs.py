@@ -20,6 +20,7 @@ from app.modules.reviews.application.policy_errors import PolicyErrorCode
 from app.modules.reviews.application.policy_snapshot import PolicyDocument
 
 VCS_RATE_LIMITED = "vcs_rate_limited"
+POLICY_RATE_LIMITED = PolicyErrorCode.RATE_LIMITED.value
 VCS_UNAVAILABLE = "vcs_unavailable"
 VCS_ACCESS_DENIED = "vcs_access_denied"
 ARCHIVE_UNSAFE = "archive_unsafe"
