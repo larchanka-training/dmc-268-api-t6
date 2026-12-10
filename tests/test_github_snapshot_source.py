@@ -1217,3 +1217,186 @@ def test_rules_document_reads_a_secondary_rate_limit_without_headers(
     assert isinstance(error, PolicyError), repr(error)
     assert (error.code.value, error.retry_after) == (code, delay)
     assert counted == requests
+
+
+# --- renamed repository 301 window (#243) -------------------------------------------------
+
+
+def test_head_and_following_reads_follow_a_same_origin_301_rename_redirect() -> None:
+    github = GitHub(
+        {
+            "api.github.com/repos/octo/repo": _answer(
+                301, headers={"Location": "https://api.github.com/repositories/101"}
+            ),
+            "api.github.com/repositories/101": _answer(
+                200, json={"full_name": "octo/renamed", "default_branch": "main"}
+            ),
+            "api.github.com/repos/octo/renamed/commits/main": _sha(),
+            f"api.github.com/repos/octo/renamed/compare/{_BASE}...{_HEAD}": _comparison(
+                files=[_entry("src/app.py")]
+            ),
+            f"api.github.com/repos/octo/renamed/git/trees/{_HEAD}": _answer(
+                200, json={"tree": [], "truncated": False}
+            ),
+            f"api.github.com/repos/octo/renamed/tarball/{_HEAD}": _redirect(),
+            _CODELOAD_KEY: _answer(200, content=b"\x1f\x8b"),
+        }
+    )
+
+    async def exercise(
+        source: GitHubRepositorySnapshotSource,
+    ) -> tuple[BranchHead | None, Comparison | None, DocumentPresence, bytes]:
+        head = await source.head()
+        comparison = await source.compare(_BASE, _HEAD)
+        policy = await source.rules_document(_HEAD)
+        archive = await source.archive(_HEAD, max_bytes=_MAX)
+        return head, comparison, policy.presence, archive.content
+
+    (head, comparison, presence, content), requests = _run(github, exercise)
+
+    assert head == BranchHead("main", _HEAD)
+    assert comparison is not None and comparison.ancestry is Ancestry.AHEAD
+    assert presence is DocumentPresence.MISSING
+    assert content == b"\x1f\x8b"
+    assert requests == 7
+    assert [f"{r.url.host}{r.url.raw_path.decode().split('?')[0]}" for r in github.seen] == [
+        "api.github.com/repos/octo/repo",
+        "api.github.com/repositories/101",
+        "api.github.com/repos/octo/renamed/commits/main",
+        f"api.github.com/repos/octo/renamed/compare/{_BASE}...{_HEAD}",
+        f"api.github.com/repos/octo/renamed/git/trees/{_HEAD}",
+        f"api.github.com/repos/octo/renamed/tarball/{_HEAD}",
+        _CODELOAD_KEY,
+    ]
+    assert "Authorization" not in github.seen[-1].headers
+
+
+def test_head_keeps_id_prefix_when_redirect_target_omits_full_name() -> None:
+    github = GitHub(
+        {
+            "api.github.com/repos/octo/repo": _answer(
+                301, headers={"Location": "/repositories/101"}
+            ),
+            "api.github.com/repositories/101": _answer(200, json={"default_branch": "main"}),
+            "api.github.com/repositories/101/commits/main": _sha(),
+        }
+    )
+
+    head, requests = _run(github, lambda source: source.head())
+
+    assert head == BranchHead("main", _HEAD)
+    assert requests == 3
+
+
+def test_compare_archive_and_policy_follow_301_directly_without_leaking_auth_to_codeload() -> None:
+    github = GitHub(
+        {
+            _COMPARE: _answer(
+                301,
+                headers={
+                    "Location": f"https://api.github.com/repositories/101/compare/{_BASE}...{_HEAD}"
+                },
+            ),
+            f"api.github.com/repositories/101/compare/{_BASE}...{_HEAD}": _comparison(files=[]),
+            f"api.github.com/repositories/101/git/trees/{_HEAD}": _answer(
+                200, json={"tree": [_policy_entry(".review", "tree", "040000")], "truncated": False}
+            ),
+            f"api.github.com/repositories/101/git/trees/{'d' * 40}": _answer(
+                200, json={"tree": [_policy_entry("rules.md")], "truncated": False}
+            ),
+            f"api.github.com/repositories/101/git/blobs/{_RULES_OID}": _answer(
+                200, content=b"rules\n"
+            ),
+            f"api.github.com/repositories/101/tarball/{_HEAD}": _redirect(),
+            _CODELOAD_KEY: _answer(200, content=b"ok"),
+        }
+    )
+
+    async def exercise(source: GitHubRepositorySnapshotSource) -> tuple[Comparison | None, bytes]:
+        comparison = await source.compare(_BASE, _HEAD)
+        assert (await source.rules_document(_HEAD)).text == "rules\n"
+        archive = await source.archive(_HEAD, max_bytes=_MAX)
+        return comparison, archive.content
+
+    (comparison, content), requests = _run(github, exercise)
+
+    assert comparison == Comparison(ancestry=Ancestry.AHEAD, files=(), complete=True)
+    assert content == b"ok"
+    assert requests == 7
+    assert github.seen[1].url.params["per_page"] == "1"
+    assert "Authorization" not in github.seen[-1].headers
+
+
+def test_archive_handles_301_then_302_to_codeload() -> None:
+    github = GitHub(
+        {
+            f"api.github.com/repos/octo/repo/tarball/{_HEAD}": _answer(
+                301,
+                headers={"Location": f"https://api.github.com/repositories/101/tarball/{_HEAD}"},
+            ),
+            f"api.github.com/repositories/101/tarball/{_HEAD}": _redirect(),
+            _CODELOAD_KEY: _answer(200, content=b"gz"),
+        }
+    )
+
+    archive, requests = _run(github, lambda source: source.archive(_HEAD, max_bytes=_MAX))
+
+    assert archive == SourceArchive(commit_sha=_HEAD, content=b"gz")
+    assert requests == 3
+    assert "Authorization" not in github.seen[-1].headers
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        None,
+        "https://evil.com/repositories/101",
+        "https://codeload.github.com/repositories/101",
+        "http://api.github.com/repositories/101",
+        "https://user@api.github.com/repositories/101",
+        "//evil.com/repositories/101",
+        "/pulls/1",
+        "/repos/octo/repo/../../pulls/1",
+        "/repos/octo/%2e%2e/pulls/1",
+        "https://api.github.com/repositories/101#frag",
+    ],
+    ids=[
+        "missing",
+        "foreign-host",
+        "codeload",
+        "downgraded-scheme",
+        "userinfo",
+        "scheme-relative-host",
+        "non-repo-path",
+        "dot-dot",
+        "encoded-dot-dot",
+        "fragment",
+    ],
+)
+def test_unsafe_or_missing_301_redirect_is_refused_unsent(location: str | None) -> None:
+    headers = {} if location is None else {"Location": location}
+    github = GitHub({"api.github.com/repos/octo/repo": _answer(301, headers=headers)})
+
+    error, requests = _run(github, lambda source: source.head())
+
+    assert isinstance(error, VcsUnavailable)
+    assert requests == 1
+    assert len(github.seen) == 1
+
+
+def test_301_redirect_loop_stops_after_one_hop() -> None:
+    github = GitHub(
+        {
+            "api.github.com/repos/octo/repo": _answer(
+                301, headers={"Location": "https://api.github.com/repositories/101"}
+            ),
+            "api.github.com/repositories/101": _answer(
+                301, headers={"Location": "https://api.github.com/repos/octo/renamed"}
+            ),
+        }
+    )
+
+    error, requests = _run(github, lambda source: source.head())
+
+    assert isinstance(error, VcsUnavailable)
+    assert requests == 2
