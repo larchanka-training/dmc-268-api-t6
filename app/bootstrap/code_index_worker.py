@@ -520,7 +520,8 @@ async def index_consumer(
             consuming = await connection.channel()
             await consuming.set_qos(prefetch_count=1)
             yield IndexConsumer(
-                await consuming.get_queue(QUEUE, ensure=False),
+                # Passive declaration registers this queue for robust channel restoration.
+                await consuming.get_queue(QUEUE, ensure=True),
                 build,
                 await IndexQueuePublisher.open(
                     channel,

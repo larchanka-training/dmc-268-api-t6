@@ -27,7 +27,7 @@ import aio_pika
 import httpx
 import pytest
 from aio_pika.abc import AbstractIncomingMessage, AbstractQueue, AbstractRobustConnection
-from aiormq.exceptions import ChannelPreconditionFailed
+from aiormq.exceptions import ChannelInvalidStateError, ChannelPreconditionFailed
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from sqlalchemy import text
@@ -582,3 +582,82 @@ def test_the_heartbeat_stays_fresh_with_three_consumers(
         True,
         {"review.run.fast": 1, "review.publish": 1, "index.repo": 1},
     )
+
+
+@pytest.mark.integration
+def test_index_consumer_restores_subscription_after_channel_replacement_and_processes_next_job(
+    broker: str, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After consuming channel replacement (#245 ch.2), index.repo restores consumer_count == 1."""
+    github = FakeGitHub()
+
+    async def scenario() -> tuple[int, str | None, int]:
+        async with database.factory() as factory:
+            generation = await _enable(factory, database.b)
+            connection: AbstractRobustConnection = await aio_pika.connect_robust(broker)
+            try:
+                settings = Worker(CodeIndexSettings())
+                async with index_consumer(
+                    settings, connection, factory, SHORT_DELAYS, httpx.MockTransport(github)
+                ) as consumer:
+                    assert consumer is not None
+                    probe_id = uuid4()
+                    broken = False
+                    channel_lost = asyncio.Event()
+                    original_ack = aio_pika.IncomingMessage.ack
+
+                    async def break_first_ack(
+                        message: aio_pika.IncomingMessage, multiple: bool = False
+                    ) -> None:
+                        nonlocal broken
+                        if (
+                            not broken
+                            and message.routing_key == "index.repo"
+                            and json.loads(message.body)["repository_id"] == str(probe_id)
+                        ):
+                            broken = True
+                            await message.channel.close(
+                                exc=RuntimeError("controlled index channel loss")
+                            )
+                            try:
+                                await original_ack(message, multiple=multiple)
+                            except ChannelInvalidStateError:
+                                channel_lost.set()
+                                raise
+                            pytest.fail("ACK on the closed delivery channel unexpectedly succeeded")
+                        await original_ack(message, multiple=multiple)
+
+                    monkeypatch.setattr(aio_pika.IncomingMessage, "ack", break_first_ack)
+                    task = asyncio.create_task(consumer.consume())
+                    try:
+                        observer = await connection.channel(publisher_confirms=True)
+                        wakeups = await AmqpIndexWakeups.open(observer)
+
+                        async def attached() -> bool:
+                            return (await _count(observer, "index.repo"))[1] == 1
+
+                        await _until(attached)
+                        await wakeups.wake(probe_id, 1)
+                        await asyncio.wait_for(channel_lost.wait(), 10)
+                        await _until(attached)
+                        _, restored_consumers = await _count(observer, "index.repo")
+
+                        await wakeups.wake(database.b, generation)
+
+                        async def ready() -> bool:
+                            async with SqlAlchemyCodeIndexUnitOfWork(factory) as uow:
+                                state = await uow.index.get_state(database.b)
+                            return state is not None and state.status is IndexStatus.READY
+
+                        await _until(ready)
+                        async with SqlAlchemyCodeIndexUnitOfWork(factory) as uow:
+                            built = await uow.index.get_state(database.b)
+                        assert built is not None
+                        return restored_consumers, built.indexed_commit_sha, built.file_count
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+            finally:
+                await connection.close()
+
+    assert asyncio.run(scenario()) == (1, HEAD, 1)
