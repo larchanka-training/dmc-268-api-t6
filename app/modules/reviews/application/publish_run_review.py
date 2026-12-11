@@ -310,11 +310,11 @@ def _moved_to_body_finding_ids(
     posted_inline: frozenset[UUID] | None,
 ) -> tuple[UUID, ...]:
     """Merge coordinate fallback with provider-reported inline markers (redelivery)."""
-    moved: set[UUID] = set(fallback_moved)
+    moved: dict[UUID, None] = dict.fromkeys(fallback_moved)
     if posted_inline is not None:
         for item in context_findings:
             if item.finding_id is not None and item.finding_id not in posted_inline:
-                moved.add(item.finding_id)
+                moved[item.finding_id] = None
     return tuple(moved)
 
 

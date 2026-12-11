@@ -1033,3 +1033,38 @@ def test_unconfigured_gitlab_uses_safe_readiness_log(caplog: pytest.LogCaptureFi
     )
     assert "GitLab publication is not configured" in caplog.text
     assert "GITLAB_TOKEN" not in caplog.text
+
+
+def test_moved_to_body_finding_ids_preserves_deterministic_submission_order() -> None:
+    from app.modules.reviews.application.publish_run_review import _moved_to_body_finding_ids
+
+    ids = (
+        UUID("ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        UUID("11111111-1111-1111-1111-111111111111"),
+        UUID("99999999-9999-9999-9999-999999999999"),
+        UUID("33333333-3333-3333-3333-333333333333"),
+    )
+    findings = tuple(
+        PublishedFinding(
+            path="src/app.py",
+            line=index + 1,
+            start_line=None,
+            severity="medium",
+            category="correctness",
+            title=f"Issue {index}",
+            body="Details",
+            suggestion=None,
+            confidence=0.8,
+            rule_name=None,
+            finding_id=finding_id,
+        )
+        for index, finding_id in enumerate(ids)
+    )
+
+    result = _moved_to_body_finding_ids(
+        findings,
+        fallback_moved=(ids[0],),
+        posted_inline=frozenset({ids[1]}),
+    )
+
+    assert result == (ids[0], ids[2], ids[3])

@@ -746,14 +746,14 @@ class SqlAlchemyRunLifecycleStore:
             publishable = [by_id[finding_id] for finding_id in frozen_ids]
             for item in inline:
                 item.inline_comment = True
-        if moved_to_body_finding_ids:
-            moved = frozenset(moved_to_body_finding_ids)
-            for item in inline:
-                if item.id in moved:
-                    item.inline_comment = False
-        elif len(comment_ids) == len(inline):
+        moved = frozenset(moved_to_body_finding_ids)
+        for item in inline:
+            if item.id in moved:
+                item.inline_comment = False
+        posted_inline = [item for item in inline if item.id not in moved]
+        if len(comment_ids) == len(posted_inline):
             # GitHub returns review comments in submission order.
-            for finding, comment_id in zip(inline, comment_ids, strict=True):
+            for finding, comment_id in zip(posted_inline, comment_ids, strict=True):
                 await self._session.execute(
                     insert(Comment)
                     .values(
