@@ -284,8 +284,6 @@ class GitHubPullRequestReviewGateway:
                 posted = frozenset(
                     item.finding_id for item in findings if item.finding_id is not None
                 )
-            elif len(comment_ids) == 0:
-                posted = frozenset()
             else:
                 posted = _posted_inline_finding_ids(payload, findings)
         return SubmittedReview(review_id, comment_ids, posted_inline_finding_ids=posted)
