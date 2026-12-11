@@ -529,7 +529,7 @@ RabbitMQ пересылает dead-letter с исходным routing key, ес�
 |---|---|---|
 | TRANSIENT после попытки 1 | 30 с | `index.repo.retry.30s` |
 | TRANSIENT после попытки 2 | 2 мин | `index.repo.retry.2m` |
-| `vcs_rate_limited` или `Retry-After` | не меньше 2 мин; `Retry-After` > 2 мин → 10 мин, consumer не ждёт в процессе | `index.repo.retry.2m` / `index.repo.retry.10m` |
+| `vcs_rate_limited`, `policy_rate_limited` или `Retry-After` | не меньше 2 мин; `Retry-After` > 2 мин → 10 мин, consumer не ждёт в процессе | `index.repo.retry.2m` / `index.repo.retry.10m` |
 | TRANSIENT на попытке 3 | — | ack: `last_error_code` записан, последняя публикация остаётся |
 | BUSY: лимит параллельности | 30 с, тот же `attempt` | `index.repo.retry.30s` |
 | LEASED повторной доставки (`redelivered`, `x-lease-wait` или `x-attempt` ≥ 1) | 10 мин, ⌈`CODE_INDEX_LEASE_SECONDS` / TTL очереди 10m (600 с)⌉ раз (`x-lease-wait`) на всё сообщение: 2 при 1200 с; BUSY- и TRANSIENT-копии переносят потраченный `x-lease-wait` | `index.repo.retry.10m` |
@@ -635,12 +635,16 @@ Bitbucket review event сейчас не отправляет отдельное
 `policy_rate_limited`, обычный 403 → `policy_access_denied`; недопустимый документ
 сохраняет код RFS §9. `Retry-After` здесь разбирается, как у run (§4.2): целые секунды
 или HTTP-date, не больше суток; невалидное значение задержки не даёт. 403/429 с
-вторичным лимитом в теле (§5.2) — тоже `policy_rate_limited`. Любая `PolicyError` завершает
-задание RELEASED: lease снят, `last_error_code=policy_*`, метрики записаны, старая
-публикация сохранена, новой нет. Отдельной index retry-политики для `policy_*` нет:
-leader-сверка с HEAD повторяет лечимые `policy_fetch_transient` и `policy_rate_limited`
-на каждом проходе, включая тот же HEAD; терминальные коды ждут новой цели, ветки или
-версии ([SD §11](SYSTEM_DESIGN.md#11-данные-согласование-с-erd-роли-6)). Классификация 401
+вторичным лимитом в теле (§5.2) — тоже `policy_rate_limited`. Терминальные ошибки
+политики (`policy_access_denied`, `policy_revision_unavailable`, тип, размер, decode,
+синтаксис) завершают задание RELEASED: lease снят, `last_error_code=policy_*`, метрики
+записаны, старая публикация сохранена, новой нет; повтор возможен только при смене цели,
+ветки или версий ([SD §11](SYSTEM_DESIGN.md#11-данные-согласование-с-erd-роли-6)).
+Повторяемые сбои чтения (`policy_fetch_transient`, `policy_rate_limited`) завершают
+попытку TRANSIENT: lease снят с `last_error_code` и `retry_after`, очередь планирует
+backoff по §4.6 (для `policy_rate_limited` и при наличии `Retry-After` — не меньше
+2 мин), на попытке 3 — ack с сохранением последней публикации и повтором через
+leader-сверку с HEAD на каждом проходе ([SD §11](SYSTEM_DESIGN.md#11-данные-согласование-с-erd-роли-6)). Классификация 401
 при чтении политики ревью не меняется: `policy_access_denied`.
 
 Запросы успешной сборки без retries (API и codeload включены, token exchange исключён):
