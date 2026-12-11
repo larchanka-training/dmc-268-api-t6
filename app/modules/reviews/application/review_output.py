@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ DropReason = Literal[
 ]
 Bucket = Literal["inline", "body_only", "dropped"]
 _VALID_DROP_REASONS: frozenset[str] = frozenset(get_args(DropReason))
+_LOGGER = logging.getLogger(__name__)
 
 
 def _is_drop_reason(value: object) -> TypeGuard[DropReason]:
@@ -641,6 +643,11 @@ def gitlab_comment_body(
         return text
     span = line - start_line
     if span > _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN:
+        _LOGGER.warning(
+            "Dropped unrenderable suggestion: reason=suggestion_unrenderable span=%d limit=%d",
+            span,
+            _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN,
+        )
         return text
     text += f"\n\n```suggestion:-{span}+0\n{suggestion}\n```"
     return text
