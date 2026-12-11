@@ -38,10 +38,12 @@ cleanup; that operation does not arm the signal-owned hard deadline.
 
 Review and index consumers intentionally share stop coordination during shutdown.
 With a stop event, both stop intake while their active work drains or is cancelled.
-With `stop=None`, index consumption retains its legacy serial behavior. Both the review
-consumers (`app/modules/reviews/infrastructure/amqp.py`) and the `index.repo` consumer
-(`app/bootstrap/code_index_worker.py`, #245) register their queues with passive `ensure=True`
-so `RobustChannel` restores subscriptions across channel replacement.
+With `stop=None`, index consumption retains its legacy serial behavior.
+
+Both the review consumers (`app/modules/reviews/infrastructure/amqp.py`) and the
+`index.repo` consumer (`app/bootstrap/code_index_worker.py`, #245) register their queues
+with passive `ensure=True` so `RobustChannel` restores subscriptions across channel
+replacement.
 
 Stopping intake closes the queue subscription without closing the dedicated
 channel beneath an active handler. The SDK returns its internally buffered
