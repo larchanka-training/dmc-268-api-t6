@@ -31,13 +31,16 @@ from __future__ import annotations
 import io
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
+from app.common.application.github_repository_name import is_github_repository_full_name
 from app.common.infrastructure.github_repository_path import (
     commit_sha_segment,
     ref_segment,
@@ -87,6 +90,8 @@ _MAX_COMPARE_RESPONSE_BYTES = 8 * 1024 * 1024
 # The longest delay a `Retry-After` can ask for.
 _MAX_RETRY_AFTER_SECONDS = 86_400
 _SHA = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+_REPO_ID_PATH = re.compile(r"^(/repositories/[1-9][0-9]*)(/.*)?$")
+_REPO_NAME_PATH = re.compile(r"^(/repos/[^/]+/[^/]+)(/.*)?$")
 
 _ANCESTRY = {
     "ahead": Ancestry.AHEAD,
@@ -115,6 +120,7 @@ class _GitHubDto(BaseModel):
 
 class _Repository(_GitHubDto):
     default_branch: str | None = None
+    full_name: str | None = None
 
 
 class _DiffEntry(_GitHubDto):
@@ -216,6 +222,66 @@ def _archive_url(location: str | None) -> httpx.URL:
     return url
 
 
+def _effective_port(url: httpx.URL) -> int | None:
+    if url.port is not None:
+        return url.port
+    return {"https": 443, "http": 80}.get(url.scheme)
+
+
+def _has_dot_or_encoded_dot_segment(raw_path: str) -> bool:
+    for segment in raw_path.split("/"):
+        normalized = segment.casefold().replace("%2e", ".")
+        if normalized in {".", ".."}:
+            return True
+    return False
+
+
+def _repository_redirect(base_url: httpx.URL, location: str | None) -> tuple[str, httpx.URL] | None:
+    """Same-origin repository target of a 301 rename redirect, or None if unsafe/invalid."""
+    if not location or not location.isascii() or "#" in location or "\\" in location:
+        return None
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in location):
+        return None
+    raw = urlsplit(location)
+    if not raw.path.startswith("/") or _has_dot_or_encoded_dot_segment(raw.path):
+        return None
+    try:
+        parsed = httpx.URL(location)
+    except httpx.InvalidURL:
+        return None
+    raw_path_bytes = raw.path.encode("ascii")
+    if parsed.raw_path != raw_path_bytes:
+        return None
+    if parsed.is_relative_url:
+        if raw.scheme or raw.netloc or parsed.scheme or parsed.netloc or location.startswith("//"):
+            return None
+        resolved = base_url.copy_with(raw_path=raw_path_bytes, query=parsed.query)
+    else:
+        if (
+            parsed.scheme != base_url.scheme
+            or parsed.host != base_url.host
+            or _effective_port(parsed) != _effective_port(base_url)
+            or parsed.userinfo
+        ):
+            return None
+        resolved = parsed
+    base_prefix = base_url.path.rstrip("/")
+    path = raw.path
+    if base_prefix:
+        if not path.startswith(base_prefix + "/"):
+            return None
+        path = path[len(base_prefix) :]
+    id_match = _REPO_ID_PATH.fullmatch(path)
+    if id_match is not None:
+        return id_match.group(1), resolved
+    name_match = _REPO_NAME_PATH.fullmatch(path)
+    if name_match is not None:
+        prefix = name_match.group(1)
+        if is_github_repository_full_name(prefix.removeprefix("/repos/")):
+            return prefix, resolved
+    return None
+
+
 class GitHubRepositorySnapshotSource:
     """``RepositorySnapshotSource`` of one repository through its GitHub App installation."""
 
@@ -243,17 +309,25 @@ class GitHubRepositorySnapshotSource:
     async def head(self) -> BranchHead | None:
         try:
             token = await self._token()
-            response = await self._get(self._prefix, headers=_headers(token))
+            prefix_before = self._prefix
+            response = await self._get("", headers=_headers(token))
             if not response.is_success:
                 raise _classify(response)
             try:
-                branch = _REPOSITORY.validate_json(response.content).default_branch
+                repository = _REPOSITORY.validate_json(response.content)
             except ValidationError:
                 raise VcsUnavailable("GitHub returned an unreadable repository") from None
+            if (
+                self._prefix != prefix_before
+                and repository.full_name is not None
+                and is_github_repository_full_name(repository.full_name)
+            ):
+                self._prefix = repository_path_from_full_name(repository.full_name)
+            branch = repository.default_branch
             if not branch:
                 return None
             response = await self._get(
-                f"{self._prefix}/commits/{ref_segment(branch)}",
+                f"/commits/{ref_segment(branch)}",
                 headers=_headers(token, accept="application/vnd.github.sha"),
             )
         except httpx.HTTPError as exc:
@@ -269,19 +343,14 @@ class GitHubRepositorySnapshotSource:
 
     async def compare(self, base_sha: str, head_sha: str) -> Comparison | None:
         base, head = commit_sha_segment(base_sha), commit_sha_segment(head_sha)
-        path = f"{self._prefix}/compare/{base}...{head}"
         try:
             token = await self._token()
-            self._requests += 1
-            async with self._client.stream(
-                "GET",
-                path,
+            async with self._stream(
+                f"/compare/{base}...{head}",
                 # The changed files come with the first page; one commit per page keeps it
                 # small.
-                params={"per_page": 1},
+                params={"per_page": "1"},
                 headers=_headers(token) | {"Accept-Encoding": "identity"},
-                timeout=_REQUEST_TIMEOUT,
-                follow_redirects=False,
             ) as response:
                 if response.status_code == 404:
                     return None
@@ -320,7 +389,7 @@ class GitHubRepositorySnapshotSource:
         sha = commit_sha_segment(commit_sha)
         try:
             token = await self._token()
-            response = await self._get(f"{self._prefix}/tarball/{sha}", headers=_headers(token))
+            response = await self._get(f"/tarball/{sha}", headers=_headers(token))
             if response.status_code != 302:
                 raise _classify(response)
             url = _archive_url(response.headers.get("Location"))
@@ -332,11 +401,54 @@ class GitHubRepositorySnapshotSource:
     async def _token(self) -> str:
         return await self._tokens.get_installation_access_token(self._installation)
 
-    async def _get(self, path: str, *, headers: dict[str, str]) -> httpx.Response:
-        self._requests += 1
-        return await self._client.get(
-            path, headers=headers, timeout=_REQUEST_TIMEOUT, follow_redirects=False
-        )
+    async def _get(self, suffix: str, *, headers: dict[str, str]) -> httpx.Response:
+        target: str | httpx.URL = f"{self._prefix}{suffix}"
+        for attempt in range(2):
+            self._requests += 1
+            response = await self._client.get(
+                target, headers=headers, timeout=_REQUEST_TIMEOUT, follow_redirects=False
+            )
+            if attempt == 0 and response.status_code == 301:
+                redirected = _repository_redirect(
+                    self._client.base_url, response.headers.get("Location")
+                )
+                if redirected is not None:
+                    self._prefix, target = redirected
+                    continue
+            return response
+        return response
+
+    @asynccontextmanager
+    async def _stream(
+        self,
+        suffix: str,
+        *,
+        headers: dict[str, str],
+        params: Mapping[str, str] | None = None,
+    ) -> AsyncIterator[httpx.Response]:
+        target: str | httpx.URL = f"{self._prefix}{suffix}"
+        for attempt in range(2):
+            self._requests += 1
+            async with self._client.stream(
+                "GET",
+                target,
+                params=params if attempt == 0 else None,
+                headers=headers,
+                timeout=_REQUEST_TIMEOUT,
+                follow_redirects=False,
+            ) as response:
+                if attempt == 0 and response.status_code == 301:
+                    redirected = _repository_redirect(
+                        self._client.base_url, response.headers.get("Location")
+                    )
+                    if redirected is not None:
+                        self._prefix, redirected_url = redirected
+                        if params and not redirected_url.query:
+                            redirected_url = redirected_url.copy_merge_params(params)
+                        target = redirected_url
+                        continue
+                yield response
+                return
 
     async def _download(self, url: httpx.URL, max_bytes: int) -> bytes:
         # Built by hand so that no default header or auth of the client adds credentials:
@@ -390,9 +502,7 @@ class _SnapshotPolicySource:
         source = self._snapshot
         try:
             token = await source._token()
-            response = await source._get(
-                f"{source._prefix}/git/trees/{sha}", headers=_headers(token)
-            )
+            response = await source._get(f"/git/trees/{sha}", headers=_headers(token))
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise self._http_error(exc, body=plain_error_body(exc)) from None
@@ -413,14 +523,10 @@ class _SnapshotPolicySource:
         source = self._snapshot
         try:
             token = await source._token()
-            source._requests += 1
-            async with source._client.stream(
-                "GET",
-                f"{source._prefix}/git/blobs/{sha}",
+            async with source._stream(
+                f"/git/blobs/{sha}",
                 headers=_headers(token, accept="application/vnd.github.raw+json")
                 | {"Accept-Encoding": "identity"},
-                timeout=_REQUEST_TIMEOUT,
-                follow_redirects=False,
             ) as response:
                 await raise_for_streamed_status(response)
                 refuse_encoded_policy_blob(response, policy_base_sha=self._sha)
