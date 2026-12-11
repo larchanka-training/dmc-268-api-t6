@@ -677,8 +677,8 @@ def test_an_unknown_review_prompt_version_fails_before_any_call() -> None:
     transport = _RecordingTransport(json.dumps(SAMPLE))
 
     with pytest.raises(PolicyError) as caught:
-        _review(transport, "v9")
+        _review(transport, "v99")
 
     assert caught.value.code == PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
-    assert "'v9'" in str(caught.value)
+    assert "'v99'" in str(caught.value)
     assert transport.requests == []

@@ -40,6 +40,7 @@ def test_load_prompt_assets_preserves_full_file_and_checksum() -> None:
         ("review.system", 5),
         ("review.system", 7),
         ("review.system", 8),
+        ("review.system", 9),
         ("review.verifier", 1),
         ("review.verifier", 2),
     ]
@@ -154,7 +155,7 @@ def test_first_seed_makes_the_newest_version_of_each_prompt_active(
                     .order_by(PromptVersion.key)
                 )
                 active_versions = [(key, version) for key, version in rows.tuples().all()]
-                assert inserted == 12
+                assert inserted == 13
                 return active_versions
         finally:
             await engine.dispose()
@@ -162,7 +163,7 @@ def test_first_seed_makes_the_newest_version_of_each_prompt_active(
     assert asyncio.run(seed_and_read_active_versions()) == [
         ("review.conventions", 2),
         ("review.summary", 1),
-        ("review.system", 8),
+        ("review.system", 9),
         ("review.verifier", 2),
     ]
 
@@ -338,7 +339,7 @@ def test_seed_rejects_changed_v2_without_overwriting_its_persisted_content(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, assets) == 12
+                assert await seed_prompt_versions(session, assets) == 13
             with pytest.raises(ValueError, match=r"immutable prompt changed: review\.system\.v2"):
                 async with factory.begin() as session:
                     await seed_prompt_versions(session, (tampered,))
@@ -362,7 +363,7 @@ def test_seed_rejects_changed_v2_without_overwriting_its_persisted_content(
                         )
                     )
                 ).one()
-                assert active.version == 8
+                assert active.version == 9
         finally:
             await engine.dispose()
 
@@ -473,9 +474,9 @@ def test_full_seed_upgrades_v7_to_v8_once_and_preserves_v7(
             async with factory.begin() as session:
                 assert await seed_prompt_versions(session, _up_to(assets, 7)) == 11
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, assets) == 1
+                assert await seed_prompt_versions(session, _up_to(assets, 8)) == 1
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, assets) == 0
+                assert await seed_prompt_versions(session, _up_to(assets, 8)) == 0
             async with factory() as session:
                 rows = (
                     await session.scalars(
@@ -497,13 +498,55 @@ def test_full_seed_upgrades_v7_to_v8_once_and_preserves_v7(
 
 
 @pytest.mark.integration
-def test_an_older_seed_after_v8_inserts_nothing_and_keeps_v8_active(
+def test_full_seed_upgrades_v8_to_v9_once_and_preserves_v8(
     migrated_db: MigratedDatabase,
 ) -> None:
-    """A #498 Part 2 image (files up to v7), a #144 image (up to v5), an F2 image (up to v4)
-    or an F1 image (up to v3) seeding after #318 never demotes v8. So the rollback floor is
-    the #318 image: an older image keeps v8 active and, not knowing v8, would send v8-pinned
-    runs to the legacy path."""
+    """The #362 deploy: the bootstrap seed finds v8 active and the packaged v9 new."""
+    database_url, schema = migrated_db.url, migrated_db.schema
+    assets = load_prompt_assets(REPO_ROOT / "review/prompts")
+    v8_content = (REPO_ROOT / "review/prompts/review.system.v8.md").read_text(encoding="utf-8")
+    v9_content = (REPO_ROOT / "review/prompts/review.system.v9.md").read_text(encoding="utf-8")
+
+    async def exercise() -> None:
+        engine = create_async_engine(
+            database_url, connect_args={"options": f"-csearch_path={schema}"}
+        )
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory.begin() as session:
+                assert await seed_prompt_versions(session, _up_to(assets, 8)) == 12
+            async with factory.begin() as session:
+                assert await seed_prompt_versions(session, assets) == 1
+            async with factory.begin() as session:
+                assert await seed_prompt_versions(session, assets) == 0
+            async with factory() as session:
+                rows = (
+                    await session.scalars(
+                        select(PromptVersion)
+                        .where(PromptVersion.key == "review.system", PromptVersion.version >= 8)
+                        .order_by(PromptVersion.version)
+                    )
+                ).all()
+                assert [
+                    (row.version, row.content, row.checksum, row.is_active) for row in rows
+                ] == [
+                    (8, v8_content, PINNED_PROMPT_CHECKSUMS["review.system:v8"], False),
+                    (9, v9_content, PINNED_PROMPT_CHECKSUMS["review.system:v9"], True),
+                ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.integration
+def test_an_older_seed_after_v9_inserts_nothing_and_keeps_v9_active(
+    migrated_db: MigratedDatabase,
+) -> None:
+    """A #318 image (files up to v8), a #498 image (up to v7), a #144 image (up to v5), an F2
+    image (up to v4) or an F1 image (up to v3) seeding after #362 never demotes v9. The
+    rollback floor is the #362 image: an older image keeps v9 active and, not knowing v9,
+    would send v9-pinned runs to the legacy path."""
     database_url, schema = migrated_db.url, migrated_db.schema
     assets = load_prompt_assets(REPO_ROOT / "review/prompts")
 
@@ -514,7 +557,9 @@ def test_an_older_seed_after_v8_inserts_nothing_and_keeps_v8_active(
         factory = async_sessionmaker(engine, expire_on_commit=False)
         try:
             async with factory.begin() as session:
-                assert await seed_prompt_versions(session, assets) == 12
+                assert await seed_prompt_versions(session, assets) == 13
+            async with factory.begin() as session:
+                assert await seed_prompt_versions(session, _up_to(assets, 8)) == 0
             async with factory.begin() as session:
                 assert await seed_prompt_versions(session, _up_to(assets, 7)) == 0
             async with factory.begin() as session:
@@ -532,8 +577,8 @@ def test_an_older_seed_after_v8_inserts_nothing_and_keeps_v8_active(
                     )
                 ).one()
                 assert (active.version, active.checksum) == (
-                    8,
-                    PINNED_PROMPT_CHECKSUMS["review.system:v8"],
+                    9,
+                    PINNED_PROMPT_CHECKSUMS["review.system:v9"],
                 )
         finally:
             await engine.dispose()
