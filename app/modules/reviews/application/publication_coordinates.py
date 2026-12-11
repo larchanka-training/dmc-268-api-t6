@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import replace
 from typing import Any
 
 from app.modules.reviews.application.diff_map import DiffFile, DiffMap, DiffRow, RowKind
 from app.modules.reviews.application.review_output import PublishedFinding
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _line_range_endpoint(
@@ -111,13 +114,18 @@ def enrich_gitlab_publication_finding(
     """Fill GitLab ``position`` fields from DiffMap rows after anchor validation (D-1)."""
     file = _file_for_new_path(diff_map, finding.path)
     if file is None:
+        _LOGGER.warning(
+            "GitLab publication DiffMap missing file %s (finding %s); coordinates omitted",
+            finding.path,
+            finding.finding_id,
+        )
         return finding
 
     provider_path = _provider_file_path(file)
     updates: dict[str, Any] = {}
 
     old_provider = file.provider_old_path
-    new_provider = file.provider_new_path or file.new_path
+    new_provider = file.provider_new_path
     if old_provider and new_provider and old_provider != new_provider:
         updates["gitlab_old_path"] = old_provider
 
@@ -129,6 +137,12 @@ def enrich_gitlab_publication_finding(
 
     end_row = _row_for_new_line(file, finding.line)
     if end_row is None:
+        _LOGGER.warning(
+            "GitLab publication DiffMap missing line %d in %s (finding %s); position line omitted",
+            finding.line,
+            finding.path,
+            finding.finding_id,
+        )
         return replace(finding, **updates) if updates else finding
 
     if end_row.kind is RowKind.CONTEXT and end_row.old_line is not None:
@@ -149,6 +163,12 @@ def enrich_gitlab_publication_finding(
             updates["gitlab_line_range_end_old_line"] = end_row.old_line
 
     if not updates:
+        _LOGGER.debug(
+            "GitLab publication DiffMap produced no coordinate updates for %s:%d (finding %s)",
+            finding.path,
+            finding.line,
+            finding.finding_id,
+        )
         return finding
     return replace(finding, **updates)
 
@@ -158,6 +178,11 @@ def enrich_bitbucket_publication_finding(
 ) -> PublishedFinding:
     """Choose exactly one Bitbucket inline side from the pinned DiffMap."""
     if diff_map is None:
+        _LOGGER.warning(
+            "Bitbucket publication DiffMap missing for %s (finding %s); anchor invalidated",
+            finding.path,
+            finding.finding_id,
+        )
         return replace(finding, bitbucket_anchor_valid=False)
 
     def same_hunk(file: DiffFile, row: DiffRow, *, old_side: bool) -> bool:
@@ -191,4 +216,10 @@ def enrich_bitbucket_publication_finding(
                 and same_hunk(file, row, old_side=True)
             ):
                 return replace(finding, bitbucket_old_line=finding.line)
+    _LOGGER.warning(
+        "Bitbucket publication DiffMap could not anchor %s:%d (finding %s); anchor invalidated",
+        finding.path,
+        finding.line,
+        finding.finding_id,
+    )
     return replace(finding, bitbucket_anchor_valid=False)

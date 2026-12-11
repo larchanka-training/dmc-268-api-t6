@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
+import pytest
+
 from app.modules.reviews.application.diff_map import DiffMap
 from app.modules.reviews.application.publication_coordinates import (
+    enrich_bitbucket_publication_finding,
     enrich_gitlab_publication_finding,
     gitlab_text_position,
 )
@@ -197,3 +202,60 @@ def test_enrich_gitlab_finding_sets_rename_old_path_from_diff_map() -> None:
     assert position["old_path"] == "old/a.py"
     assert position["new_path"] == "new/a.py"
     assert position["new_line"] == 2
+
+
+def _finding(*, path: str = "a", line: int = 12) -> PublishedFinding:
+    return PublishedFinding(
+        path=path,
+        line=line,
+        start_line=None,
+        severity="high",
+        category="correctness",
+        title="Title",
+        body="Body.",
+        suggestion=None,
+        confidence=0.9,
+        rule_name=None,
+    )
+
+
+def test_enrich_gitlab_finding_logs_diagnostic_records_on_exit_paths(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    diff_map = _section_nine_five_diff_map()
+
+    with caplog.at_level(
+        logging.DEBUG, logger="app.modules.reviews.application.publication_coordinates"
+    ):
+        missing_file = enrich_gitlab_publication_finding(diff_map, _finding(path="missing.py"))
+        missing_line = enrich_gitlab_publication_finding(diff_map, _finding(line=999))
+        no_updates = enrich_gitlab_publication_finding(diff_map, _finding(line=12))
+
+    assert missing_file.gitlab_old_line is None
+    assert missing_line.gitlab_old_line is None
+    assert no_updates.gitlab_old_line is None
+    warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+    debugs = [r.message for r in caplog.records if r.levelno == logging.DEBUG]
+    assert len(warnings) == 2
+    assert "missing.py" in warnings[0]
+    assert "line 999" in warnings[1]
+    assert len(debugs) == 1
+    assert "no coordinate updates" in debugs[0]
+
+
+def test_enrich_bitbucket_finding_logs_warning_when_diff_map_or_anchor_missing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    diff_map = _section_nine_five_diff_map()
+
+    with caplog.at_level(
+        logging.WARNING, logger="app.modules.reviews.application.publication_coordinates"
+    ):
+        no_map = enrich_bitbucket_publication_finding(None, _finding())
+        no_anchor = enrich_bitbucket_publication_finding(diff_map, _finding(line=999))
+
+    assert no_map.bitbucket_anchor_valid is False
+    assert no_anchor.bitbucket_anchor_valid is False
+    assert len(caplog.records) == 2
+    assert "DiffMap missing" in caplog.records[0].message
+    assert "could not anchor" in caplog.records[1].message
