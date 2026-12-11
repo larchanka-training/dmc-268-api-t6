@@ -219,7 +219,7 @@ class GitLabMergeRequestDiscussionGateway:
     ) -> SubmittedReview:
         prefix = f"/api/v4/projects/{project_id}/merge_requests/{submission.pr_number}"
         try:
-            version = await self._load_version(prefix, submission.commit_sha)
+            await self._require_current_head(prefix, submission.commit_sha)
             discussions = await self._discussions(f"{prefix}/discussions")
             summary = _summary_marker(submission.findings_hash)
             existing = _note_id_for_marker(discussions, summary)
