@@ -261,6 +261,33 @@ def test_fresh_post_treats_every_inline_finding_as_posted() -> None:
     )
 
 
+def test_found_review_with_zero_comments_reports_empty_posted_inline_ids() -> None:
+    finding = _finding(finding_id=_ID_A, title="Wrong branch", line=40)
+    marker = f"<!-- ai-review findings_hash={_HASH} -->"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            return httpx.Response(200, json=[{"id": 55, "body": f"summary body\n\n{marker}"}])
+        if request.method == "GET" and path.endswith("/reviews/55/comments"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    submission = ReviewSubmission(
+        17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (finding,), _HASH
+    )
+
+    assert asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint)) == (
+        SubmittedReview(55, (), posted_inline_finding_ids=frozenset())
+    )
+
+
 @pytest.mark.parametrize(
     ("retry_after", "date_header", "expected_delay"),
     [
