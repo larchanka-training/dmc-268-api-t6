@@ -17,6 +17,7 @@ from app.modules.reviews.application.bitbucket_status import (
     update_bitbucket_status,
 )
 from app.modules.reviews.application.check_runs import CheckRunGateway, RunProviderCheckpoint
+from app.modules.reviews.application.diff_map import VcsProviderName
 from app.modules.reviews.application.handle_review_run import (
     CheckRunReports,
     update_check_run,
@@ -373,9 +374,9 @@ class PublishRunReview:
             else context.provider
         )
         installed = (
-            persisted_provider == "gitlab"
+            persisted_provider == VcsProviderName.GITLAB
             and self._gitlab_publications is not None
-            or persisted_provider == "bitbucket"
+            or persisted_provider == VcsProviderName.BITBUCKET
             and self._bitbucket_publications is not None
         )
         expected = context if installed else None
@@ -713,6 +714,6 @@ class PublishRunReview:
         if (
             finished
             and expected_publication is not None
-            and expected_publication.provider == "bitbucket"
+            and expected_publication.provider == VcsProviderName.BITBUCKET
         ):
             await update_bitbucket_status(self._bitbucket_statuses, run_id, self._run_url(run_id))

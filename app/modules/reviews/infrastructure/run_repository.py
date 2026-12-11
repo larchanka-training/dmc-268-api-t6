@@ -48,6 +48,7 @@ from app.modules.reviews.application.conventions import ActiveConventionsPrompt
 from app.modules.reviews.application.diff_map import (
     DiffMap,
     IncompleteReason,
+    VcsProviderName,
     vcs_provider_name,
 )
 from app.modules.reviews.application.findings_post_processor import (
@@ -467,8 +468,9 @@ class SqlAlchemyRunRepository:
         run, repository, installation = row
         if installation is None or not origin_active(run, repository, installation):
             raise RunCancelled("installation_unavailable")
-        if installation.provider == "bitbucket" and not await bitbucket_run_origin_active(
-            session, run.id
+        if (
+            installation.provider == VcsProviderName.BITBUCKET
+            and not await bitbucket_run_origin_active(session, run.id)
         ):
             raise RunCancelled("installation_unavailable")
         if run.state != RunState.RUNNING:
@@ -543,7 +545,7 @@ class SqlAlchemyRunRepository:
                 Run.id == run_id,
                 active_origin_condition(),
                 or_(
-                    ProviderInstallation.provider != "bitbucket",
+                    ProviderInstallation.provider != VcsProviderName.BITBUCKET,
                     active_bitbucket_run_origin(),
                 ),
             )
@@ -566,7 +568,7 @@ class SqlAlchemyRunRepository:
                 repository_external_id=row[9],
                 repository_uuid=row[10],
             ),
-            base_ref=row[11] if row[7] == "bitbucket" else None,
+            base_ref=row[11] if row[7] == VcsProviderName.BITBUCKET else None,
         )
 
     async def get_run_conventions_input(self, run_id: UUID) -> RunConventionsInput | None:
@@ -748,7 +750,11 @@ class SqlAlchemyRunRepository:
         cost_usd: Decimal,
         provider: str,
     ) -> RunListItem:
-        if provider not in {"github", "gitlab", "bitbucket"}:
+        if provider not in {
+            VcsProviderName.GITHUB,
+            VcsProviderName.GITLAB,
+            VcsProviderName.BITBUCKET,
+        }:
             raise ValueError("unsupported repository provider")
         return RunListItem(
             id=run.id,
@@ -824,7 +830,11 @@ async def load_publication_diff_map(
     file_list_complete: bool = True,
     incomplete_reasons: tuple[IncompleteReason, ...] | None = None,
 ) -> DiffMap | None:
-    """Rebuild DiffMap/v1 from durable snapshots for publish bucketing and GitLab coords."""
+    """Rebuild DiffMap/v1 from durable snapshots for publish bucketing and GitLab coords.
+
+    ``diff_old_sha`` defaults to ``None`` when omitted (without ``context.build``
+    provenance, the rebuilt digest differs from ``context.build``).
+    """
     row = (
         await session.execute(
             select(
@@ -1230,7 +1240,7 @@ class SqlAlchemyReviewOutputRepository:
             raise ValueError("finalization requires a publication provider")
         diff_map = (
             await load_publication_diff_map(self._session, run_id)
-            if inline and provider in {"gitlab", "bitbucket"}
+            if inline and provider in {VcsProviderName.GITLAB, VcsProviderName.BITBUCKET}
             else None
         )
         findings = []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from app.modules.reviews.application.diff_map import DiffMap
+from app.modules.reviews.application.diff_map import DiffMap, VcsProviderName
 from app.modules.reviews.application.publication_coordinates import (
     enrich_bitbucket_publication_finding,
     enrich_gitlab_publication_finding,
@@ -36,9 +36,9 @@ def published_finding_from_row(
         finding_id=item.id,
         rule_link=item.rule_link,
     )
-    if provider == "bitbucket":
+    if provider == VcsProviderName.BITBUCKET:
         return enrich_bitbucket_publication_finding(diff_map, finding)
-    if provider != "gitlab":
+    if provider != VcsProviderName.GITLAB:
         return finding
     if diff_map is None:
         _LOGGER.warning(

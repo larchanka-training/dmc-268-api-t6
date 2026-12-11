@@ -124,11 +124,14 @@ def test_hunk_rows_carry_the_line_number_of_each_side() -> None:
     )
 
 
-def test_vcs_provider_name_maps_gitlab_installation_string() -> None:
+def test_vcs_provider_name_maps_known_and_rejects_unknown_strings() -> None:
     from app.modules.reviews.application.diff_map import vcs_provider_name
 
     assert vcs_provider_name("gitlab") is VcsProviderName.GITLAB
     assert vcs_provider_name("github") is VcsProviderName.GITHUB
+    assert vcs_provider_name("bitbucket") is VcsProviderName.BITBUCKET
+    with pytest.raises(ValueError, match="unsupported VCS provider"):
+        vcs_provider_name("gitea")
 
 
 def test_map_keeps_both_revisions_apart_from_the_policy_base() -> None:
