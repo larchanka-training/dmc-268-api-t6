@@ -34,7 +34,7 @@
 | Очередь: сообщение, consumer, топология | [SD §7](SYSTEM_DESIGN.md#7-очередь-rabbitmq), [PIPELINE §12](PIPELINE_SPEC.md#12-сообщения-очереди) |
 | Вызов GitHub API: токен, rate limit, сбои | [SD §8.3](SYSTEM_DESIGN.md#83-правила-работы-с-api), [PIPELINE §5.2](PIPELINE_SPEC.md#52-сбои-github) |
 | Новый метод порта или новый VCS-провайдер | [SD §8.1](SYSTEM_DESIGN.md#81-порт-vcsprovider-р-11), [CVS §9](CONTEXT_AND_VERIFICATION_SPEC.md#9-карта-diff-и-адаптеры-vcs) |
-| GitLab или Bitbucket | [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), [SD §8.5](SYSTEM_DESIGN.md#85-bitbucket-cloud-333), [CVS §9.5](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-целевой-контракт-отдельная-реализация), [PIPELINE §8.4](PIPELINE_SPEC.md#84-gitlab-mr-intake-169), [Bitbucket Cloud path (#333)](PIPELINE_SPEC.md#bitbucket-cloud-path-333) |
+| GitLab или Bitbucket | [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), [SD §8.5](SYSTEM_DESIGN.md#85-bitbucket-cloud-333), [CVS §9.5](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-профиль-координат-и-payload-97-171), [PIPELINE §8.4](PIPELINE_SPEC.md#84-gitlab-mr-intake-169), [Bitbucket Cloud path (#333)](PIPELINE_SPEC.md#bitbucket-cloud-path-333) |
 | Публикация ревью: идемпотентность, гонки, восстановление | [CVS §10](CONTEXT_AND_VERIFICATION_SPEC.md#10-write-back-неизменяемая-публикация-и-восстановление), [CVS §9.4](CONTEXT_AND_VERIFICATION_SPEC.md#94-github), [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107) |
 | Разрешение устаревших и исправленных review-тредов (VCS Thread Clean-up) | [CVS §10.2](CONTEXT_AND_VERIFICATION_SPEC.md#102-выполнение-и-гонки) |
 | Якорь находки, suggestion, карта diff | [CVS §9.3](CONTEXT_AND_VERIFICATION_SPEC.md#93-якорь-finding-диапазоны-и-suggestion), [CVS §9.2](CONTEXT_AND_VERIFICATION_SPEC.md#92-hunks-и-проход-по-строкам), [PIPELINE §10](PIPELINE_SPEC.md#10-якорь-находки-d6) |
@@ -184,7 +184,7 @@
 | ↳ [9.2. Hunks и проход по строкам](CONTEXT_AND_VERIFICATION_SPEC.md#92-hunks-и-проход-по-строкам) | Hunks и проход по строкам |
 | ↳ [9.3. Якорь finding, диапазоны и suggestion](CONTEXT_AND_VERIFICATION_SPEC.md#93-якорь-finding-диапазоны-и-suggestion) | Якорь finding, диапазоны, suggestion |
 | ↳ [9.4. GitHub](CONTEXT_AND_VERIFICATION_SPEC.md#94-github) | Публикация на GitHub |
-| ↳ [9.5. GitLab: целевой контракт, отдельная реализация](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-целевой-контракт-отдельная-реализация) | GitLab: целевой контракт |
+| ↳ [9.5. GitLab: профиль координат и payload (#97, #171)](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-профиль-координат-и-payload-97-171) | GitLab: профиль координат и payload; LEFT и receipts (#107) — целевые |
 | [10. Write-back: неизменяемая публикация и восстановление](CONTEXT_AND_VERIFICATION_SPEC.md#10-write-back-неизменяемая-публикация-и-восстановление) | Публикация; открывать подраздел по теме |
 | ↳ [10.1. Payload и идентичность](CONTEXT_AND_VERIFICATION_SPEC.md#101-payload-и-идентичность) | Canonical JSON и идентичность публикации |
 | ↳ [10.2. Выполнение и гонки](CONTEXT_AND_VERIFICATION_SPEC.md#102-выполнение-и-гонки) | Lease публикации, проверки перед POST, гонки, разрешение review-тредов |
