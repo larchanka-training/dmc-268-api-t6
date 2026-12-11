@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -49,6 +50,8 @@ from app.modules.reviews.application.verdict import (
 )
 
 RiskScore = Literal["High", "Medium", "Low"]
+
+_LOGGER = logging.getLogger(__name__)
 
 REVIEW_BODY_CHAR_BUDGET = 4000
 _ADDITIONAL_FINDINGS_HEADING = "## Additional findings"
@@ -448,6 +451,13 @@ def _classify_anchor(
         if isinstance(single, Anchor):
             updates: dict[str, object] = {"start_line": None}
             if finding.suggestion is not None:
+                _LOGGER.warning(
+                    "Dropped unrenderable suggestion after range collapse: "
+                    "reason=suggestion_unrenderable path=%s start_line=%d line=%d",
+                    finding.path,
+                    finding.start_line,
+                    finding.line,
+                )
                 updates["suggestion"] = None
             finding = finding.model_copy(update=updates)
             anchor = single

@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -308,7 +309,7 @@ def test_multiline_suggestion_uses_gitlab_span_syntax() -> None:
     assert "```suggestion\n" not in posts[0]["body"]
 
 
-def test_long_range_omits_applicable_suggestion_block() -> None:
+def test_long_range_omits_applicable_suggestion_block(caplog: pytest.LogCaptureFixture) -> None:
     posts: list[dict[str, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -332,10 +333,47 @@ def test_long_range_omits_applicable_suggestion_block() -> None:
         findings=(FINDING_LONG_RANGE,),
         findings_hash=HASH,
     )
-    _submit(respond, submission)
+    with caplog.at_level("WARNING"):
+        _submit(respond, submission)
 
     assert posts[0]["body"] == LONG_RANGE_INLINE_BODY
     assert "suggestion" not in posts[0]["body"].lower() or "```" not in posts[0]["body"]
+    logged = [r for r in caplog.records if "suggestion_unrenderable" in r.getMessage()]
+    assert len(logged) == 1
+
+
+def test_span_100_boundary_renders_suggestion_while_101_drops(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    boundary = replace(FINDING_LONG_RANGE, start_line=1, line=101)
+    posts: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == DISCUSSIONS:
+            posts.append(_json(request))
+            note_id = 701 if "position" not in posts[-1] else 601
+            return httpx.Response(201, json={"id": "disc", "notes": [{"id": note_id, "body": ""}]})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    submission = ReviewSubmission(
+        installation_id=17,
+        repository_full_name="group/project",
+        pr_number=7,
+        commit_sha=HEAD,
+        event="COMMENT",
+        body=BODY,
+        findings=(boundary,),
+        findings_hash=HASH,
+    )
+    with caplog.at_level("WARNING"):
+        _submit(respond, submission)
+
+    assert "```suggestion:-100+0\nreplacement\n```" in posts[0]["body"]
+    assert [r for r in caplog.records if "suggestion_unrenderable" in r.getMessage()] == []
 
 
 def test_posts_context_line_discussion_with_old_and_new_line() -> None:
