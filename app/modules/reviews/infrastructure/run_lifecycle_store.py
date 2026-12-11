@@ -26,6 +26,7 @@ from app.modules.reviews.application.check_runs import (
     is_summary_only_stop,
     summary_only_reason_of,
 )
+from app.modules.reviews.application.diff_map import VcsProviderName
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.handle_review_run import RunGuardSnapshot
 from app.modules.reviews.application.policy_errors import policy_error_detail
@@ -113,13 +114,13 @@ def _pointer_rows() -> Select[tuple[Run, CodeChange, Repository, ProviderInstall
         )
         .where(
             or_(
-                ProviderInstallation.provider == "github",
+                ProviderInstallation.provider == VcsProviderName.GITHUB,
                 and_(
-                    ProviderInstallation.provider == "gitlab",
+                    ProviderInstallation.provider == VcsProviderName.GITLAB,
                     gitlab.c.origin_provider_installation_id.is_not(None),
                 ),
                 and_(
-                    ProviderInstallation.provider == "bitbucket",
+                    ProviderInstallation.provider == VcsProviderName.BITBUCKET,
                     active_bitbucket_run_origin(),
                 ),
             )
@@ -135,7 +136,7 @@ async def _origin_active(
 ) -> bool:
     if not origin_active(run, repository, installation):
         return False
-    if installation.provider != "bitbucket":
+    if installation.provider != VcsProviderName.BITBUCKET:
         return True
     return (
         await session.scalar(
@@ -415,7 +416,7 @@ class SqlAlchemyRunLifecycleStore:
                 .where(
                     Run.id == run_id,
                     or_(
-                        ProviderInstallation.provider != "bitbucket",
+                        ProviderInstallation.provider != VcsProviderName.BITBUCKET,
                         active_bitbucket_run_origin(),
                     ),
                 )
@@ -618,12 +619,12 @@ class SqlAlchemyRunLifecycleStore:
                     BitbucketRunOrigin.run_id == run.id
                 )
             )
-            if provider == "bitbucket" and active
+            if provider == VcsProviderName.BITBUCKET and active
             else None
         )
         diff_map = (
             await load_publication_diff_map(self._session, run.id)
-            if plan is None and provider in {"gitlab", "bitbucket"}
+            if plan is None and provider in {VcsProviderName.GITLAB, VcsProviderName.BITBUCKET}
             else None
         )
         return PublishContext(
@@ -671,7 +672,9 @@ class SqlAlchemyRunLifecycleStore:
                     repository_external_id=repository.external_id,
                     repository_uuid=repository_uuid,
                 ),
-                base_ref=run.base_ref if installation.provider == "bitbucket" else None,
+                base_ref=run.base_ref
+                if installation.provider == VcsProviderName.BITBUCKET
+                else None,
             )
             if active
             else None,
@@ -797,7 +800,7 @@ class SqlAlchemyRunLifecycleStore:
             ProviderInstallation.deleted_at.is_not(None),
             Repository.installation_available.is_(False),
             and_(
-                ProviderInstallation.provider == "bitbucket",
+                ProviderInstallation.provider == VcsProviderName.BITBUCKET,
                 ~active_bitbucket_run_origin(),
             ),
         )

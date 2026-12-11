@@ -11,7 +11,6 @@ from app.modules.reviews.application.diff_map import (
     VcsProviderName,
     build_diff_map_from_facts,
     derive_incomplete_reasons,
-    vcs_provider_name,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.run_coverage import snapshot_vcs_file
@@ -25,14 +24,11 @@ def diff_map_from_snapshots(
     base_sha: str,
     diff_old_sha: str | None,
     snapshots: Sequence[DiffSnapshot],
-    provider: VcsProviderName | str = VcsProviderName.GITHUB,
+    provider: VcsProviderName = VcsProviderName.GITHUB,
     file_list_complete: bool = True,
     incomplete_reasons: tuple[IncompleteReason, ...] | None = None,
 ) -> DiffMap:
     """Build the same DiffMap shape as context.build, without live VCS calls."""
-    vcs_provider = (
-        provider if isinstance(provider, VcsProviderName) else vcs_provider_name(provider)
-    )
     if incomplete_reasons is not None:
         reasons = incomplete_reasons
     else:
@@ -43,7 +39,7 @@ def diff_map_from_snapshots(
         )
     return build_diff_map_from_facts(
         files=tuple(snapshot_vcs_file(item) for item in snapshots),
-        provider=vcs_provider,
+        provider=provider,
         repository_id=repository_id,
         code_change_number=code_change_number,
         policy_base_sha=base_sha,
