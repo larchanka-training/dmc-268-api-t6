@@ -40,6 +40,7 @@ from app.modules.code_index.application.index_store import IndexedFile
 from app.modules.code_index.application.leader_tasks import (
     CollectIndexGarbage,
     ConvergeIndexes,
+    PurgeUnusedIndexes,
 )
 from app.modules.code_index.application.maintenance import (
     DisarmCandidate,
@@ -47,7 +48,7 @@ from app.modules.code_index.application.maintenance import (
     WakeRequest,
 )
 from app.modules.code_index.application.ports import IndexedRepository
-from app.modules.code_index.domain.enums import PurgeReason
+from app.modules.code_index.domain.enums import IndexStatus, PurgeReason
 from app.modules.code_index.infrastructure.index_refresh import SqlAlchemyIndexRefreshUnitOfWork
 from app.modules.code_index.infrastructure.index_store import SqlAlchemyCodeIndexStore
 from app.modules.code_index.infrastructure.maintenance import (
@@ -302,6 +303,54 @@ def test_one_gc_run_revokes_an_expired_lease_and_deletes_the_rows_of_its_attempt
     asyncio.run(scenario())
 
 
+@pytest.mark.integration
+def test_purge_unused_indexes_purges_ttl_candidates_and_gc_leaves_zero_rows(
+    fleet: _Fleet,
+) -> None:
+    async def scenario() -> None:
+        index = fleet.index
+        old_ready, purged, old_empty, failed, fresh = fleet.ids
+        for repository_id in fleet.ids:
+            await _enable(index, repository_id)
+        await _build(index, old_ready, C1, _module("aa01", 1), _importer("ab01", 1))
+        await _build(index, fresh, C1, _module("ba01", 1), _importer("bb01", 1))
+        await _purge(index, purged, PurgeReason.DISABLED)
+        fence = await _claim(index, failed)
+        await _mark_failed(index, failed, fence, "limit_exceeded:edges")
+        await CollectIndexGarbage(
+            uow=partial(SqlAlchemyCodeIndexMaintenanceUnitOfWork, index.factory), batch_rows=100
+        ).run(10.0)
+        for repository_id in (old_ready, purged, old_empty, failed):
+            await _unused_for_31_days(index, repository_id)
+
+        assert (
+            await PurgeUnusedIndexes(
+                uow=partial(SqlAlchemyCodeIndexMaintenanceUnitOfWork, index.factory),
+                unused_for=_TTL,
+            ).run(10.0)
+            is False
+        )
+        assert await _state_row(index, old_ready) == (2, "empty", "ttl", False)
+        assert await _state_row(index, old_empty) == (2, "empty", "ttl", False)
+        assert await _state_row(index, purged) == (2, "empty", "disabled", False)
+        failed_state = await _state(index, failed)
+        assert failed_state is not None and failed_state.status is IndexStatus.FAILED
+        assert await _state_row(index, fresh) == (1, "ready", None, True)
+
+        assert (
+            await CollectIndexGarbage(
+                uow=partial(SqlAlchemyCodeIndexMaintenanceUnitOfWork, index.factory), batch_rows=100
+            ).run(10.0)
+            is False
+        )
+        assert await _raw_and_visible(index, old_ready) == ((0, 0, 0, 0), (0, 0, 0, 0))
+        assert await _raw_and_visible(index, old_empty) == ((0, 0, 0, 0), (0, 0, 0, 0))
+        assert await _raw_and_visible(index, fresh) == ((2, 2, 2, 2), (2, 2, 2, 2))
+        assert await _with_garbage(index) == []
+
+    asyncio.run(scenario())
+
+
 # The wake-up and converge listings (#143).
 
 
@@ -407,8 +456,8 @@ def test_heads_list_live_indexes_of_enabled_available_github_repositories(
 ) -> None:
     async def scenario() -> None:
         index = fleet.index
-        repositories = await _github_repositories(index, *range(301, 309))
-        empty, rag_off, unavailable, deleted, gitlab, purged, failed, ready = repositories
+        repositories = await _github_repositories(index, *range(301, 310))
+        empty, rag_off, unavailable, deleted, gitlab, purged, ttl, failed, ready = repositories
         for repository in repositories:
             await _enable(index, repository.repository_id)
         await _build(index, ready.repository_id, C1, _module("aa01", 1))
@@ -417,6 +466,7 @@ def test_heads_list_live_indexes_of_enabled_available_github_repositories(
         await _execute(index, _DELETED, deleted.repository_id)
         await _execute(index, _GITLAB, gitlab.repository_id)
         await _purge(index, purged.repository_id, PurgeReason.REMOVED)
+        await _purge(index, ttl.repository_id, PurgeReason.TTL)
         fence = await _claim(index, failed.repository_id)
         await _mark_failed(index, failed.repository_id, fence, "archive_unsafe")
 
