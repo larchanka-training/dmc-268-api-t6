@@ -658,6 +658,33 @@ def test_a_review_directory_that_is_not_a_directory_is_a_policy_error() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("code", "retry_after"),
+    [
+        (PolicyErrorCode.FETCH_TRANSIENT, None),
+        (PolicyErrorCode.FETCH_TRANSIENT, timedelta(seconds=90)),
+        (PolicyErrorCode.RATE_LIMITED, timedelta(seconds=120)),
+    ],
+)
+def test_a_retryable_policy_error_releases_as_transient_with_retry_after(
+    code: PolicyErrorCode, retry_after: timedelta | None
+) -> None:
+    world = _world(state=_state())
+    world.source.errors["rules_document"] = PolicyError(
+        code, "temporary policy failure", retry_after=retry_after
+    )
+
+    outcome = world.run()
+
+    assert (outcome.status, outcome.error_code, outcome.retry_after) == (
+        BuildStatus.TRANSIENT,
+        code.value,
+        retry_after,
+    )
+    assert world.store.releases == [code.value]
+    assert world.store.failures == []
+
+
 def test_the_ignore_policy_of_head_excludes_its_paths() -> None:
     rules = b"```review-ignore\napp/views.py\n```\n"
     world = _world({**_TREE, _RULES: rules})
