@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -28,6 +29,7 @@ from app.modules.code_index.application.index_store import (
 from app.modules.code_index.application.ports import IndexedRepository
 from app.modules.code_index.domain.enums import IndexStatus, PurgeReason
 from app.modules.code_index.domain.limits import IndexLimits
+from app.modules.code_index.infrastructure.index_store import SqlAlchemyCodeIndexStore
 from app.modules.code_index.infrastructure.repository_reader import (
     SqlAlchemyIndexRepositoryReader,
 )
@@ -933,3 +935,58 @@ def test_two_live_builds_of_one_workspace_never_commit_over_its_quota(
         assert 2 * per_file <= admission.repository_storage_bytes
 
     _run(database, scenario, parser=acting)
+
+
+@pytest.mark.integration
+def test_cancellation_mid_sql_write_rolls_back_batch_before_abandon(
+    database: _Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling BuildRepositoryIndex mid-write rolls back uow before _abandon (#245 ch.4c)."""
+    in_sql_write = asyncio.Event()
+    original_replace_file = SqlAlchemyCodeIndexStore.replace_file
+    calls = 0
+
+    async def pause_after_first_flush(
+        store: SqlAlchemyCodeIndexStore, *args: Any, **kwargs: Any
+    ) -> Any:
+        nonlocal calls
+        result = await original_replace_file(store, *args, **kwargs)
+        calls += 1
+        if calls == 1:
+            in_sql_write.set()
+            await asyncio.Event().wait()
+        return result
+
+    monkeypatch.setattr(SqlAlchemyCodeIndexStore, "replace_file", pause_after_first_flush)
+
+    async def scenario(indexer: Indexer) -> None:
+        await indexer.enable(database.a)
+        indexer.branch.push(_PACKAGE)
+        build_task = asyncio.create_task(indexer.build(database.a))
+        try:
+            await asyncio.wait_for(in_sql_write.wait(), 30)
+            assert await _raw_rows(database, database.a) == (0, 0, 0, 0)
+            build_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await build_task
+        finally:
+            if not build_task.done():
+                build_task.cancel()
+                await asyncio.gather(build_task, return_exceptions=True)
+
+        assert await _raw_rows(database, database.a) == (0, 0, 0, 0)
+        state = await indexer.state(database.a)
+        assert (
+            state.lease_expires_at,
+            state.pending_bytes,
+            state.stored_bytes,
+            state.last_error_code,
+        ) == (None, 0, 0, None)
+        async with database.factory() as session:
+            lease_token = await session.scalar(
+                text("SELECT lease_token FROM code_index_states WHERE repository_id = :id"),
+                {"id": database.a},
+            )
+        assert lease_token is None
+
+    _run(database, scenario)
