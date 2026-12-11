@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
+from uuid import UUID
 
 from app.modules.auth.application.scope import AuthScope
 from app.modules.reviews.application.handle_review_run import FAST_RUN_COST_LIMIT
@@ -87,6 +88,7 @@ class MetricsDay:
 
 @dataclass(frozen=True)
 class WorkspaceDailyBudget:
+    id: UUID
     name: str
     daily_budget_usd: Decimal
     spent_today_usd: Decimal
@@ -123,6 +125,7 @@ class DayAggregate:
 
 @dataclass(frozen=True)
 class WorkspaceSpend:
+    id: UUID
     name: str
     daily_budget_usd: Decimal
     spent_today_usd: Decimal
@@ -240,6 +243,7 @@ def _series(start: date, end: date, days: tuple[DayAggregate, ...]) -> tuple[Met
 
 def _workspace(item: WorkspaceSpend) -> WorkspaceDailyBudget:
     return WorkspaceDailyBudget(
+        id=item.id,
         name=item.name,
         daily_budget_usd=item.daily_budget_usd,
         spent_today_usd=item.spent_today_usd,

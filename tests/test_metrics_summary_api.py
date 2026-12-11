@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from uuid import UUID
 
 from app.bootstrap.reviews_api import get_metrics_summary
 from app.main import app
@@ -18,6 +19,7 @@ from tests.portal_test_client import authenticated_test_client as TestClient
 
 _EMPTY_SEVERITY = FindingsBySeverity(critical=0, high=0, medium=0, low=0, info=0)
 _EMPTY_CATEGORY = FindingsByCategory(security=0, correctness=0, performance=0, readability=0)
+_WORKSPACE_ID = UUID("00000000-0000-4000-8000-0000000000aa")
 
 
 class _Summary:
@@ -62,6 +64,7 @@ def test_metrics_summary_returns_the_camel_case_body() -> None:
         ),
         workspaces=(
             WorkspaceDailyBudget(
+                id=_WORKSPACE_ID,
                 name="alpha",
                 daily_budget_usd=Decimal("1"),
                 spent_today_usd=Decimal("0.5"),
@@ -124,6 +127,7 @@ def test_metrics_summary_returns_the_camel_case_body() -> None:
         ],
         "workspaces": [
             {
+                "id": "00000000-0000-4000-8000-0000000000aa",
                 "name": "alpha",
                 "dailyBudgetUsd": 1.0,
                 "spentTodayUsd": 0.5,

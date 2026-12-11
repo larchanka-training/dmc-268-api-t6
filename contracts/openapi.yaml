@@ -3045,8 +3045,12 @@ components:
       additionalProperties: false
     WorkspaceDailyBudget:
       type: object
-      required: [name, dailyBudgetUsd, spentTodayUsd, paused]
+      required: [id, name, dailyBudgetUsd, spentTodayUsd, paused]
       properties:
+        id:
+          type: string
+          format: uuid
+          description: Workspace id, the same value as `workspaces[].id` on `GET /api/auth/me`.
         name:
           type: string
         dailyBudgetUsd:
