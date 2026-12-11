@@ -1357,7 +1357,9 @@ def test_archive_handles_301_then_302_to_codeload() -> None:
         "//evil.com/repositories/101",
         "/pulls/1",
         "/repos/octo/repo/../../pulls/1",
+        "https://api.github.com/repos/octo/repo/../other/x",
         "/repos/octo/%2e%2e/pulls/1",
+        "https://api.github.com/repos/octo%2Fpulls/1",
         "https://api.github.com/repositories/101#frag",
     ],
     ids=[
@@ -1369,7 +1371,9 @@ def test_archive_handles_301_then_302_to_codeload() -> None:
         "scheme-relative-host",
         "non-repo-path",
         "dot-dot",
+        "absolute-dot-dot",
         "encoded-dot-dot",
+        "encoded-slash-in-owner",
         "fragment",
     ],
 )

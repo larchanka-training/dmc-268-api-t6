@@ -35,6 +35,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -227,8 +228,8 @@ def _effective_port(url: httpx.URL) -> int | None:
     return {"https": 443, "http": 80}.get(url.scheme)
 
 
-def _has_dot_or_encoded_dot_segment(raw_path: bytes) -> bool:
-    for segment in raw_path.decode("latin-1").split("/"):
+def _has_dot_or_encoded_dot_segment(raw_path: str) -> bool:
+    for segment in raw_path.split("/"):
         normalized = segment.casefold().replace("%2e", ".")
         if normalized in {".", ".."}:
             return True
@@ -237,18 +238,24 @@ def _has_dot_or_encoded_dot_segment(raw_path: bytes) -> bool:
 
 def _repository_redirect(base_url: httpx.URL, location: str | None) -> tuple[str, httpx.URL] | None:
     """Same-origin repository target of a 301 rename redirect, or None if unsafe/invalid."""
-    if not location:
+    if not location or not location.isascii() or "#" in location or "\\" in location:
+        return None
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in location):
+        return None
+    raw = urlsplit(location)
+    if not raw.path.startswith("/") or _has_dot_or_encoded_dot_segment(raw.path):
         return None
     try:
         parsed = httpx.URL(location)
     except httpx.InvalidURL:
         return None
-    if parsed.fragment or _has_dot_or_encoded_dot_segment(parsed.raw_path):
+    raw_path_bytes = raw.path.encode("ascii")
+    if parsed.raw_path != raw_path_bytes:
         return None
     if parsed.is_relative_url:
-        if parsed.scheme or parsed.netloc or not parsed.raw_path.startswith(b"/"):
+        if raw.scheme or raw.netloc or parsed.scheme or parsed.netloc or location.startswith("//"):
             return None
-        resolved = base_url.copy_with(raw_path=parsed.raw_path, query=parsed.query)
+        resolved = base_url.copy_with(raw_path=raw_path_bytes, query=parsed.query)
     else:
         if (
             parsed.scheme != base_url.scheme
@@ -259,7 +266,7 @@ def _repository_redirect(base_url: httpx.URL, location: str | None) -> tuple[str
             return None
         resolved = parsed
     base_prefix = base_url.path.rstrip("/")
-    path = resolved.path
+    path = raw.path
     if base_prefix:
         if not path.startswith(base_prefix + "/"):
             return None
