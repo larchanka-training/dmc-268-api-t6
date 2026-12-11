@@ -1099,6 +1099,58 @@ paths:
             image/svg+xml:
               schema:
                 type: string
+  /api/badges/github/{owner}/{repo}/pulls/{number}.svg:
+    get:
+      operationId: getGithubPullRequestBadge
+      tags: [badges]
+      summary: The status of one GitHub pull request's latest review as an SVG image
+      description: |
+        Public, for a pull request description. It shows the verdict of the last run that
+        succeeded (by finish time) of this pull request, not of the repository. `clean` is
+        "passed", `attention` is "attention", `blocking` is "blocking". The repository must be
+        connected through the GitHub App and stored as public, confirmed within the last 72
+        hours, the same rule as `GET /api/badges/github/{owner}/{repo}.svg`.
+
+        One neutral "no data" answer, with the same status, type, headers and body as that
+        badge, covers every other case: an unknown, private or unconfirmed repository, a pull
+        request number below 1, no succeeded run of this pull request, a run without a verdict,
+        a name GitHub cannot have, and an API started without its database. The pull request
+        number does not appear in the SVG. Nothing from the address reaches the markup.
+      x-service: portal-api
+      x-issue: "#455"
+      security: []
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: number
+          in: path
+          required: true
+          description: The pull request number, before the `.svg` suffix of the path.
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: The badge, with `<title>` and `aria-label` as its text alternative.
+          headers:
+            Cache-Control:
+              description: >-
+                Nothing is cached on the application side, so a new verdict reaches the badge within
+                this time.
+              schema:
+                type: string
+                const: public, max-age=300
+          content:
+            image/svg+xml:
+              schema:
+                type: string
   /api/agent/instructions:
     get:
       operationId: getAgentInstructions
@@ -1539,7 +1591,8 @@ components:
         while the run is `running`. T8 atomically writes `review.publish_start`, changes the state
         to `publishing`, renews the lease, and notifies subscribers; the queue publish follows
         commit. `github.publish_review`, `gitlab.publish_review`, or `bitbucket.publish_review`
-        follows in `publishing`. Historical traces can have `llm.verify` and final
+        follows in `publishing`. `github.pr_description_badge` records the pull request
+        description badge after publication succeeds. Historical traces can have `llm.verify` and final
         `review.postprocess` at T8 without `review.finalize` or `review.publish_start`
         (docs/PIPELINE_SPEC.md §2).
       enum: [queued, running, publishing, succeeded, failed, cancelled, skipped]
@@ -2018,7 +2071,8 @@ components:
             `policy.load`, `vcs.fetch_diff`, `context.build`, `context.rag`,
             `llm.repo_conventions`, `llm.call`, `llm.result_cache`, `llm.review_output`,
             `review.finalize`, `review.publish_start`, `github.publish_review`,
-            `gitlab.publish_review`, and `bitbucket.publish_review`. Snapshot runs also write
+            `github.pr_description_badge`, `gitlab.publish_review`, and `bitbucket.publish_review`.
+            Snapshot runs also write
             `review.postprocess`, `llm.verify`, and `context.manifest`. The candidate
             `review.postprocess` precedes verifier `llm.verify`; `review.finalize` precedes T8,
             and `review.publish_start` is the T8 marker. A `context.manifest` step precedes each
@@ -2351,6 +2405,7 @@ components:
         - severityThreshold
         - installationAvailable
         - ragEnabled
+        - prDescriptionBadge
         - ragIndex
       properties:
         id:
@@ -2407,6 +2462,13 @@ components:
             Whether reviews of the repository may use the RAG code index (#145). Like `enabled`,
             the stored preference AND `installationAvailable`; the preference is false by default
             and repository onboarding never turns it on.
+        prDescriptionBadge:
+          type: boolean
+          description: >-
+            Whether a published GitHub review inserts one badge at the start of the pull request
+            description (#455). The stored preference, false by default; onboarding never turns
+            it on. Unlike `ragEnabled` it is not combined with `installationAvailable`. A private
+            repository or one whose visibility is unknown still gets no edit.
         ragIndex:
           $ref: "#/components/schemas/RagIndex"
           readOnly: true
@@ -2452,6 +2514,11 @@ components:
           description: >-
             Stores the RAG preference; the response's `ragEnabled` is it AND
             `installationAvailable`.
+        prDescriptionBadge:
+          type: boolean
+          description: >-
+            Stores the preference for a badge in the pull request description. The response
+            returns the same stored value.
       additionalProperties: false
     LatestRun:
       type: object

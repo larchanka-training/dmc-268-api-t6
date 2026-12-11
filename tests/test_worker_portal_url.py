@@ -50,6 +50,7 @@ def test_worker_settings_has_no_portal_url_when_unset_or_empty(portal_env: dict[
     )
 
     assert settings.portal_url is None
+    assert settings.api_public_url is None
 
 
 _BASE_ENV = {
@@ -167,3 +168,20 @@ def test_worker_settings_do_not_echo_a_credential_bearing_portal_url(portal_url:
     diagnostic = "".join(format_exception(raised.value))
     assert "do-not-log-this" not in diagnostic
     assert portal_url not in diagnostic
+
+
+def test_worker_settings_stores_a_valid_api_public_url() -> None:
+    settings = WorkerSettings.from_environment({**_BASE_ENV, "API_PUBLIC_URL": "https://api.test/"})
+
+    assert settings.api_public_url == "https://api.test/"
+
+
+def test_worker_settings_rejects_a_malformed_api_public_url_without_echoing_it() -> None:
+    value = "https://alice:do-not-log-this@api.test"
+
+    with pytest.raises(RuntimeError, match="API_PUBLIC_URL") as raised:
+        WorkerSettings.from_environment({**_BASE_ENV, "API_PUBLIC_URL": value})
+
+    assert value not in str(raised.value)
+    diagnostic = "".join(format_exception(raised.value))
+    assert "do-not-log-this" not in diagnostic

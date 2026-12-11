@@ -6,8 +6,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response
 
-from app.bootstrap.reviews_api import get_repository_badge
-from app.modules.reviews.application.repository_badge import BadgeStatus, GetRepositoryBadge
+from app.bootstrap.reviews_api import get_pull_request_badge, get_repository_badge
+from app.modules.reviews.application.repository_badge import (
+    BadgeStatus,
+    GetPullRequestBadge,
+    GetRepositoryBadge,
+)
 
 # Recorded in contracts/openapi.yaml: no cache sits on the application side, so a new verdict
 # reaches the README through GitHub's image proxy within this time.
@@ -61,7 +65,29 @@ async def get_github_repository_badge(
     repo: str,
     use_case: Annotated[GetRepositoryBadge, Depends(get_repository_badge)],
 ) -> Response:
-    status = await use_case.execute(owner, repo)
+    return _response(await use_case.execute(owner, repo))
+
+
+@badge_router.get(
+    "/github/{owner}/{repo}/pulls/{number}.svg",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "The badge; the same neutral one for every case without a status",
+            "content": {"image/svg+xml": {}},
+        }
+    },
+)
+async def get_github_pull_request_badge(
+    owner: str,
+    repo: str,
+    number: int,
+    use_case: Annotated[GetPullRequestBadge, Depends(get_pull_request_badge)],
+) -> Response:
+    return _response(await use_case.execute(owner, repo, number))
+
+
+def _response(status: BadgeStatus) -> Response:
     return Response(
         content=_BADGES[status],
         media_type="image/svg+xml",

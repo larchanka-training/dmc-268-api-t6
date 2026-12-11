@@ -18,6 +18,7 @@ PUBLIC_AUTH = {
     ("post", "/api/auth/refresh"),
     ("post", "/api/auth/logout"),
     ("get", "/api/badges/github/{owner}/{repo}.svg"),
+    ("get", "/api/badges/github/{owner}/{repo}/pulls/{number}.svg"),
     ("post", "/api/agent/device/start"),
     ("post", "/api/agent/device/poll"),
     ("get", "/api/agent/instructions"),

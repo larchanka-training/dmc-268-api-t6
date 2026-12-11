@@ -268,6 +268,7 @@ REPOSITORY = RepositorySettings(
     installation_available=True,
     rag_enabled=False,
     rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
+    pr_description_badge=False,
 )
 
 
@@ -834,6 +835,41 @@ def _contract_mismatches(
     return mismatches
 
 
+# The API already returns these fields (#455). ui main's Zod schema, and therefore the
+# honest snapshot at UI_CONTRACT_COMMIT, does not. The mirror compares the rest. When a UI
+# commit adds the field, regenerate the snapshot and delete the name here.
+_API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
+    "Repository": frozenset({"prDescriptionBadge"}),
+    "RepositoryUpdate": frozenset({"prDescriptionBadge"}),
+}
+
+
+def _spec_shared_with_the_ui_snapshot(component: str, schema: Mapping[str, Any]) -> dict[str, Any]:
+    pending = _API_FIELDS_BEFORE_UI_SNAPSHOT.get(component, frozenset())
+    copied = copy.deepcopy(dict(schema))
+    if not pending:
+        return copied
+    properties = copied.get("properties")
+    if isinstance(properties, dict):
+        for name in pending:
+            properties.pop(name, None)
+    required = copied.get("required")
+    if isinstance(required, list):
+        copied["required"] = [name for name in required if name not in pending]
+    return copied
+
+
+def test_pr_description_badge_is_not_in_the_ui_snapshot_yet() -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    for component, zod_name in (
+        ("Repository", "repository"),
+        ("RepositoryUpdate", "repositoryUpdate"),
+    ):
+        assert "prDescriptionBadge" in spec[component]["properties"]
+        assert "prDescriptionBadge" not in zod[zod_name]["properties"]
+
+
 def test_ui_zod_snapshot_covers_the_shared_dtos() -> None:
     assert _generated_schemas().keys() == UI_ZOD_COMPONENTS.keys()
     assert len(UI_ZOD_COMPONENTS) >= 12
@@ -852,7 +888,10 @@ def test_component_schemas_mirror_the_ui_zod_contract(zod_name: str, component: 
     components = _components()
 
     mismatches = _contract_mismatches(
-        components[component], _generated_schemas()[zod_name], components, component
+        _spec_shared_with_the_ui_snapshot(component, components[component]),
+        _generated_schemas()[zod_name],
+        components,
+        component,
     )
 
     assert mismatches == []
@@ -986,7 +1025,10 @@ def test_contract_mirror_catches_a_corrupted_spec(
     zod_name = next(name for name, parent in UI_ZOD_COMPONENTS.items() if parent == root)
 
     mismatches = _contract_mismatches(
-        components[root], _generated_schemas()[zod_name], components, root
+        _spec_shared_with_the_ui_snapshot(root, components[root]),
+        _generated_schemas()[zod_name],
+        components,
+        root,
     )
 
     assert any(mismatch.startswith(f"{path}:") for mismatch in mismatches), mismatches
@@ -1255,8 +1297,12 @@ def test_published_rag_index_validates_against_the_spec_and_the_ui_zod_schema(
         "symbolCount": 340,
         "lastErrorCode": "github_rate_limited",
     }
-    _validator_for("get", "/api/repos/{repo_id}", "200").validate(response.json())
-    Draft202012Validator(_generated_schemas()["repository"]).validate(response.json())
+    body = response.json()
+    _validator_for("get", "/api/repos/{repo_id}", "200").validate(body)
+    # The UI snapshot does not know prDescriptionBadge yet; the rest of the body still matches.
+    assert isinstance(body["prDescriptionBadge"], bool)
+    ui_body = {key: value for key, value in body.items() if key != "prDescriptionBadge"}
+    Draft202012Validator(_generated_schemas()["repository"]).validate(ui_body)
 
 
 @pytest.mark.parametrize(
@@ -1304,6 +1350,7 @@ def test_browser_contract_documents_auth_configuration_and_provider_failures() -
                 # Static public reads need no auth configuration.
                 if method in HTTP_METHODS and path not in {
                     "/api/badges/github/{owner}/{repo}.svg",
+                    "/api/badges/github/{owner}/{repo}/pulls/{number}.svg",
                     "/api/agent/instructions",
                 }:
                     assert "503" in operation["responses"], (method, path)

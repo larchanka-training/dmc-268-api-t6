@@ -44,6 +44,7 @@ def test_compose_worker_process_wires_subprocess_source_parser(monkeypatch: Any)
         github_private_key="unused",
         github_api_url="https://api.github.test",
         portal_url="https://portal.test/",
+        api_public_url=None,
     )
     github = worker.GitHubAdapters(
         vcs=cast(Any, object()),

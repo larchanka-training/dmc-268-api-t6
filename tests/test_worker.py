@@ -642,6 +642,7 @@ def test_compose_worker_passes_portal_run_url_to_store_review_output(
         github_private_key="unused",
         github_api_url="https://api.github.test",
         portal_url="https://portal.test/",
+        api_public_url=None,
     )
     github = worker.GitHubAdapters(
         vcs=cast(Any, object()),
