@@ -36,6 +36,7 @@ from review.scripts.eval_provenance import (
 from review.scripts.eval_replay import ReplayError, format_console, nonpublishable_case_ids, replay
 from review.scripts.rag_snapshot import build_case_snapshot, render_snapshot
 from tests.eval_live_fakes import settings as rag_settings
+from tests.eval_replay_fakes import finding, fixture_root, record, review_output
 from tests.test_eval_live_rag import (
     CASES,
     rag_root,
@@ -47,77 +48,6 @@ from tests.test_eval_live_rag import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATASET_ROOT = REPO_ROOT / "test-prs-dataset"
 SCRIPT = REPO_ROOT / "review" / "scripts" / "eval_replay.py"
-
-
-def finding() -> dict[str, Any]:
-    return {
-        "path": "app/authorization.py",
-        "line": 3,
-        "start_line": None,
-        "severity": "critical",
-        "category": "security",
-        "title": "Authorization check is bypassed",
-        "body": "The permission check does not protect this path.",
-        "suggestion": None,
-        "confidence": 0.9,
-        "rule_name": None,
-    }
-
-
-def review_output(*, findings: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    return {
-        "findings": [] if findings is None else findings,
-        "summary": {
-            "problem": "Authorization is incomplete.",
-            "done_well": "The handler is readable.",
-            "effort": "small",
-        },
-    }
-
-
-def fixture_root(tmp_path: Path, case_ids: tuple[str, ...] = ("SEC-01",)) -> Path:
-    root = tmp_path / "dataset"
-    for case_id in case_ids:
-        shutil.copytree(DATASET_ROOT / "cases" / case_id, root / "cases" / case_id)
-    (root / "responses").mkdir(parents=True)
-    return root
-
-
-def record(root: Path, responses: dict[str, object]) -> None:
-    for case_id, body in responses.items():
-        (root / "responses" / f"{case_id}.json").write_text(json.dumps(body), encoding="utf-8")
-    static_inputs = static_input_paths(
-        "review/prompts/review.system.v1.md", rule_json_paths(REPO_ROOT)
-    )
-    records = [
-        (case_dir, json.loads((case_dir / "case.json").read_text()))
-        for case_dir in sorted((root / "cases").iterdir())
-    ]
-    manifest = {
-        "schema_version": 1,
-        "model_id": "test-model",
-        "prompt_path": "review/prompts/review.system.v1.md",
-        "prompt_sha": "a" * 64,
-        "prompt_version": "v1",
-        "static_inputs": static_inputs,
-        "static_digest": digest_files(REPO_ROOT, static_inputs),
-        "corpus_digest": digest_files(root, corpus_input_paths(root, records)),
-        "run_metadata": {
-            "recorded_at": "2026-09-29T00:00:00Z",
-            "baseline_publishable": True,
-            "nonpublishable_case_ids": [],
-            "cases": {
-                case_id: {
-                    "first_call": "answer",
-                    "gateway_status": "accepted",
-                    "paid_metadata_error": False,
-                }
-                for case_id in responses
-            },
-        },
-        "responses": {case_id: f"responses/{case_id}.json" for case_id in responses},
-    }
-    (root / "responses" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -315,6 +245,23 @@ def test_replay_scores_valid_responses_and_preserves_provenance(tmp_path: Path) 
     report = replay(root)
 
     assert report["schema_version"] == 1
+    assert report["false_positive_rate"] == {
+        "method": "clean_case",
+        "flagged": 0,
+        "interpretable_negative_cases": 1,
+        "uninterpretable_negative_cases": 0,
+        "rate": 0.0,
+    }
+    assert report["review_time"]["source"] == "eval_capture"
+    assert report["review_time"]["mean_ms"] is None
+    assert report["review_time"]["total_ms"] == 0
+    assert report["review_time"]["cases"] == 0
+    assert "succeededAverageDurationSeconds" not in format_console(report)
+    assert "Clean-case FPR: 0.0% (0/1) method=clean_case" in format_console(report).splitlines()
+    assert (
+        "Mean review time: undefined (0/0) source=eval_capture"
+        in format_console(report).splitlines()
+    )
     manifest = json.loads((root / "responses/manifest.json").read_text())
     assert report["provenance"] == {
         "model_id": "test-model",
@@ -1571,6 +1518,20 @@ def test_replay_of_a_recorded_rag_capture_reproduces_it_without_a_warning(
     assert report["provenance"]["run_metadata"]["rag_arm"] == arm
     assert report["provenance"]["run_metadata"] == manifest["run_metadata"]
     assert "RAG arm: " + arm in format_console(report).splitlines()
+    latencies = manifest["run_metadata"]["latency_ms"]
+    assert report["review_time"]["source"] == "eval_capture"
+    assert report["review_time"]["unit"] == "ms"
+    assert report["review_time"]["cases"] == len(latencies)
+    assert report["review_time"]["total_ms"] == sum(latencies.values())
+    assert report["review_time"]["mean_ms"] == sum(latencies.values()) / len(latencies)
+    assert "review_time" not in report["gateway_normalized"]
+    assert report["gateway_normalized"]["false_positive_rate"]["method"] == "clean_case"
+    total_ms = sum(latencies.values())
+    case_count = len(latencies)
+    assert (
+        f"Mean review time: {total_ms / case_count:.1f} ms ({total_ms}/{case_count}) "
+        "source=eval_capture"
+    ) in format_console(report).splitlines()
 
 
 def test_replay_of_a_capture_whose_rag_slot_the_gateway_fitted_away_reproduces_it(
@@ -1881,6 +1842,18 @@ def test_replaying_the_main_baseline_asks_for_no_rag_code_and_adds_no_rag_field(
     assert set(report["warnings"]) <= {
         "Static input digest mismatch; refresh the complete baseline"
     }
+    assert report["review_time"]["source"] == "eval_capture"
+    assert report["review_time"]["mean_ms"] is None
+    assert report["review_time"]["total_ms"] == 0
+    assert report["review_time"]["cases"] == 0
+    assert report["false_positive_rate"]["method"] == "clean_case"
+    console = format_console(report)
+    assert any(
+        line.startswith("Clean-case FPR:") and "method=clean_case" in line
+        for line in console.splitlines()
+    )
+    assert "Mean review time: undefined (0/0) source=eval_capture" in console.splitlines()
+    assert "succeededAverageDurationSeconds" not in console
 
 
 @pytest.mark.parametrize("budget", [0, -5, 1.5, "100", True, None])
