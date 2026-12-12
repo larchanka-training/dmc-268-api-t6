@@ -148,6 +148,7 @@ def _settings() -> worker.WorkerSettings:
         github_private_key="unused",
         github_api_url="https://api.github.test",
         portal_url=None,
+        api_public_url=None,
     )
 
 

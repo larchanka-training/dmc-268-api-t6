@@ -260,12 +260,26 @@ class GitLabReviews:
         return result
 
 
+class DescriptionBadges:
+    """Records the runs offered a description badge, and can fail after the review is stored."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.runs: list[UUID] = []
+        self.error = error
+
+    async def execute(self, run_id: UUID) -> None:
+        self.runs.append(run_id)
+        if self.error is not None:
+            raise self.error
+
+
 def run(
     store: Store,
     reviews: Reviews | None,
     sleeps: list[float] | None = None,
     gitlab: GitLabReviews | None = None,
     pointer: ReviewPublishPointer = POINTER,
+    badges: DescriptionBadges | None = None,
 ) -> tuple[Trace, CheckRuns]:
     trace, check_runs = Trace(), CheckRuns()
     pauses = sleeps if sleeps is not None else []
@@ -276,6 +290,8 @@ def run(
     publisher_kwargs: dict[str, Any] = {}
     if gitlab is not None:
         publisher_kwargs["gitlab_reviews"] = gitlab
+    if badges is not None:
+        publisher_kwargs["pr_badges"] = badges
 
     asyncio.run(
         PublishRunReview(
@@ -407,6 +423,37 @@ def test_stale_commit_422_cancels_as_superseded() -> None:
     store = Store(context())
     run(store, Reviews([PublishError("stale_commit", "commit_id", http_status=422)]))
     assert (store.state, store.error_code) == ("cancelled", "superseded")
+
+
+def test_a_succeeded_github_review_asks_for_the_description_badge_even_when_it_fails() -> None:
+    store = Store(context())
+    badges = DescriptionBadges(RuntimeError("badge down"))
+
+    run(store, Reviews([SubmittedReview(501, (9001,))]), badges=badges)
+
+    assert store.state == "succeeded"
+    assert badges.runs == [RUN]
+
+
+def test_a_failed_github_publication_does_not_ask_for_the_description_badge() -> None:
+    store = Store(context())
+    badges = DescriptionBadges()
+
+    run(store, Reviews([PublishError("forbidden", "no", http_status=403)]), badges=badges)
+
+    assert store.state == "failed"
+    assert badges.runs == []
+
+
+def test_a_gitlab_publication_does_not_ask_for_the_description_badge() -> None:
+    store = Store(gitlab_context(review_body=STORED_BODY))
+    badges = DescriptionBadges()
+    gitlab = GitLabReviews([SubmittedReview(880, (4242,))], store)
+
+    run(store, None, gitlab=gitlab, badges=badges)
+
+    assert store.state == "succeeded"
+    assert badges.runs == []
 
 
 def test_forbidden_fails_without_retry() -> None:

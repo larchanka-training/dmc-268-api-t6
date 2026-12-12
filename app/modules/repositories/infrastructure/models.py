@@ -128,6 +128,10 @@ class Repository(Base):
     )
     # The RAG toggle (#145): off by default, and onboarding never turns it on.
     rag_enabled: Mapped[bool] = mapped_column(BOOLEAN, nullable=False, server_default=text("false"))
+    # Insert a badge into the pull request description (#455). Off by default, like RAG.
+    pr_description_badge: Mapped[bool] = mapped_column(
+        BOOLEAN, nullable=False, server_default=text("false")
+    )
     default_engine: Mapped[Engine] = mapped_column(
         pg_enum(Engine, "engine"), nullable=False, server_default=Engine.FAST.value
     )

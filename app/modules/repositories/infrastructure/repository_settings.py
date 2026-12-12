@@ -70,6 +70,7 @@ def _to_settings(row: Row[Any]) -> RepositorySettings:
         severity_threshold=repository.severity_threshold.value,
         installation_available=repository.installation_available,
         rag_enabled=rag_enabled,
+        pr_description_badge=repository.pr_description_badge,
         rag_index=rag_index(
             rag_enabled=rag_enabled,
             status=row.status,
@@ -137,6 +138,8 @@ class SqlAlchemyRepositorySettingsStore:
         if change.rag_enabled is not None:
             # The stored preference; the read below masks it by the installation, like enabled.
             values["rag_enabled"] = change.rag_enabled
+        if change.pr_description_badge is not None:
+            values["pr_description_badge"] = change.pr_description_badge
         updated = await self._session.scalar(
             update(Repository)
             .where(Repository.id == repository_id, self._visible())

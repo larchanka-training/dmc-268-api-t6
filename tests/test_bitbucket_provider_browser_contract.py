@@ -31,6 +31,7 @@ def test_bitbucket_repository_and_run_expose_provider_identity() -> None:
         rag_enabled=False,
         rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
         provider="bitbucket",
+        pr_description_badge=False,
     )
     assert to_repository_dto(repository).model_dump(by_alias=True)["provider"] == "bitbucket"
 
