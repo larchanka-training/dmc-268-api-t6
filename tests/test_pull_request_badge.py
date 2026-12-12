@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.bootstrap.reviews_api import get_pull_request_badge
 from app.main import app
+from app.modules.reviews.api.badge import PULL_REQUEST_NUMBER_MAX
 from app.modules.reviews.application.repository_badge import (
     BadgeRun,
     BadgeStatus,
@@ -86,12 +87,23 @@ def test_no_data_matches_the_repository_badge(queries: _Queries) -> None:
     assert queries.calls == [("octo-org/hello.world", 4242)]
 
 
-def test_a_number_below_one_is_the_neutral_badge(queries: _Queries) -> None:
-    response = TestClient(app).get("/api/badges/github/octo-org/hello.world/pulls/0.svg")
+@pytest.mark.parametrize("number", ["0", "-1", "2147483648", "99999999999", "abc"])
+def test_a_number_outside_int4_is_422_and_does_not_query(queries: _Queries, number: str) -> None:
+    response = TestClient(app).get(f"/api/badges/github/octo-org/hello.world/pulls/{number}.svg")
+
+    assert response.status_code == 422
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["detail"][0]["loc"] == ["path", "number"]
+    assert queries.calls == []
+
+
+def test_the_int4_maximum_still_reaches_the_query(queries: _Queries) -> None:
+    response = TestClient(app).get(
+        f"/api/badges/github/octo-org/hello.world/pulls/{PULL_REQUEST_NUMBER_MAX}.svg"
+    )
 
     assert response.status_code == 200
-    assert "<title>AI review: no data</title>" in response.text
-    assert queries.calls == []
+    assert queries.calls == [("octo-org/hello.world", PULL_REQUEST_NUMBER_MAX)]
 
 
 def test_an_invalid_name_never_reaches_the_query() -> None:
@@ -111,5 +123,7 @@ def test_the_spec_describes_the_pull_request_badge_without_bearer() -> None:
 
     assert operation["operationId"] == "getGithubPullRequestBadge"
     assert operation["security"] == []
-    assert "minimum" not in number["schema"]
+    assert number["schema"]["minimum"] == 1
+    assert number["schema"]["maximum"] == PULL_REQUEST_NUMBER_MAX
+    assert "ValidationFailed" in operation["responses"]["422"]["$ref"]
     assert "image/svg+xml" in operation["responses"]["200"]["content"]
