@@ -2537,7 +2537,8 @@ def _prompt_repo_copy(
     """A prompt file inside a copied repository, and the root of that repository."""
     repo = static_inputs_repo(tmp_path, monkeypatch, "review/prompts/review.system.v4.md")
     prompt = repo / "review/prompts" / name
-    prompt.write_text(text, encoding="utf-8")
+    # The recorder reads the raw bytes, so the version line must stay LF.
+    prompt.write_text(text, encoding="utf-8", newline="\n")
     return repo, prompt
 
 
@@ -2585,9 +2586,9 @@ def test_policy_arm_refuses_a_changed_pinned_prompt_before_any_call(
 def test_policy_arm_refuses_a_prompt_version_without_an_answer_schema_before_any_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    text = SYSTEM.read_text(encoding="utf-8").replace("\nversion: 2\n", "\nversion: 9\n", 1)
-    assert "\nversion: 9\n" in text
-    repo, prompt = _prompt_repo_copy(tmp_path, monkeypatch, "review.system.v9.md", text)
+    text = SYSTEM.read_text(encoding="utf-8").replace("\nversion: 2\n", "\nversion: 99\n", 1)
+    assert "\nversion: 99\n" in text
+    repo, prompt = _prompt_repo_copy(tmp_path, monkeypatch, "review.system.v99.md", text)
     root = fixture_root(tmp_path, ("SEC-01",))
     transport = FakeTransport([answer("primary-model", VALID)])
 
@@ -2596,7 +2597,7 @@ def test_policy_arm_refuses_a_prompt_version_without_an_answer_schema_before_any
 
     assert str(raised.value) == (
         "policy arms need a review prompt with a known answer schema: "
-        "review/prompts/review.system.v9.md has version v9"
+        "review/prompts/review.system.v99.md has version v99"
     )
     assert transport.requests == []
     assert not (root / "responses").exists()

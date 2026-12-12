@@ -356,14 +356,14 @@ def test_two_portal_workspaces_index_same_remote_uuid_without_cross_tenant_reads
                         "WHERE key='review.system' AND is_active=true"
                     )
                 )
-                assert active_version == 8
-                v8_id = await session.scalar(
-                    text("SELECT id FROM prompt_versions WHERE key='review.system' AND version=8")
+                assert active_version == 9
+                v9_id = await session.scalar(
+                    text("SELECT id FROM prompt_versions WHERE key='review.system' AND version=9")
                 )
-                assert v8_id is not None
+                assert v9_id is not None
                 candidate = await SqlAlchemyWebhookRunStore(session).lock_candidate(change_id)
                 assert isinstance(candidate, RunInsertCandidate)
-                assert candidate.prompt_version_id == v8_id
+                assert candidate.prompt_version_id == v9_id
                 pending = await SqlAlchemyWebhookRunStore(session).insert_webhook_run(
                     candidate, datetime.now(UTC)
                 )
@@ -557,7 +557,7 @@ def test_two_portal_workspaces_index_same_remote_uuid_without_cross_tenant_reads
                         1,
                         "fast",
                         datetime.now(UTC) + timedelta(minutes=5),
-                        v8_id,
+                        v9_id,
                         rule_id,
                         "bitbucket-rag-worker",
                     )
