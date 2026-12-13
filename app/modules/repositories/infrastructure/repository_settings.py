@@ -67,6 +67,7 @@ def _to_settings(row: Row[Any]) -> RepositorySettings:
         # The API spells GitHub's review event; the PG enum stores it in lower case.
         review_event=repository.review_event.value.upper(),
         branch_filter=tuple(repository.branch_filter),
+        skip_title_keywords=tuple(repository.skip_title_keywords),
         severity_threshold=repository.severity_threshold.value,
         installation_available=repository.installation_available,
         rag_enabled=rag_enabled,
@@ -133,6 +134,8 @@ class SqlAlchemyRepositorySettingsStore:
             values["review_event"] = ReviewEvent(change.review_event.lower())
         if change.branch_filter is not None:
             values["branch_filter"] = list(change.branch_filter)
+        if change.skip_title_keywords is not None:
+            values["skip_title_keywords"] = list(change.skip_title_keywords)
         if change.severity_threshold is not None:
             values["severity_threshold"] = SeverityThreshold(change.severity_threshold)
         if change.rag_enabled is not None:

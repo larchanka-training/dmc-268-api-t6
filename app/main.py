@@ -1304,6 +1304,9 @@ async def update_repository(
                 max_comments=body.max_comments,
                 review_event=body.review_event,
                 branch_filter=None if body.branch_filter is None else tuple(body.branch_filter),
+                skip_title_keywords=(
+                    None if body.skip_title_keywords is None else tuple(body.skip_title_keywords)
+                ),
                 severity_threshold=body.severity_threshold,
                 rag_enabled=body.rag_enabled,
                 pr_description_badge=body.pr_description_badge,

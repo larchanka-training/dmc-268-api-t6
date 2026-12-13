@@ -2547,6 +2547,7 @@ components:
         - maxComments
         - reviewEvent
         - branchFilter
+        - skipTitleKeywords
         - severityThreshold
         - installationAvailable
         - ragEnabled
@@ -2592,6 +2593,17 @@ components:
             type: string
             minLength: 1
             maxLength: 255
+        skipTitleKeywords:
+          type: array
+          description: >-
+            Literal substrings matched case-insensitively (`casefold`) against the pull request
+            title to skip auto-review (SD §6.1, #447); `[]`, the default, skips no pull requests.
+            Internal spaces are preserved; leading and trailing whitespace is trimmed on write.
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
         severityThreshold:
           $ref: "#/components/schemas/SeverityThreshold"
         installationAvailable:
@@ -2652,6 +2664,20 @@ components:
             type: string
             minLength: 1
             maxLength: 255
+        skipTitleKeywords:
+          type: array
+          description: >-
+            Replaces the title-keyword skip list; `[]` clears it. Leading and trailing whitespace
+            is trimmed before checking the 1..100-character length limit; internal spaces are
+            allowed (for example `[skip review]`). Rejected with 422: more than 20 items, an item
+            empty after trimming or longer than 100 characters after trimming, a control/format/line
+            separator character (`Cc`/`Cf`/`Zl`/`Zp`), lone surrogate or backtick, or a casefold
+            duplicate.
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
         severityThreshold:
           $ref: "#/components/schemas/SeverityThreshold"
         ragEnabled:

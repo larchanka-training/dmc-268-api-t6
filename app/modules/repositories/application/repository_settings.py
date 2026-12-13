@@ -34,6 +34,7 @@ class RepositorySettings:
     provider: str
     # The stored preference. Unlike ``rag_enabled`` it is not masked by the installation.
     pr_description_badge: bool
+    skip_title_keywords: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class RepositorySettingsChange:
     max_comments: int | None = None
     review_event: str | None = None
     branch_filter: tuple[str, ...] | None = None
+    skip_title_keywords: tuple[str, ...] | None = None
     severity_threshold: str | None = None
     rag_enabled: bool | None = None
     pr_description_badge: bool | None = None
