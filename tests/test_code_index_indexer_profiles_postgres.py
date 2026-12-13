@@ -5,8 +5,11 @@ The scenarios use the shared fake VCS and real indexer harness.
 
 from __future__ import annotations
 
+import io
+import tarfile
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 
 import httpx
 import pytest
@@ -19,9 +22,14 @@ from app.modules.code_index.application.build_index import (
     FullBuildReason,
 )
 from app.modules.code_index.application.exclusions import ExclusionClass
+from app.modules.code_index.application.leader_tasks import ReconcileIndexHeads
+from app.modules.code_index.application.ports import IndexedRepository
 from app.modules.code_index.domain.enums import IndexStatus
 from app.modules.code_index.infrastructure.github_snapshot_source import (
     GitHubRepositorySnapshotSource,
+)
+from app.modules.code_index.infrastructure.maintenance import (
+    SqlAlchemyCodeIndexMaintenanceUnitOfWork,
 )
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from tests.code_index_indexer_support import (
@@ -394,5 +402,120 @@ def test_same_commit_v1_index_rebuilds_with_hidden_policy(
             "lib.py",
             "user.py",
         }
+
+    _run(database, scenario)
+
+
+@pytest.mark.integration
+def test_renamed_repository_301_window_reconciles_and_publishes_without_error(
+    database: _Database,
+) -> None:
+    class Tokens:
+        async def get_installation_access_token(self, installation_external_id: int) -> str:
+            assert installation_external_id == 17
+            return "token"
+
+    def _tar_gz(files: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            for name, content in files.items():
+                info = tarfile.TarInfo(f"octo-renamed-a-deadbee/{name}")
+                info.size = len(content)
+                archive.addfile(info, io.BytesIO(content))
+        return buf.getvalue()
+
+    async def scenario(indexer: Indexer) -> None:
+        await indexer.start({"lib.py": b"def target():\n    return 1\n", "user.py": _USER})
+        async with database.factory() as session:
+            await session.execute(
+                text("UPDATE repositories SET rag_enabled = true WHERE id = :id"),
+                {"id": database.a},
+            )
+            await session.commit()
+        updated_files = {"lib.py": b"def target():\n    return 2\n", "user.py": _USER}
+        new_head = indexer.branch.push(updated_files)
+        tarball = _tar_gz(updated_files)
+        published = await indexer.state(database.a)
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            host = request.url.host
+            path = request.url.path
+            if host == "api.github.com" and path.startswith("/repos/octo/indexed-a"):
+                suffix = path.removeprefix("/repos/octo/indexed-a")
+                return httpx.Response(
+                    301,
+                    headers={"Location": f"https://api.github.com/repositories/101{suffix}"},
+                )
+            if path == "/repositories/101":
+                return httpx.Response(
+                    200, json={"full_name": "octo/renamed-a", "default_branch": "main"}
+                )
+            if path == "/repos/octo/renamed-a/commits/main":
+                return httpx.Response(200, text=new_head)
+            if path == f"/repos/octo/renamed-a/compare/{published.indexed_commit_sha}...{new_head}":
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "ahead",
+                        "files": [{"filename": "lib.py", "status": "modified"}],
+                    },
+                )
+            if path == f"/repos/octo/renamed-a/git/trees/{new_head}":
+                return httpx.Response(200, json={"tree": [], "truncated": False})
+            if path == f"/repos/octo/renamed-a/tarball/{new_head}":
+                return httpx.Response(
+                    302,
+                    headers={
+                        "Location": (
+                            f"https://codeload.github.com/octo/renamed-a/legacy.tar.gz/{new_head}"
+                            "?token=tmp"
+                        )
+                    },
+                )
+            if host == "codeload.github.com":
+                return httpx.Response(200, content=tarball)
+            raise AssertionError(f"unexpected request: {request.url}")
+
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com", transport=httpx.MockTransport(respond)
+        ) as client:
+
+            def source_factory(repository: IndexedRepository) -> GitHubRepositorySnapshotSource:
+                return GitHubRepositorySnapshotSource(
+                    client=client,
+                    token_provider=Tokens(),
+                    installation_external_id=repository.installation_external_id,
+                    repository_full_name=repository.full_name,
+                )
+
+            reconcile = ReconcileIndexHeads(
+                uow=partial(SqlAlchemyCodeIndexMaintenanceUnitOfWork, database.factory),
+                sources=lambda: source_factory,
+                versions=indexer.source_versions,
+                batch=50,
+            )
+
+            await reconcile.run(10.0)
+            after_reconcile = await indexer.state(database.a)
+            assert after_reconcile.target_commit_sha == new_head
+            assert after_reconcile.last_error_code is None
+            marker = await _wake_marker(database)
+            assert marker is not None
+
+            async with indexer.uow() as uow:
+                assert await uow.index.clear_wake_request(database.a, marker)
+                await uow.commit()
+
+            outcome = await indexer.build(database.a, 1, source=source_factory)
+            assert outcome.status is BuildStatus.PUBLISHED
+            assert outcome.commit_sha == new_head
+
+            # Second reconcile pass in the same rename window finds HEAD matching without looping.
+            await reconcile.run(10.0)
+            settled = await indexer.state(database.a)
+            assert settled.indexed_commit_sha == new_head
+            assert settled.target_commit_sha == new_head
+            assert settled.last_error_code is None
+            assert await _wake_marker(database) is None
 
     _run(database, scenario)
