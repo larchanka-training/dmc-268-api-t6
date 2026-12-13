@@ -320,7 +320,7 @@ def _moved_to_body_finding_ids(
     moved: dict[UUID, None] = dict.fromkeys(fallback_moved)
     if posted_inline is not None:
         for item in context_findings:
-            if item.finding_id is not None and item.finding_id not in posted_inline:
+            if item.finding_id not in posted_inline:
                 moved[item.finding_id] = None
     return tuple(moved)
 
@@ -542,9 +542,7 @@ class PublishRunReview:
             if error.kind == "coordinates" and not coordinate_fallback_done:
                 coordinate_fallback_done = True
                 remaining = submission.findings if error.unposted is None else error.unposted
-                moved_to_body_finding_ids = tuple(
-                    finding_id for item in remaining if (finding_id := item.finding_id) is not None
-                )
+                moved_to_body_finding_ids = tuple(item.finding_id for item in remaining)
                 submission = replace(
                     submission,
                     body=move_inline_to_body(submission.body, remaining),

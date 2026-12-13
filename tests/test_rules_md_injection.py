@@ -407,8 +407,9 @@ class _Reviews:
                 suggestion=item.finding.suggestion,
                 confidence=item.finding.confidence,
                 rule_name=item.finding.rule_name,
+                finding_id=uuid.UUID(int=index + 1),
             )
-            for item in processed.inline
+            for index, item in enumerate(processed.inline)
         )
         return ReviewPublication("c" * 40, findings, processed.review_body, "idempotency-163")
 

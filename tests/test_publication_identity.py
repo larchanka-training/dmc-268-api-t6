@@ -61,7 +61,17 @@ def context() -> PublishContext:
             "findings",
             (
                 PublishedFinding(
-                    "a.py", 1, None, "high", "correctness", "Bug", "Fix", None, 0.9, None
+                    path="a.py",
+                    line=1,
+                    start_line=None,
+                    severity="high",
+                    category="correctness",
+                    title="Bug",
+                    body="Fix",
+                    suggestion=None,
+                    confidence=0.9,
+                    rule_name=None,
+                    finding_id=UUID(int=77),
                 ),
             ),
         ),

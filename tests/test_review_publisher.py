@@ -28,7 +28,6 @@ from app.modules.reviews.application.review_output import (
     ReviewPublication,
 )
 from app.modules.reviews.application.verdict import SeverityThresholdValue
-from app.modules.reviews.infrastructure.run_repository import _to_published_finding
 from tests.findings_post_processor_fakes import _added_file_diff_map, _empty_diff_map
 from tests.publish_run_review_fakes import GitLabReviews, Store, gitlab_context, run
 from tests.verifier_pipeline_fakes import NullSuggestionParser
@@ -203,8 +202,9 @@ class ProcessingRepository:
                 suggestion=item.finding.suggestion,
                 confidence=item.finding.confidence,
                 rule_name=item.finding.rule_name,
+                finding_id=UUID(int=index + 1),
             )
-            for item in processed.inline
+            for index, item in enumerate(processed.inline)
         )
         return ReviewPublication("a" * 40, findings, processed.review_body, "stable-key")
 
@@ -542,6 +542,21 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
     assert [item.finding.title for item in processed.inline] == ["Missing transaction boundary"]
     assert [item.finding.title for item in processed.body_only] == [UNANCHORED_TITLE]
 
+    def _published(item: Any, index: int) -> PublishedFinding:
+        return PublishedFinding(
+            path=item.finding.path,
+            line=item.finding.line,
+            start_line=item.finding.start_line,
+            severity=item.finding.severity,
+            category=item.finding.category,
+            title=item.finding.title,
+            body=item.finding.body,
+            suggestion=item.finding.suggestion,
+            confidence=item.finding.confidence,
+            rule_name=item.finding.rule_name,
+            finding_id=UUID(int=index + 101),
+        )
+
     @dataclass
     class InlinePublicationRepository(FakeRepository):
         async def store_review_output(
@@ -554,10 +569,8 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
             self.processed = processed
             assert self.publication is not None
             inline = tuple(
-                enrich_gitlab_publication_finding(
-                    _EXAMPLE_DIFF_MAP, _to_published_finding(item.finding)
-                )
-                for item in processed.inline
+                enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _published(item, index))
+                for index, item in enumerate(processed.inline)
             )
             return ReviewPublication(
                 self.publication.head_sha,
@@ -579,8 +592,8 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
     assert UNANCHORED_TITLE in provider.calls[0][1]
 
     inline = tuple(
-        enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _to_published_finding(item.finding))
-        for item in processed.inline
+        enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _published(item, index))
+        for index, item in enumerate(processed.inline)
     )
     store = Store(
         gitlab_context(
@@ -639,8 +652,23 @@ def test_two_findings_sharing_one_line_publish_inline_via_use_case() -> None:
         "Second issue on line 12",
     ]
     inline = tuple(
-        enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _to_published_finding(item.finding))
-        for item in processed.inline
+        enrich_gitlab_publication_finding(
+            _EXAMPLE_DIFF_MAP,
+            PublishedFinding(
+                path=item.finding.path,
+                line=item.finding.line,
+                start_line=item.finding.start_line,
+                severity=item.finding.severity,
+                category=item.finding.category,
+                title=item.finding.title,
+                body=item.finding.body,
+                suggestion=item.finding.suggestion,
+                confidence=item.finding.confidence,
+                rule_name=item.finding.rule_name,
+                finding_id=UUID(int=index + 201),
+            ),
+        )
+        for index, item in enumerate(processed.inline)
     )
     store = Store(
         gitlab_context(

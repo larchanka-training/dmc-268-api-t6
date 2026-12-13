@@ -7,6 +7,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import pytest
 
@@ -1011,6 +1012,7 @@ def _moved_finding() -> PublishedFinding:
         suggestion=None,
         confidence=0.9,
         rule_name=None,
+        finding_id=UUID("00000000-0000-4000-8000-000000000701"),
     )
 
 
