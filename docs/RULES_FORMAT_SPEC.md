@@ -406,8 +406,10 @@ Pipeline должен соблюдать порядок: закрепить ве
 magic PNG/JPEG/GIF/PDF/ZIP/ELF). Oversized blob без независимого доказательства
 получает too_large до blob-based binary-проверки; GitHub-удаление картинки без
 нового blob и независимого evidence — missing_patch/incomplete. Критерии и единое поле сохранённой
-классификации — CVS §9.2. Built-in generated matcher сохраняет собственную версию
-и семантику, его версия входит в `ignore_digest`.
+классификации — CVS §9.2. Built-in generated matcher (`is_generated_path`,
+`builtin-exclusions/v1`; классы и lock-файлы —
+[INC §7.2](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#72-сводная-таблица-всех-действующих-лимитов-и-изменений-ч3))
+сохраняет собственную версию и семантику, его версия входит в `ignore_digest`.
 
 Технические пропуски `unsupported_path`, `identity_unresolved`, `too_large`,
 `unsupported_change` не являются ignored; в целевом профиле #107 вместе с
