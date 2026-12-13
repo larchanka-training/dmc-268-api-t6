@@ -1,7 +1,7 @@
 """Store rules playground simulations: pasted code reviewed under pasted rules (#311).
 
-Revision ID: 20261110_0071
-Revises: 20261127_0070
+Revision ID: 20261110_0072
+Revises: 20261128_0071
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision = "20261110_0071"
-down_revision = "20261127_0070"
+revision = "20261110_0072"
+down_revision = "20261128_0071"
 branch_labels = None
 depends_on = None
 
