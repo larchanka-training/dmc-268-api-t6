@@ -1193,41 +1193,44 @@ def test_postprocessor_preserves_findings_and_repairs_only_invalid_service_defau
     )
 
 
-def test_collapsed_range_drops_multiline_suggestion() -> None:
+def test_collapsed_range_drops_multiline_suggestion(caplog: pytest.LogCaptureFixture) -> None:
     """Cross-hunk range narrowed to one line must not keep an applicable suggestion (#171)."""
     diff_map = _diff_map(anchor_file("src/app.py"))
-    result = FindingsPostProcessor.from_default_patterns().process(
-        ReviewOutput(
-            findings=[
-                ReviewFinding(
-                    path="src/app.py",
-                    line=20,
-                    start_line=6,
-                    severity="high",
-                    category="correctness",
-                    title="Spanning hunk",
-                    body="Range crosses hunks.",
-                    suggestion="x\ny",
-                    confidence=0.9,
-                    rule_name=None,
-                )
-            ],
-            summary=ReviewSummary(
-                problem="Cross-hunk range is invalid.",
-                done_well="Tests cover the edge.",
-                effort="none",
+    with caplog.at_level("WARNING"):
+        result = FindingsPostProcessor.from_default_patterns().process(
+            ReviewOutput(
+                findings=[
+                    ReviewFinding(
+                        path="src/app.py",
+                        line=20,
+                        start_line=6,
+                        severity="high",
+                        category="correctness",
+                        title="Spanning hunk",
+                        body="Range crosses hunks.",
+                        suggestion="x\ny",
+                        confidence=0.9,
+                        rule_name=None,
+                    )
+                ],
+                summary=ReviewSummary(
+                    problem="Cross-hunk range is invalid.",
+                    done_well="Tests cover the edge.",
+                    effort="none",
+                ),
             ),
-        ),
-        diff_map=diff_map,
-        checked_paths=_paths_of(diff_map),
-        rule_names=frozenset(),
-        coverage=_trusted_coverage(_paths_of(diff_map)),
-    )
+            diff_map=diff_map,
+            checked_paths=_paths_of(diff_map),
+            rule_names=frozenset(),
+            coverage=_trusted_coverage(_paths_of(diff_map)),
+        )
 
     assert len(result.inline) == 1
     assert result.inline[0].finding.start_line is None
     assert result.inline[0].finding.line == 20
     assert result.inline[0].finding.suggestion is None
+    logged = [r for r in caplog.records if "suggestion_unrenderable" in r.getMessage()]
+    assert len(logged) == 1
 
 
 def test_line_absent_in_diff_map_routes_to_body_only() -> None:
