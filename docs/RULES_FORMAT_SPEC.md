@@ -1045,7 +1045,8 @@ ignore в `.review/rules.md` на default branch или версии встро�
 
 Диагностика содержит `code`, `source_path`, `policy_base_sha`, безопасное `message`,
 nullable `line`, `column`, `pattern_index`, `limit`, `actual`, флаг
-`actual_is_lower_bound` (`true`, когда `actual` — лишь нижняя граница) и `retryable`.
+`actual_is_lower_bound` (`true`, когда `actual` — лишь нижняя граница), `retryable` и
+(когда ошибка называет маску) сокращённый безопасный `excerpt`.
 Строка/столбец — 1-based, столбец считается в Unicode scalars, не UTF-8 байтах.
 Для ошибки маски указывается её строка в документе и первый недопустимый символ;
 для duplicate block — второе открытие. Ошибка не выводит весь документ или секреты
@@ -1059,7 +1060,15 @@ nullable `line`, `column`, `pattern_index`, `limit`, `actual`, флаг
 ошибка сопоставления масок — в шаге, где сработал сопоставитель (`vcs.fetch_diff`,
 `context.build`). `message` диагностики — без указания места. Run хранит только
 `error_code` и безопасное сообщение с местом в `error_message`; отдельных колонок
-для полей диагностики нет.
+для полей диагностики нет. В публичном API `RunSession.policyDiagnostic` (#204)
+отдаёт ту же схему `RulesDiagnostic`, что и статус правил (`GET /api/repos/{id}/rules-status`):
+поля берутся из `response.error.diagnostic` трассы (без нового парсера), английский
+`message` собирается тем же форматтером, что у статуса правил, а при отсутствии
+записи трассы (например, фазы вне шагов трассировки ниже) используется безопасный
+fallback по `error_code` и `policy_error_detail(error_message)`; для прогонов без
+`policy_*` ошибки поле равно `null`. У исторических прогонов до #204 в трассе нет
+`excerpt`, поэтому их `policyDiagnostic` опускает `excerpt` до следующего прогона.
+Сырой `runs.error_message` API не отдаёт.
 
 `policy_base_sha` есть у каждой записанной ошибки политики run: ошибка, место
 которой базы не знает (например, проверка профиля исполнения или сохранённых

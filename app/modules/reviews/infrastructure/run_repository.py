@@ -62,6 +62,7 @@ from app.modules.reviews.application.get_run_comments import PublishedComment
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.get_run_file_lines import BlobCacheKey
 from app.modules.reviews.application.list_runs import RunCursor, RunListItem, RunProvider, RunUsage
+from app.modules.reviews.application.policy_errors import policy_diagnostic_from_run
 from app.modules.reviews.application.policy_snapshot import (
     CallManifest,
     ManifestBlock,
@@ -217,6 +218,7 @@ class SqlAlchemyRunRepository:
         )
         tokens_in, tokens_out, cost_usd = self._usage_totals()
         summary_only = self._summary_only_projection()
+        policy_diagnostic = self._policy_diagnostic_projection()
         statement = (
             select(
                 Run,
@@ -230,6 +232,7 @@ class SqlAlchemyRunRepository:
                 cost_usd,
                 # Runs predating the origin migration have NULL origin; they are GitHub.
                 func.coalesce(ProviderInstallation.provider, "github"),
+                policy_diagnostic,
             )
             .join(CodeChange, Run.code_change_id == CodeChange.id)
             .join(Repository, CodeChange.repository_id == Repository.id)
@@ -272,6 +275,7 @@ class SqlAlchemyRunRepository:
         )
         tokens_in, tokens_out, cost_usd = self._usage_totals()
         summary_only = self._summary_only_projection()
+        policy_diagnostic = self._policy_diagnostic_projection()
         statement = (
             select(
                 Run,
@@ -284,6 +288,7 @@ class SqlAlchemyRunRepository:
                 tokens_out,
                 cost_usd,
                 func.coalesce(ProviderInstallation.provider, "github"),
+                policy_diagnostic,
             )
             .join(CodeChange, Run.code_change_id == CodeChange.id)
             .join(Repository, CodeChange.repository_id == Repository.id)
@@ -721,6 +726,22 @@ class SqlAlchemyRunRepository:
         return or_(func.coalesce(marked, False), stopped).label("summary_only")
 
     @staticmethod
+    def _policy_diagnostic_projection() -> ColumnElement[Any]:
+        # Structured diagnostic recorded by traced_step on a policy failure (#204).
+        return (
+            select(RunAction.response["error"]["diagnostic"])
+            .where(
+                Run.state == RunState.FAILED,
+                Run.error_code.startswith("policy_", autoescape=True),
+                RunAction.run_id == Run.id,
+                RunAction.response["error"]["diagnostic"].is_not(None),
+            )
+            .order_by(RunAction.index.desc(), RunAction.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+
+    @staticmethod
     def _to_diff_snapshot(row: CodeChangeDiff) -> DiffSnapshot:
         return DiffSnapshot(
             filename=row.filename,
@@ -749,6 +770,7 @@ class SqlAlchemyRunRepository:
         tokens_out: int,
         cost_usd: Decimal,
         provider: str,
+        trace_diagnostic: dict[str, Any] | None = None,
     ) -> RunListItem:
         if provider not in {
             VcsProviderName.GITHUB,
@@ -756,6 +778,7 @@ class SqlAlchemyRunRepository:
             VcsProviderName.BITBUCKET,
         }:
             raise ValueError("unsupported repository provider")
+        typed_provider = type_cast(RunProvider, provider)
         return RunListItem(
             id=run.id,
             status=run.state,
@@ -775,7 +798,7 @@ class SqlAlchemyRunRepository:
             created_at=run.created_at,
             trigger=run.trigger,
             summary_only=summary_only,
-            provider=type_cast(RunProvider, provider),
+            provider=typed_provider,
             usage=RunUsage(
                 tokens_in=int(tokens_in),
                 tokens_out=int(tokens_out),
@@ -783,6 +806,13 @@ class SqlAlchemyRunRepository:
             ),
             triggered_by=run.triggered_by,
             data_purged=run.data_purged_at is not None,
+            policy_diagnostic=policy_diagnostic_from_run(
+                status=run.state,
+                error_code=run.error_code,
+                error_message=run.error_message,
+                provider=typed_provider,
+                trace_diagnostic=trace_diagnostic,
+            ),
         )
 
     @staticmethod

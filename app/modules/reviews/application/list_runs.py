@@ -12,6 +12,7 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 from app.common.domain.run_enums import Engine, RunStatus
+from app.modules.reviews.application.policy_errors import PolicyDiagnostic
 from app.modules.reviews.application.run_trigger import RunTrigger
 
 type RunProvider = Literal["github", "gitlab", "bitbucket"]
@@ -78,6 +79,7 @@ class RunListItem:
     usage: RunUsage = field(default_factory=RunUsage)
     triggered_by: str | None = None
     data_purged: bool = False
+    policy_diagnostic: PolicyDiagnostic | None = None
 
 
 @dataclass(frozen=True)

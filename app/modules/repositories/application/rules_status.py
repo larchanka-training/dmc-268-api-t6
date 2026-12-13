@@ -33,7 +33,11 @@ from app.modules.reviews.application.policy_documents import (
     LoadPolicyDocuments,
     PolicyDocumentSource,
 )
-from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
+from app.modules.reviews.application.policy_errors import (
+    PolicyError,
+    PolicyErrorCode,
+    policy_error_status_text,
+)
 from app.modules.reviews.application.policy_snapshot import RULES_DOCUMENT_PATH, PolicyDocument
 from app.modules.reviews.application.review_ignore import parse_review_ignore
 
@@ -56,93 +60,10 @@ RULES_STATUS_MAX_RETRY_AFTER = timedelta(days=1)
 RULES_REFRESH_LEASE = timedelta(minutes=5)
 RULES_REFRESH_BATCH = 20
 
-# The English texts of the settings page, by code (#341). The UI shows its own text for a
-# code it knows, in the language of the interface, and this one only for a code it does not
-# know yet; the check-run of a run keeps its own texts (check_runs.py), which speak of a run.
-_STATUS_TEXTS: dict[PolicyErrorCode, str] = {
-    PolicyErrorCode.DOCUMENT_TOO_LARGE: (
-        "The rules document is over 64 KiB. A review will not run with it;"
-        " make the document smaller."
-    ),
-    PolicyErrorCode.DOCUMENT_DECODE_ERROR: (
-        "The rules document must be valid UTF-8. Fix the encoding."
-    ),
-    PolicyErrorCode.DOCUMENT_CONTROL_CHARACTER: (
-        "The rules document has a control character that is not allowed."
-    ),
-    PolicyErrorCode.DOCUMENT_TYPE_UNSUPPORTED: (
-        "The rules document must be a regular file in Git."
-    ),
-    PolicyErrorCode.IGNORE_BLOCK_DUPLICATE: (
-        ".review/rules.md may have only one review-ignore block."
-    ),
-    PolicyErrorCode.IGNORE_BLOCK_NESTED: (
-        "The review-ignore block must be at the top level of .review/rules.md."
-    ),
-    PolicyErrorCode.IGNORE_BLOCK_UNCLOSED: (
-        "The review-ignore block in .review/rules.md is not closed."
-    ),
-    PolicyErrorCode.IGNORE_INFO_INVALID: "review-ignore takes no extra parameters.",
-    PolicyErrorCode.IGNORE_PATTERN_INVALID: (
-        "The review-ignore block has a mask that is not allowed."
-    ),
-    PolicyErrorCode.IGNORE_LIMIT_EXCEEDED: (
-        "The review-ignore block has too many masks, or a mask is too long."
-    ),
-    PolicyErrorCode.PATH_INVALID: "The changes have a file path that is not allowed.",
-    PolicyErrorCode.MATCH_BUDGET_EXCEEDED: (
-        "The review-ignore masks are too costly to check. Simplify the rules."
-    ),
-    PolicyErrorCode.PROMPT_BUDGET_EXCEEDED: (
-        "The rules documents do not fit in the model context in full."
-    ),
-    PolicyErrorCode.ACCESS_DENIED: "No access to the rules documents of the repository.",
-    PolicyErrorCode.REVISION_UNAVAILABLE: (
-        "The default branch revision is unavailable: GitHub did not confirm whether the"
-        " rules file exists."
-    ),
-    PolicyErrorCode.FETCH_TRANSIENT: "Could not read the rules documents from GitHub.",
-    PolicyErrorCode.RATE_LIMITED: "GitHub limited the request rate while reading the rules.",
-    PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR: "The rules snapshot is damaged or inconsistent.",
-    PolicyErrorCode.CONTEXT_VIOLATION: "A forbidden source got into the model context.",
-}
-_BITBUCKET_STATUS_TEXTS: dict[PolicyErrorCode, str] = {
-    PolicyErrorCode.REVISION_UNAVAILABLE: (
-        "The default branch revision is unavailable: the provider did not confirm whether"
-        " the rules file exists."
-    ),
-    PolicyErrorCode.FETCH_TRANSIENT: "Could not read the rules documents from the provider.",
-    PolicyErrorCode.RATE_LIMITED: (
-        "The provider limited the request rate while reading the rules."
-    ),
-}
-
 
 def status_text(error: PolicyError, *, provider: Literal["github", "bitbucket"]) -> str:
     """The settings-page text of a policy error and its safe source location (#341)."""
-    parts = []
-    if error.source_path is not None:
-        parts.append(f"file `{error.source_path}`")
-    if error.line is not None:
-        parts.append(f"line {error.line}")
-    if error.column is not None:
-        parts.append(f"column {error.column}")
-    if error.excerpt is not None:
-        parts.append(f"mask `{error.excerpt}`")
-    allowed = f"allowed {error.limit} {error.unit}" if error.unit else f"allowed {error.limit}"
-    if error.limit is not None and error.actual_is_lower_bound:
-        parts.append(f"actual more than {error.limit}, {allowed}")
-    elif error.actual is not None and error.limit is not None:
-        parts.append(f"actual {error.actual}, {allowed}")
-    elif error.limit is not None:
-        parts.append(allowed)
-    github_text = _STATUS_TEXTS.get(error.code, error.code.value)
-    text = (
-        _BITBUCKET_STATUS_TEXTS.get(error.code, github_text)
-        if provider == "bitbucket"
-        else github_text
-    )
-    return f"{text} Where: {', '.join(parts)}." if parts else text
+    return policy_error_status_text(error, provider=provider)
 
 
 # Errors of the document itself; every other policy error means the read proved nothing.

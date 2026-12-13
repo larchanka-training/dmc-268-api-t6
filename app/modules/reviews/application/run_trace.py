@@ -133,7 +133,7 @@ async def traced_step(
         if trace is not None:
             error: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)[:1000]}
             if isinstance(exc, PolicyError):
-                # RFS §9: the structured fields of a policy failure live in the trace only.
+                # RFS §9: structured fields of a policy failure (also read by RunSession, #204).
                 error["diagnostic"] = exc.diagnostic()
             await trace.record(
                 run_id,
