@@ -60,16 +60,20 @@ class _MemoryCache:
         self.values: dict[str, dict[str, Any]] = {}
         self.gets: list[str] = []
         self.sets: list[str] = []
+        self.get_run_ids: list[UUID | None] = []
+        self.set_run_ids: list[UUID | None] = []
         self.events = events
 
-    async def get(self, key: str) -> dict[str, Any] | None:
+    async def get(self, key: str, *, run_id: UUID | None = None) -> dict[str, Any] | None:
         self.gets.append(key)
+        self.get_run_ids.append(run_id)
         if self.events is not None:
             self.events.append("get")
         return self.values.get(key)
 
-    async def set(self, key: str, value: dict[str, Any]) -> None:
+    async def set(self, key: str, value: dict[str, Any], *, run_id: UUID | None = None) -> None:
         self.sets.append(key)
+        self.set_run_ids.append(run_id)
         if self.events is not None:
             self.events.append("set")
         self.values[key] = value

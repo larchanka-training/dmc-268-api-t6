@@ -77,7 +77,7 @@
       "properties": {
         "candidate_id": {
           "type": "string",
-          "description": "The UUID of the input candidate.",
+          "description": "The 64-character SHA-256 hex digest of the input candidate.",
           "minLength": 1,
           "maxLength": 64
         },
