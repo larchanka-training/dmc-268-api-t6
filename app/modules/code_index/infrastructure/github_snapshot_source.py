@@ -242,20 +242,20 @@ def _repository_redirect(base_url: httpx.URL, location: str | None) -> tuple[str
         return None
     if any(ch.isspace() or ord(ch) < 0x20 for ch in location):
         return None
-    raw = urlsplit(location)
+    try:
+        raw = urlsplit(location)
+        parsed = httpx.URL(location)
+    except (ValueError, httpx.InvalidURL):
+        return None
     if not raw.path.startswith("/") or _has_dot_or_encoded_dot_segment(raw.path):
         return None
-    try:
-        parsed = httpx.URL(location)
-    except httpx.InvalidURL:
-        return None
     raw_path_bytes = raw.path.encode("ascii")
-    if parsed.raw_path != raw_path_bytes:
+    if parsed.raw_path.split(b"?", 1)[0] != raw_path_bytes:
         return None
     if parsed.is_relative_url:
         if raw.scheme or raw.netloc or parsed.scheme or parsed.netloc or location.startswith("//"):
             return None
-        resolved = base_url.copy_with(raw_path=raw_path_bytes, query=parsed.query)
+        resolved = base_url.copy_with(raw_path=parsed.raw_path)
     else:
         if (
             parsed.scheme != base_url.scheme

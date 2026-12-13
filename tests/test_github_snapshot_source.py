@@ -1361,6 +1361,7 @@ def test_archive_handles_301_then_302_to_codeload() -> None:
         "/repos/octo/%2e%2e/pulls/1",
         "https://api.github.com/repos/octo%2Fpulls/1",
         "https://api.github.com/repositories/101#frag",
+        "https://[::1/repositories/1",
     ],
     ids=[
         "missing",
@@ -1375,6 +1376,7 @@ def test_archive_handles_301_then_302_to_codeload() -> None:
         "encoded-dot-dot",
         "encoded-slash-in-owner",
         "fragment",
+        "invalid-ipv6",
     ],
 )
 def test_unsafe_or_missing_301_redirect_is_refused_unsent(location: str | None) -> None:
@@ -1404,3 +1406,26 @@ def test_301_redirect_loop_stops_after_one_hop() -> None:
 
     assert isinstance(error, VcsUnavailable)
     assert requests == 2
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"https://api.github.com/repositories/101/compare/{_BASE}...{_HEAD}?per_page=1",
+        f"/repositories/101/compare/{_BASE}...{_HEAD}?per_page=1",
+    ],
+    ids=["absolute-with-query", "relative-with-query"],
+)
+def test_compare_follows_301_location_with_query_parameters(location: str) -> None:
+    github = GitHub(
+        {
+            _COMPARE: _answer(301, headers={"Location": location}),
+            f"api.github.com/repositories/101/compare/{_BASE}...{_HEAD}": _comparison(files=[]),
+        }
+    )
+
+    comparison, requests = _run(github, lambda source: source.compare(_BASE, _HEAD))
+
+    assert comparison == Comparison(ancestry=Ancestry.AHEAD, files=(), complete=True)
+    assert requests == 2
+    assert github.seen[1].url.params["per_page"] == "1"
