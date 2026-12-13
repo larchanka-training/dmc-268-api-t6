@@ -103,6 +103,7 @@ modules hold only `infrastructure/` code and `app/entrypoints/` does not exist y
 - `docs/READING_MAP.md` — which section of the three large specs to open for a task.
 - [docs/TEST_PLAN.md](docs/TEST_PLAN.md) — canonical API/UI test strategy and benchmark methodology.
 - `docs/MONITORING.md` — monitoring stack (Prometheus, Grafana, Alertmanager), alerts and their roles.
+- `docs/WORKER_SHUTDOWN.md` — worker graceful shutdown deadlines, delivery resilience, and lease recovery.
 - `review/` — the AI reviewer product's own prompts and rule sets, not covered here.
 - `CLAUDE.md` only imports this file — edit `AGENTS.md`.
 
