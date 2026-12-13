@@ -459,8 +459,11 @@ empty-added (в т.ч. GitLab без tree-proof), `reason_variant_counts`, ус�
 всегда читает оригинальный rules blob через tree/blob на commit исходного архива;
 архивная копия, включая изменённую `export-subst`, не задаёт политику (#207).
 Достоверное отсутствие даёт пустые пользовательские маски; built-ins сохраняются.
-Ошибка чтения (включая 404, усечённый или неоднозначный tree), типа, UTF-8, лимита или разбора
-завершает попытку RELEASED с `last_error_code=policy_*` без новой публикации;
+Терминальная ошибка чтения (включая 404, усечённый или неоднозначный tree), доступа,
+типа, UTF-8, лимита или разбора завершает попытку RELEASED с `last_error_code=policy_*`
+без новой публикации, а повторяемые сбои чтения (`policy_fetch_transient`,
+`policy_rate_limited`) — TRANSIENT с `retry_after` и backoff очереди
+([PIPELINE_SPEC §4.6, §5.2](PIPELINE_SPEC.md#46-очередь-indexrepo-142));
 fallback к пустой политике запрещён. Последняя публикация сохраняется, её нельзя
 объявить индексом нового HEAD. Контракт строк и стоимость чтения —
 [SD §7.4](SYSTEM_DESIGN.md#index-row-contract); применение ignore —

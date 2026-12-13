@@ -339,10 +339,13 @@ class GitHubInstallationDeliveryDispatcher:
                     detail=_with_action(event.action, None),
                 )
             if self._pull_request_projector is None:
-                return InstallationDeliveryDispatchResult(
+                result = InstallationDeliveryDispatchResult(
                     status=InstallationDeliveryDispatchStatus.DEFERRED_KNOWN_EVENT,
                     detail=_with_action(event.action, None),
                 )
+                if await self._refresh_index_on_merge(event):
+                    result = _with_index_requested(result)
+                return result
             projection = await self._pull_request_projector.execute(event)
             result = self._projection_result(projection, event.action)
             # Before the early return: a merge into a repository with paused reviews

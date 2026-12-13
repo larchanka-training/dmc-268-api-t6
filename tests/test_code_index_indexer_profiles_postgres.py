@@ -293,7 +293,7 @@ def test_policy_http_failure_reconciles_only_healable_401_on_same_head(
             )
 
         assert (outcome.status, outcome.error_code, outcome.github_request_count) == (
-            BuildStatus.RELEASED,
+            BuildStatus.TRANSIENT if retries else BuildStatus.RELEASED,
             expected_code,
             requests,
         )
