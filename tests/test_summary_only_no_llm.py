@@ -622,6 +622,7 @@ def _assert_summary_only_trace(trace: Trace) -> None:
         "vcs.fetch_diff",
         "context.build",
     ]
+    assert _context(trace).get("summary_only_stop") is True
 
 
 @pytest.mark.parametrize("file", [_text(3_001), _missing(3_001)], ids=["text", "missing-patch"])
@@ -1507,3 +1508,19 @@ def test_summary_only_line_falls_back_by_reason() -> None:
     assert summary_only_line("diff_too_large") == _DIFF_TOO_LARGE
     assert summary_only_line("diff_inventory_incomplete") == _DIFF_INVENTORY_INCOMPLETE
     assert summary_only_line("no_reviewable_files") == _NO_REVIEWABLE_FILES
+
+
+def test_non_summary_only_stops_do_not_set_summary_only_stop_marker() -> None:
+    empty = _run((), files_changed=0, version="v5")
+    assert "summary_only_stop" not in _context(empty.trace)
+
+    ignored = _run(
+        (VcsFile("generated/lock.json", "modified", _TEXT_BLOB, None, 1, 0, 1, _added_patch(1)),),
+        files_changed=1,
+        version="v5",
+    )
+    assert "summary_only_stop" not in _context(ignored.trace)
+
+    no_text = _run((_missing(3),), files_changed=1, version="v5")
+    assert _context(no_text.trace)["status"] == "no_reviewable_text"
+    assert "summary_only_stop" not in _context(no_text.trace)

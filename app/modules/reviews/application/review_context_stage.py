@@ -930,6 +930,7 @@ class ReviewContextStage:
                 diff_map=diff_map,
                 ignored_files=sum(marked.exclusion_counts.values()),
                 reason=reason,
+                summary_only_stop=True,
             )
 
         response = await self._payloads.save_summary_only_stop(run_id, summarize)
@@ -948,6 +949,7 @@ class ReviewContextStage:
         diff_map: DiffMap | None = None,
         ignored_files: int | None = None,
         reason: str | None = None,
+        summary_only_stop: bool = False,
     ) -> dict[str, Any]:
         """``context.build`` for a change the context is not built for.
 
@@ -955,7 +957,8 @@ class ReviewContextStage:
         every file as ignored. A change without reviewable text (#130 F5) and a summary-only
         stop (#313) pass ``diff_map``: the diff also names the old side and the inventory,
         and ``ignored_files`` counts the exclusions. ``reason`` overrides ``status`` when the
-        summary-only stop is not the status word itself.
+        summary-only stop is not the status word itself; ``summary_only_stop`` marks the stage
+        stop explicitly (#627).
         """
         known: dict[str, Any] = {"digest": digest, "files": files}
         if diff_map is not None:
@@ -967,6 +970,8 @@ class ReviewContextStage:
             "ignored_files": files if ignored_files is None else ignored_files,
             "blocks": [],
         }
+        if summary_only_stop:
+            response["summary_only_stop"] = True
         if coverage is not None:
             response["coverage"] = coverage.to_json()
         return response
