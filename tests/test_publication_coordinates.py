@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
 import pytest
@@ -13,7 +14,8 @@ from app.modules.reviews.application.publication_coordinates import (
     gitlab_text_position,
 )
 from app.modules.reviews.application.review_output import PublishedFinding
-from tests.test_diff_map import _build, _file
+from tests.diff_map_fakes import build_diff_map_fixture as _build
+from tests.diff_map_fakes import diff_map_file as _file
 
 _SPEC_BASE = "1111111111111111111111111111111111111111"
 _SPEC_START = "2222222222222222222222222222222222222222"
@@ -202,6 +204,101 @@ def test_enrich_gitlab_finding_sets_rename_old_path_from_diff_map() -> None:
     assert position["old_path"] == "old/a.py"
     assert position["new_path"] == "new/a.py"
     assert position["new_line"] == 2
+
+    ranged = enrich_gitlab_publication_finding(
+        diff_map,
+        PublishedFinding(
+            path="new/a.py",
+            line=3,
+            start_line=2,
+            severity="medium",
+            category="correctness",
+            title="Rename range",
+            body="Range across added and trailing context after rename.",
+            suggestion=None,
+            confidence=0.8,
+            rule_name=None,
+        ),
+    )
+    new_sha = hashlib.sha1(b"new/a.py").hexdigest()
+    old_sha = hashlib.sha1(b"old/a.py").hexdigest()
+    range_position = gitlab_text_position(_VERSION, ranged)
+    assert range_position["line_range"] == {
+        "start": {
+            "line_code": f"{new_sha}_3_2",
+            "type": "new",
+            "new_line": 2,
+        },
+        "end": {
+            "line_code": f"{new_sha}_3_3",
+            "type": "old",
+            "old_line": 3,
+            "new_line": 3,
+        },
+    }
+    assert new_sha != old_sha
+
+
+def test_gitlab_mixed_range_corners_follow_row_types() -> None:
+    """CONTEXT §9.5: mixed context->added and added->context corners use old vs new types."""
+    diff_map = _section_nine_five_diff_map()
+    context_to_added = enrich_gitlab_publication_finding(
+        diff_map,
+        PublishedFinding(
+            path="a",
+            line=11,
+            start_line=10,
+            severity="medium",
+            category="correctness",
+            title="Context to added",
+            body="Starts on context line 10, ends on added line 11.",
+            suggestion=None,
+            confidence=0.85,
+            rule_name=None,
+        ),
+    )
+    assert gitlab_text_position(_VERSION, context_to_added)["line_range"] == {
+        "start": {
+            "line_code": f"{_RANGE_LINE_CODE_SHA}_10_10",
+            "type": "old",
+            "old_line": 10,
+            "new_line": 10,
+        },
+        "end": {
+            "line_code": f"{_RANGE_LINE_CODE_SHA}_12_11",
+            "type": "new",
+            "new_line": 11,
+        },
+    }
+
+    added_to_context = enrich_gitlab_publication_finding(
+        diff_map,
+        PublishedFinding(
+            path="a",
+            line=13,
+            start_line=12,
+            severity="medium",
+            category="correctness",
+            title="Added to context",
+            body="Starts on added line 12, ends on context line 13.",
+            suggestion=None,
+            confidence=0.85,
+            rule_name=None,
+        ),
+    )
+    assert gitlab_text_position(_VERSION, added_to_context)["line_range"] == {
+        "start": {
+            "line_code": f"{_RANGE_LINE_CODE_SHA}_12_12",
+            "type": "new",
+            "new_line": 12,
+        },
+        "end": {
+            "line_code": f"{_RANGE_LINE_CODE_SHA}_12_13",
+            "type": "old",
+            "old_line": 12,
+            "new_line": 13,
+        },
+    }
 
 
 def _finding(*, path: str = "a", line: int = 12) -> PublishedFinding:

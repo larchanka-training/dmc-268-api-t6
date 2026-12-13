@@ -67,13 +67,13 @@ from app.modules.reviews.application.review_output import (
     parse_review_output_v2,
 )
 from tests.execute_review_fakes import _AcceptingCheckpointPublisher
+from tests.findings_post_processor_fakes import _added_file_diff_map
 from tests.policy_snapshot_fakes import (
     make_complete_execution_profile,
     make_complete_prompt_bindings,
     make_policy_document_missing,
     make_policy_document_present,
 )
-from tests.test_findings_post_processor import _added_file_diff_map
 from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 type Shape = tuple[str, tuple[tuple[str, str], ...], tuple[Shape, ...]]

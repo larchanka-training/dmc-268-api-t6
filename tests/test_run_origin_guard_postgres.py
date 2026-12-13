@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.modules.auth.application.scope import AuthScope
 from app.modules.reviews.application import handle_review_run
@@ -50,6 +50,7 @@ from tests.portal_postgres import (
     Env,
     portal_schema,
 )
+from tests.portal_postgres import prepare as prepare
 from tests.test_reconcile_runs import Publisher
 from tests.test_review_run_worker import RetryQueue, Selection
 
@@ -61,46 +62,6 @@ def guard_env() -> Iterator[Env]:
         pytest.skip("set TEST_DATABASE_URL to run PostgreSQL integration tests")
     with portal_schema(database_url, None) as env:
         yield env
-
-
-async def prepare(factory: async_sessionmaker[AsyncSession], origin: str, state: str) -> None:
-    async with factory.begin() as session:
-        await session.execute(
-            text(
-                "UPDATE runs SET origin_provider_installation_id=:origin,state=:state,"
-                "available_at=clock_timestamp()-interval '1 minute',"
-                "lease_until=clock_timestamp()-interval '1 minute',"
-                "cancellation_signal_requested_at=clock_timestamp() WHERE id=:id"
-            ),
-            {
-                "origin": None if origin == "unknown" else INSTALL_A,
-                "state": state,
-                "id": RUN_ATTEMPTED,
-            },
-        )
-        await session.execute(
-            text("UPDATE repositories SET enabled=true,installation_available=true WHERE id=:id"),
-            {"id": REPO_A},
-        )
-        if origin == "retired":
-            await session.execute(
-                text("UPDATE provider_installations SET deleted_at=clock_timestamp() WHERE id=:id"),
-                {"id": INSTALL_A},
-            )
-        elif origin == "repo_removed":
-            await session.execute(
-                text("UPDATE repositories SET installation_available=false WHERE id=:id"),
-                {"id": REPO_A},
-            )
-        elif origin == "rebound":
-            await session.execute(
-                text("UPDATE provider_installations SET external_id=29 WHERE id=:id"),
-                {"id": INSTALL_B},
-            )
-            await session.execute(
-                text("UPDATE repositories SET provider_installation_id=:origin WHERE id=:id"),
-                {"origin": INSTALL_B, "id": REPO_A},
-            )
 
 
 @pytest.mark.integration

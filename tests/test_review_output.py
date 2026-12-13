@@ -23,6 +23,7 @@ from app.modules.reviews.application.review_output import (
     comment_body,
     parse_review_output,
 )
+from tests.findings_post_processor_fakes import _added_file_diff_map
 from tests.review_output_fakes import (
     RUN_ID,
     InMemoryFinalization,
@@ -30,7 +31,6 @@ from tests.review_output_fakes import (
     RecordingProvider,
     RecordingRepository,
 )
-from tests.test_findings_post_processor import _added_file_diff_map
 from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 

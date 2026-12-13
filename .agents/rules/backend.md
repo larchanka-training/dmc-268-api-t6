@@ -194,8 +194,8 @@ from a missing scope.
   `tests.deploy_prod_workflow_fakes`, `tests.monitoring_deploy_host`,
   `tests.code_index_postgres`, `tests.portal_postgres`,
   `tests.code_index_indexer_support`, `tests.gitlab_projection_support`,
-  `tests.telemetry_fakes`, `tests.github_webhook_fakes` and
-  `tests.bitbucket_connection_postgres_support`).
+  `tests.telemetry_fakes`, `tests.github_webhook_fakes`,
+  `tests.bitbucket_connection_postgres_support` and `tests.publish_run_review_fakes`).
 - Assert literal values taken from the spec — never derive an expected value from
   the implementation under test.
 - One test per behavior. Before adding a test, grep the feature's file prefix for the
