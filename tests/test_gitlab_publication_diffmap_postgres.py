@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from collections.abc import Iterator
@@ -24,9 +25,16 @@ from app.modules.reviews.infrastructure.run_lifecycle_store import (
     SqlAlchemyRunLifecycleStore,
     SqlAlchemyRunLifecycleUnitOfWork,
 )
-from tests.portal_postgres import HEAD, INSTALL_A, PR_NEW, RUN_ATTEMPTED, Env, portal_schema
-from tests.test_publish_run_review import Trace
-from tests.test_run_origin_guard_postgres import prepare
+from tests.portal_postgres import (
+    HEAD,
+    INSTALL_A,
+    PR_NEW,
+    RUN_ATTEMPTED,
+    Env,
+    portal_schema,
+    prepare,
+)
+from tests.publish_run_review_fakes import Trace
 
 # Portal run head; GitLab mock versions use the same head plus fixed base/start SHAs.
 GIT_BASE = "1111111111111111111111111111111111111111"
@@ -427,6 +435,107 @@ def test_gitlab_redelivery_after_failed_complete_restores_inline_placement(
             assert placement_counts == (1, 1)
             assert report is None
             assert inline_attempts == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.integration
+def test_renamed_diff_publishes_distinct_old_and_new_paths_with_new_line_code(
+    gitlab_publication_env: Env,
+) -> None:
+    """PG diff + publish_context + GitLab POST emits old_path/new_path and new line_code."""
+
+    async def exercise() -> None:
+        engine = gitlab_publication_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        posts: list[dict[str, Any]] = []
+        prefix = "/api/v4/projects/101/merge_requests/3"
+        finding_id = FINDING_RANGE_ID
+        rename_patch = "@@ -1,3 +1,3 @@\n before()\n-old_call()\n+new_call()\n after()"
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET" and request.url.path == f"{prefix}/versions":
+                return httpx.Response(200, json=_gitlab_versions())
+            if request.method == "GET" and request.url.path == f"{prefix}/discussions":
+                return httpx.Response(200, json=[])
+            if request.method == "POST" and request.url.path == f"{prefix}/discussions":
+                payload = _json_body(request)
+                posts.append(payload)
+                note_id = 701 if "position" in payload else 880
+                return httpx.Response(
+                    201, json={"id": "disc", "notes": [{"id": note_id, "body": ""}]}
+                )
+            raise AssertionError(f"unexpected {request.method} {request.url}")
+
+        try:
+            await prepare(factory, "active", "publishing")
+            async with factory.begin() as session:
+                await session.execute(
+                    text("UPDATE provider_installations SET provider='gitlab' WHERE id=:id"),
+                    {"id": INSTALL_A},
+                )
+                await session.execute(
+                    text("UPDATE runs SET review_body=:body, cancel_requested=false WHERE id=:id"),
+                    {
+                        "id": RUN_ATTEMPTED,
+                        "body": "## Review summary\n\n**Verdict:** blocking",
+                    },
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO code_change_diffs "
+                        "(id, run_id, code_change_id, head_sha, filename, previous_filename, "
+                        "status, patch, additions, deletions) "
+                        "VALUES (:id, :run, :pr, :head, 'new/a.py', 'old/a.py', "
+                        "'renamed', :patch, 1, 1)"
+                    ),
+                    {
+                        "id": uuid4(),
+                        "run": RUN_ATTEMPTED,
+                        "pr": PR_NEW,
+                        "head": HEAD,
+                        "patch": rename_patch,
+                    },
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO findings "
+                        "(id, run_id, file_path, line_start, line_end, severity, confidence, "
+                        "category, title, body, published, inline_comment) VALUES "
+                        "(:id, :run, 'new/a.py', 2, 3, 'high', 0.9, 'correctness', "
+                        "'Renamed range', 'Body text.', false, true)"
+                    ),
+                    {"id": finding_id, "run": RUN_ATTEMPTED},
+                )
+
+            async with factory() as session:
+                context = await SqlAlchemyRunLifecycleStore(session).publish_context(RUN_ATTEMPTED)
+            assert context is not None
+            pointer = ReviewPublishPointer(RUN_ATTEMPTED, HEAD, context.findings_hash, "COMMENT")
+            gateway = GitLabMergeRequestDiscussionGateway(
+                client=httpx.AsyncClient(
+                    base_url="https://gitlab.example.test",
+                    transport=httpx.MockTransport(respond),
+                ),
+                token="glpat-test",
+            )
+            await PublishRunReview(
+                uow_factory=lambda: SqlAlchemyRunLifecycleUnitOfWork(factory),
+                reviews=None,
+                check_runs=None,
+                trace=Trace(),
+                gitlab_reviews=gateway,
+            ).execute(pointer)
+
+            new_sha = hashlib.sha1(b"new/a.py").hexdigest()
+            assert len(posts) == 2
+            pos = posts[0]["position"]
+            assert pos["old_path"] == "old/a.py"
+            assert pos["new_path"] == "new/a.py"
+            assert pos["line_range"]["start"]["line_code"] == f"{new_sha}_3_2"
+            assert pos["line_range"]["end"]["line_code"] == f"{new_sha}_3_3"
         finally:
             await engine.dispose()
 

@@ -29,8 +29,8 @@ from app.modules.reviews.application.review_output import (
 )
 from app.modules.reviews.application.verdict import SeverityThresholdValue
 from app.modules.reviews.infrastructure.run_repository import _to_published_finding
-from tests.test_findings_post_processor import _added_file_diff_map, _empty_diff_map
-from tests.test_publish_run_review import GitLabReviews, Store, gitlab_context, run
+from tests.findings_post_processor_fakes import _added_file_diff_map, _empty_diff_map
+from tests.publish_run_review_fakes import GitLabReviews, Store, gitlab_context, run
 from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 RUN_ID = UUID("00000000-0000-0000-0000-000000000401")
@@ -594,3 +594,62 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
     run(store, None, gitlab=gitlab)
     assert gitlab.inlines == [("app/example.py", 12)]
     assert UNANCHORED_TITLE in processed.review_body
+
+
+def test_two_findings_sharing_one_line_publish_inline_via_use_case() -> None:
+    """Two distinct findings on the same line both survive post-processing and GitLab publish."""
+    raw = {
+        "findings": [
+            {
+                "path": "app/example.py",
+                "line": 12,
+                "start_line": None,
+                "severity": "high",
+                "category": "correctness",
+                "title": "First issue on line 12",
+                "body": "Missing null guard before dereferencing user.",
+                "suggestion": None,
+                "confidence": 0.9,
+                "rule_name": None,
+            },
+            {
+                "path": "app/example.py",
+                "line": 12,
+                "start_line": None,
+                "severity": "medium",
+                "category": "security",
+                "title": "Second issue on line 12",
+                "body": "Unescaped token logged on error path.",
+                "suggestion": None,
+                "confidence": 0.85,
+                "rule_name": None,
+            },
+        ],
+        "summary": {"problem": "Two bugs.", "done_well": "Tests.", "effort": "small"},
+    }
+    parsed = ReviewOutput.model_validate(raw)
+    processed = FindingsPostProcessor.from_default_patterns().process(
+        parsed,
+        diff_map=_EXAMPLE_DIFF_MAP,
+        checked_paths=frozenset({"app/example.py"}),
+        rule_names=frozenset(),
+    )
+    assert [item.finding.title for item in processed.inline] == [
+        "First issue on line 12",
+        "Second issue on line 12",
+    ]
+    inline = tuple(
+        enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _to_published_finding(item.finding))
+        for item in processed.inline
+    )
+    store = Store(
+        gitlab_context(
+            run_id=RUN_ID,
+            review_body=processed.review_body,
+            findings=inline,
+            findings_hash="f" * 64,
+        )
+    )
+    gitlab = GitLabReviews([SubmittedReview(502, (9001, 9002))], store)
+    run(store, None, gitlab=gitlab)
+    assert gitlab.inlines == [("app/example.py", 12), ("app/example.py", 12)]

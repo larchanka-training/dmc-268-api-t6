@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -34,26 +35,20 @@ from app.modules.reviews.application.vcs_diff import VcsFile
 from app.modules.reviews.application.verdict import (
     SeverityThresholdValue,
 )
-
-# Re-exported with its own name for the files that still import it from here; they take it
-# from tests.findings_post_processor_fakes at their next edit (.agents/rules/backend.md §5).
-from tests.findings_post_processor_fakes import _added_file_diff_map as _added_file_diff_map
+from tests.diff_map_fakes import anchor_diff_map as _diff_map
+from tests.diff_map_fakes import anchor_file
 from tests.findings_post_processor_fakes import (
+    _added_file_diff_map,
     _body_only_accounted_in_review_body,
     _diff_map_from_vcs,
+    _empty_diff_map,
     finding,
     output,
 )
-from tests.test_diff_anchor import _diff_map
-from tests.test_diff_anchor import _file as anchor_file
 
 
 def _default_diff_map() -> DiffMap:
     return _added_file_diff_map("app/example.py", 14)
-
-
-def _empty_diff_map() -> DiffMap:
-    return _diff_map_from_vcs()
 
 
 def _trusted_coverage(paths: frozenset[str]) -> RunCoverage:
@@ -1307,3 +1302,83 @@ def test_findings_post_processor_v2_preserves_attribution_for_body_only_findings
     assert len(legacy_result.body_only) == 2
     assert legacy_result.body_only[0].finding.rule_name is None
     assert legacy_result.body_only[1].finding.rule_name is None
+
+
+def test_postprocessor_classify_anchor_handles_range_gap_wrong_side_incomplete_and_rename() -> None:
+    """Anchor bucket routing covers RANGE_GAP collapse, WRONG_SIDE, INCOMPLETE_DIFF, and rename."""
+    # Range with a line missing from the hunk (RANGE_GAP) collapses to the end line
+    # and drops any multi-line suggestion, while still placing the finding inline.
+    base_gap_map = _diff_map(anchor_file("src/app.py"))
+    base_file = base_gap_map.files[0]
+    holed_hunk = replace(
+        base_file.hunks[0],
+        rows=tuple(row for row in base_file.hunks[0].rows if row.new_line != 5),
+    )
+    range_gap_map = replace(
+        base_gap_map,
+        files=(replace(base_file, hunks=(holed_hunk, base_file.hunks[1])),),
+    )
+    deleted_map = _diff_map(
+        anchor_file(
+            "gone.py",
+            status="removed",
+            patch="@@ -1,2 +0,0 @@\n-old1\n-old2",
+            additions=0,
+            deletions=2,
+        )
+    )
+    binary_map = _diff_map(
+        anchor_file("assets/logo.png", status="modified", patch=None, additions=0, deletions=0)
+    )
+    renamed_map = _diff_map(
+        anchor_file(
+            "new/app.py",
+            previous_filename="old/app.py",
+            status="renamed",
+            patch="@@ -1,2 +1,2 @@\n same\n-old\n+new",
+            additions=1,
+            deletions=1,
+        )
+    )
+
+    processor = FindingsPostProcessor.from_default_patterns()
+    gap_res = processor.process(
+        output(finding(path="src/app.py", start_line=3, line=6, suggestion="fixed\nline")),
+        diff_map=range_gap_map,
+        checked_paths=frozenset({"src/app.py"}),
+        rule_names=frozenset(),
+        coverage=_trusted_coverage(frozenset({"src/app.py"})),
+    )
+    assert len(gap_res.inline) == 1
+    assert gap_res.inline[0].finding.start_line is None
+    assert gap_res.inline[0].finding.line == 6
+    assert gap_res.inline[0].finding.suggestion is None
+    deleted_res = processor.process(
+        output(finding(path="gone.py", line=1)),
+        diff_map=deleted_map,
+        checked_paths=frozenset(),
+        rule_names=frozenset(),
+        coverage=_trusted_coverage(frozenset()),
+    )
+    assert [item.finding.title for item in deleted_res.body_only] == ["Missing validation"]
+    assert deleted_res.dropped == ()
+
+    incomplete_res = processor.process(
+        output(finding(path="assets/logo.png", line=1)),
+        diff_map=binary_map,
+        checked_paths=frozenset(),
+        rule_names=frozenset(),
+        coverage=_trusted_coverage(frozenset()),
+    )
+    assert [item.finding.title for item in incomplete_res.body_only] == ["Missing validation"]
+    assert incomplete_res.dropped == ()
+
+    rename_res = processor.process(
+        output(finding(path="new/app.py", line=2), finding(path="old/app.py", line=1)),
+        diff_map=renamed_map,
+        checked_paths=frozenset({"new/app.py"}),
+        rule_names=frozenset(),
+        coverage=_trusted_coverage(frozenset({"new/app.py"})),
+    )
+    assert [item.finding.path for item in rename_res.inline] == ["new/app.py"]
+    assert [item.finding.path for item in rename_res.dropped] == ["old/app.py"]

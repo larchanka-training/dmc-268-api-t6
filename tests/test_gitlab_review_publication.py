@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -337,7 +339,7 @@ def test_long_range_omits_applicable_suggestion_block(caplog: pytest.LogCaptureF
         _submit(respond, submission)
 
     assert posts[0]["body"] == LONG_RANGE_INLINE_BODY
-    assert "suggestion" not in posts[0]["body"].lower() or "```" not in posts[0]["body"]
+    assert "```suggestion" not in posts[0]["body"]
     logged = [r for r in caplog.records if "suggestion_unrenderable" in r.getMessage()]
     assert len(logged) == 1
 
@@ -455,6 +457,53 @@ def test_posts_rename_discussion_with_distinct_old_and_new_paths() -> None:
     assert result == SubmittedReview(701, ())
     _assert_gitlab_only(seen)
 
+    rename_sha = hashlib.sha1(b"new/a.py").hexdigest()
+    range_posts: list[dict[str, Any]] = []
+
+    def respond_range(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == DISCUSSIONS:
+            range_posts.append(_json(request))
+            return httpx.Response(201, json={"id": "disc", "notes": [{"id": 702, "body": ""}]})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    rename_range = PublishedFinding(
+        path=RENAME_NEW_PATH,
+        line=3,
+        start_line=2,
+        severity="medium",
+        category="correctness",
+        title=RENAME_TITLE,
+        body=RENAME_BODY,
+        suggestion=None,
+        confidence=0.8,
+        rule_name=None,
+        gitlab_old_path=RENAME_OLD_PATH,
+        gitlab_line_range_start_code=f"{rename_sha}_3_2",
+        gitlab_line_range_end_code=f"{rename_sha}_3_3",
+        gitlab_line_range_start_is_added=True,
+        gitlab_line_range_end_is_added=False,
+        gitlab_line_range_end_old_line=3,
+    )
+    _submit(
+        respond_range,
+        ReviewSubmission(
+            installation_id=17,
+            repository_full_name="group/project",
+            pr_number=7,
+            commit_sha=HEAD,
+            event="COMMENT",
+            body=BODY,
+            findings=(rename_range,),
+            findings_hash=HASH,
+        ),
+    )
+    assert range_posts[0]["position"]["line_range"]["start"]["line_code"] == f"{rename_sha}_3_2"
+    assert range_posts[0]["position"]["line_range"]["end"]["line_code"] == f"{rename_sha}_3_3"
+
 
 def test_posts_new_side_discussions_then_one_summary() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
@@ -551,6 +600,52 @@ def test_listed_inline_marker_is_not_posted_again() -> None:
         {"body": INLINE_BODY_OTHER, "position": POSITION_OTHER},
         {"body": SUMMARY_BODY},
     ]
+
+
+def test_finding_ids_report_posted_inline_on_fresh_and_existing_summary() -> None:
+    """Finding IDs drive posted_inline_finding_ids on fresh POST and redelivery (#298)."""
+    id_app = UUID("00000000-0000-4000-8000-0000000000a1")
+    id_other = UUID("00000000-0000-4000-8000-0000000000a2")
+    submission = ReviewSubmission(
+        installation_id=17,
+        repository_full_name="group/project",
+        pr_number=7,
+        commit_sha=HEAD,
+        event="COMMENT",
+        body=BODY,
+        findings=(
+            replace(FINDING_APP, finding_id=id_app),
+            replace(FINDING_OTHER, finding_id=id_other),
+        ),
+        findings_hash=HASH,
+    )
+
+    def respond_fresh(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        note_id = 701 if "position" not in _json(request) else 601
+        return httpx.Response(201, json={"id": "disc", "notes": [{"id": note_id}]})
+
+    fresh, _ = _submit(respond_fresh, submission)
+    assert fresh.posted_inline_finding_ids == frozenset({id_app, id_other})
+
+    def respond_existing(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "d1", "notes": [{"id": 601, "body": INLINE_BODY_APP}]},
+                    {"id": "d2", "notes": [{"id": 880, "body": SUMMARY_BODY}]},
+                ],
+            )
+        raise AssertionError("existing summary must suppress POST")
+
+    existing, _ = _submit(respond_existing, submission)
+    assert existing == SubmittedReview(880, (), posted_inline_finding_ids=frozenset({id_app}))
 
 
 def test_retry_posts_the_other_finding_that_shares_a_line() -> None:
@@ -702,6 +797,41 @@ def test_position_400_after_the_head_moves_is_stale_commit() -> None:
     ]
 
 
+def test_moved_head_before_summary_is_stale_without_posting_summary() -> None:
+    """Head change between the last inline POST and summary POST fails stale_commit (#298)."""
+    posts = 0
+    version_reads = 0
+    submission = ReviewSubmission(
+        installation_id=17,
+        repository_full_name="group/project",
+        pr_number=7,
+        commit_sha=HEAD,
+        event="COMMENT",
+        body=BODY,
+        findings=(FINDING_APP,),
+        findings_hash=HASH,
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal posts, version_reads
+        if request.method == "GET" and request.url.path == VERSIONS:
+            version_reads += 1
+            if version_reads <= 2:
+                return httpx.Response(200, json=_versions())
+            return httpx.Response(200, json=_current_versions(OTHER_HEAD))
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        posts += 1
+        return httpx.Response(201, json={"id": "disc", "notes": [{"id": 601}]})
+
+    with pytest.raises(PublishError) as raised:
+        _submit(respond, submission)
+
+    assert raised.value.kind == "stale_commit"
+    assert posts == 1
+    assert version_reads == 3
+
+
 def test_historical_version_is_stale_before_any_post() -> None:
     posts: list[dict[str, Any]] = []
 
@@ -778,6 +908,38 @@ def test_non_retryable_gitlab_client_errors_raise_forbidden(status: int) -> None
 
     assert raised.value.kind == "forbidden"
     assert raised.value.http_status == status
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "position is invalid",
+        "line must be part of the diff",
+        "line_code is invalid",
+        "diff refs do not match",
+    ],
+)
+def test_position_422_with_position_message_raises_coordinates_once(message: str) -> None:
+    posts: list[dict[str, Any]] = []
+    version_reads = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal version_reads
+        if request.method == "GET" and request.url.path == VERSIONS:
+            version_reads += 1
+            payload = _versions() if version_reads == 1 else _current_versions(HEAD)
+            return httpx.Response(200, json=payload)
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        posts.append(_json(request))
+        return httpx.Response(422, json={"message": message})
+
+    with pytest.raises(PublishError) as raised:
+        _submit(respond)
+
+    assert raised.value.kind == "coordinates"
+    assert raised.value.http_status == 422
     assert len(posts) == 1
 
 

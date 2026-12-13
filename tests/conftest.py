@@ -25,6 +25,7 @@ pytest.register_assert_rewrite(
     "tests.telemetry_fakes",
     "tests.github_webhook_fakes",
     "tests.bitbucket_connection_postgres_support",
+    "tests.publish_run_review_fakes",
 )
 
 # ``configure_logging`` (the app lifespan, worker mains) changes these process-wide.
