@@ -277,13 +277,11 @@ class GitHubPullRequestReviewGateway:
         payload = response.json()
         comment_ids = tuple(int(item["id"]) for item in payload)
         posted: frozenset[UUID] | None = None
-        if any(item.finding_id is not None for item in findings):
+        if findings:
             if fresh:
                 # Review creation is atomic: 201 means every inline comment of
                 # this submission exists, whatever its exact rendered body.
-                posted = frozenset(
-                    item.finding_id for item in findings if item.finding_id is not None
-                )
+                posted = frozenset(item.finding_id for item in findings)
             else:
                 posted = _posted_inline_finding_ids(payload, findings)
         return SubmittedReview(review_id, comment_ids, posted_inline_finding_ids=posted)
@@ -295,8 +293,6 @@ def _posted_inline_finding_ids(
     posted: set[UUID] = set()
     used: set[int] = set()
     for finding in findings:
-        if finding.finding_id is None:
-            continue
         expected_body = _comment_body(finding)
         for item in comments:
             comment_id = item.get("id")

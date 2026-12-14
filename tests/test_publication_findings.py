@@ -241,3 +241,88 @@ def test_publication_context_provider_gate_enriches_gitlab_and_skips_github() ->
     assert len(github_ctx.findings) == 1
     assert github_ctx.findings[0].gitlab_old_line is None
     assert github_session.execute_calls == []
+
+
+def test_saved_publication_plan_reads_pre_deploy_legacy_gitlab_keys_and_rejects_unknown() -> None:
+    """#298 Part 5 P1: pre-deploy plans with flat gitlab_line_range_* keys remain readable."""
+    from pydantic import ValidationError
+
+    from app.modules.reviews.application.review_output import (
+        GitLabLineRange,
+        GitLabLineRangeEdge,
+    )
+    from app.modules.reviews.infrastructure.publication_plan import SavedPublicationPlan
+
+    finding_single = UUID("00000000-0000-4000-8000-000000000711")
+    finding_range = UUID("00000000-0000-4000-8000-000000000712")
+    legacy_payload = {
+        "head_sha": _HEAD_SHA,
+        "idempotency_key": "k" * 64,
+        "review_event": "COMMENT",
+        "findings_hash": "h" * 64,
+        "review_body": "## Review summary",
+        "finding_ids": [str(finding_single), str(finding_range)],
+        "findings": [
+            {
+                "path": "a",
+                "line": 13,
+                "start_line": None,
+                "severity": "medium",
+                "category": "correctness",
+                "title": "Single line",
+                "body": "Legacy single line.",
+                "suggestion": None,
+                "confidence": 0.85,
+                "rule_name": None,
+                "finding_id": str(finding_single),
+                "gitlab_old_path": None,
+                "gitlab_old_line": 12,
+                "gitlab_old_line_only": False,
+                "gitlab_line_range_start_code": None,
+                "gitlab_line_range_end_code": None,
+                "gitlab_line_range_start_is_added": None,
+                "gitlab_line_range_end_is_added": None,
+                "gitlab_line_range_start_old_line": None,
+                "gitlab_line_range_end_old_line": None,
+                "bitbucket_old_line": None,
+                "bitbucket_anchor_valid": True,
+                "rule_link": None,
+            },
+            {
+                "path": "a",
+                "line": 13,
+                "start_line": 12,
+                "severity": "high",
+                "category": "correctness",
+                "title": "Ranged",
+                "body": "Legacy multiline.",
+                "suggestion": None,
+                "confidence": 0.9,
+                "rule_name": None,
+                "finding_id": str(finding_range),
+                "gitlab_old_path": None,
+                "gitlab_old_line": 12,
+                "gitlab_old_line_only": False,
+                "gitlab_line_range_start_code": "abc_12_12",
+                "gitlab_line_range_end_code": "abc_12_13",
+                "gitlab_line_range_start_is_added": True,
+                "gitlab_line_range_end_is_added": False,
+                "gitlab_line_range_start_old_line": None,
+                "gitlab_line_range_end_old_line": 12,
+                "bitbucket_old_line": None,
+                "bitbucket_anchor_valid": True,
+                "rule_link": None,
+            },
+        ],
+    }
+
+    plan = SavedPublicationPlan.from_json(legacy_payload)
+    assert plan.findings[0].gitlab_line_range is None
+    assert plan.findings[0].gitlab_old_line == 12
+    assert plan.findings[1].gitlab_line_range == GitLabLineRange(
+        start=GitLabLineRangeEdge(line_code="abc_12_12", is_added=True, old_line=None),
+        end=GitLabLineRangeEdge(line_code="abc_12_13", is_added=False, old_line=12),
+    )
+
+    with pytest.raises(ValidationError):
+        SavedPublicationPlan.from_json({**legacy_payload, "unexpected_key": 1})

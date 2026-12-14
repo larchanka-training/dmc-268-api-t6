@@ -237,8 +237,7 @@ class BitbucketPullRequestCommentGateway:
         for index, finding in enumerate(submission.findings):
             marker = self._marker(submission, finding)
             if self._existing(comments, marker, author_uuid) is not None:
-                if finding.finding_id is not None:
-                    posted.add(finding.finding_id)
+                posted.add(finding.finding_id)
                 continue
             if (
                 not is_supported_path(finding.path)
@@ -281,8 +280,7 @@ class BitbucketPullRequestCommentGateway:
             comments.append(
                 {"id": comment_id, "user": {"uuid": str(author_uuid)}, "content": {"raw": marker}}
             )
-            if finding.finding_id is not None:
-                posted.add(finding.finding_id)
+            posted.add(finding.finding_id)
         summary_marker = self._marker(submission, None)
         summary_body = f"{submission.body}\n\n{summary_marker}"
         existing_summary = self._existing(comments, summary_marker, author_uuid)

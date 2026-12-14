@@ -78,7 +78,6 @@ from app.modules.reviews.application.process_run import (
 from app.modules.reviews.application.prompt_builder import review_rule_from_stored
 from app.modules.reviews.application.review_output import (
     FindingPostProcessingInput,
-    PublishedFinding,
     ReviewOutput,
     ReviewPublication,
 )
@@ -1401,23 +1400,33 @@ class SqlAlchemyReviewOutputRepository:
                 duration_ms=0,
             )
         if run.review_body is None:
-            findings = tuple(_to_published_finding(item.finding) for item in processed.inline)
             records = (*processed.inline, *processed.body_only, *processed.dropped)
-            self._session.add_all([_to_finding(run_id, item) for item in records])
+            finding_rows = [_to_finding(run_id, item) for item in records]
+            self._session.add_all(finding_rows)
             run.review_body = processed.review_body
+            run.state = RunState.PUBLISHING
+            await self._session.flush()
+            inline_rows = [item for item in finding_rows if item.inline_comment]
         else:
-            rows = (
-                await self._session.scalars(
-                    select(Finding)
-                    .where(Finding.run_id == run_id, Finding.inline_comment.is_(True))
-                    .order_by(Finding.created_at.asc(), Finding.id.asc())
-                )
-            ).all()
-            findings = tuple(_to_published_finding_row(item) for item in rows)
+            inline_rows = list(
+                (
+                    await self._session.scalars(
+                        select(Finding)
+                        .where(Finding.run_id == run_id, Finding.inline_comment.is_(True))
+                        .order_by(Finding.created_at.asc(), Finding.id.asc())
+                    )
+                ).all()
+            )
+            run.state = RunState.PUBLISHING
+            await self._session.flush()
 
+        # Legacy store_review_output serves the GitHub-only direct-publish path (no DiffMap
+        # coordinate enrichment); rows are flushed first so item.id is populated.
+        findings = tuple(
+            published_finding_from_row(item, None, provider=VcsProviderName.GITHUB)
+            for item in inline_rows
+        )
         assert run.review_body is not None
-        run.state = RunState.PUBLISHING
-        await self._session.flush()
         return ReviewPublication(
             head_sha=run.head_sha,
             findings=findings,
@@ -1519,25 +1528,6 @@ class SqlAlchemyReviewOutputRepository:
         await notify_run_state(self._session, run_id, RunState.PUBLISHING)
 
 
-def _to_published_finding(item: object) -> PublishedFinding:
-    """Translate a parsed Pydantic finding without weakening its contract."""
-    from app.modules.reviews.application.review_output import ReviewFinding
-
-    assert isinstance(item, ReviewFinding)
-    return PublishedFinding(
-        path=item.path,
-        line=item.line,
-        start_line=item.start_line,
-        severity=item.severity,
-        category=item.category,
-        title=item.title,
-        body=item.body,
-        suggestion=item.suggestion,
-        confidence=item.confidence,
-        rule_name=item.rule_name,
-    )
-
-
 def _to_finding(run_id: UUID, item: ProcessedFinding) -> Finding:
     """Map new-version review anchors to the existing findings table."""
     from app.common.infrastructure.db.enums import FindingCategory, FindingSeverity, FindingSide
@@ -1559,23 +1549,6 @@ def _to_finding(run_id: UUID, item: ProcessedFinding) -> Finding:
         published=False,
         inline_comment=item.bucket == "inline",
         drop_reason=item.drop_reason,
-    )
-
-
-def _to_published_finding_row(item: Finding) -> PublishedFinding:
-    """Rebuild a retry-safe provider payload from the durable finding row."""
-    return PublishedFinding(
-        path=item.file_path,
-        line=item.line_end or item.line_start,
-        start_line=item.line_start if item.line_end is not None else None,
-        severity=item.severity.value,
-        category=item.category.value,
-        title=item.title,
-        body=item.body,
-        suggestion=item.suggestion,
-        confidence=float(item.confidence),
-        rule_name=item.rule_name,
-        finding_id=item.id,
     )
 
 

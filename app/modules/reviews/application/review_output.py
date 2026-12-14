@@ -585,6 +585,23 @@ def parse_review_output_v2(raw_output: Mapping[str, object] | str | bytes) -> Re
 
 
 @dataclass(frozen=True)
+class GitLabLineRangeEdge:
+    """One corner of a GitLab ``line_range`` (CONTEXT §9.5): code, row kind, old line."""
+
+    line_code: str
+    is_added: bool
+    old_line: int | None = None
+
+
+@dataclass(frozen=True)
+class GitLabLineRange:
+    """Both corners of a multiline GitLab discussion ``line_range``."""
+
+    start: GitLabLineRangeEdge
+    end: GitLabLineRangeEdge
+
+
+@dataclass(frozen=True)
 class PublishedFinding:
     """A persisted finding ready for the provider's inline-comment adapter."""
 
@@ -598,16 +615,10 @@ class PublishedFinding:
     suggestion: str | None
     confidence: float
     rule_name: str | None
+    finding_id: UUID
     gitlab_old_path: str | None = None
     gitlab_old_line: int | None = None
-    gitlab_old_line_only: bool = False
-    gitlab_line_range_start_code: str | None = None
-    gitlab_line_range_end_code: str | None = None
-    gitlab_line_range_start_is_added: bool | None = None
-    gitlab_line_range_end_is_added: bool | None = None
-    gitlab_line_range_start_old_line: int | None = None
-    gitlab_line_range_end_old_line: int | None = None
-    finding_id: UUID | None = None
+    gitlab_line_range: GitLabLineRange | None = None
     # A deleted-file/old-side Bitbucket anchor. New-side findings use ``line``.
     bitbucket_old_line: int | None = None
     bitbucket_anchor_valid: bool = True
@@ -615,9 +626,13 @@ class PublishedFinding:
     rule_link: str | None = None
 
 
+def _comment_prefix(title: str, body: str) -> str:
+    return f"**{title}**\n\n{body}"
+
+
 def comment_body(title: str, body: str, suggestion: str | None) -> str:
     """Inline comment text shared by GitHub reviews and GitLab discussions."""
-    text = f"**{title}**\n\n{body}"
+    text = _comment_prefix(title, body)
     if suggestion:
         text += f"\n\n```suggestion\n{suggestion}\n```"
     return text
@@ -635,12 +650,9 @@ def gitlab_comment_body(
     line: int,
 ) -> str:
     """GitLab discussion body; multiline ranges use ``suggestion:-(E-S)+0`` (§9.5)."""
-    text = f"**{title}**\n\n{body}"
-    if not suggestion:
-        return text
-    if start_line is None:
-        text += f"\n\n```suggestion\n{suggestion}\n```"
-        return text
+    if not suggestion or start_line is None:
+        return comment_body(title, body, suggestion)
+    text = _comment_prefix(title, body)
     span = line - start_line
     if span > _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN:
         _LOGGER.warning(
@@ -649,8 +661,7 @@ def gitlab_comment_body(
             _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN,
         )
         return text
-    text += f"\n\n```suggestion:-{span}+0\n{suggestion}\n```"
-    return text
+    return f"{text}\n\n```suggestion:-{span}+0\n{suggestion}\n```"
 
 
 @dataclass(frozen=True)

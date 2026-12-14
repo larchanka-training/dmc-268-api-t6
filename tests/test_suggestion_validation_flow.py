@@ -142,8 +142,9 @@ class _FlowRepo:
                 suggestion=item.finding.suggestion,
                 confidence=item.finding.confidence,
                 rule_name=item.finding.rule_name,
+                finding_id=UUID(int=index + 1),
             )
-            for item in processed.inline
+            for index, item in enumerate(processed.inline)
         )
         return ReviewPublication(
             head_sha="c" * 40,

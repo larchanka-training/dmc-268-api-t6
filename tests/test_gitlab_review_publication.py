@@ -20,7 +20,11 @@ from app.modules.reviews.application.publish_run_review import (
     ReviewSubmission,
     SubmittedReview,
 )
-from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.review_output import (
+    GitLabLineRange,
+    GitLabLineRangeEdge,
+    PublishedFinding,
+)
 from app.modules.reviews.infrastructure.gitlab_review_publication import (
     GitLabMergeRequestDiscussionGateway,
 )
@@ -102,6 +106,7 @@ FINDING_APP = PublishedFinding(
     suggestion=None,
     confidence=0.9,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000501"),
 )
 FINDING_OTHER = PublishedFinding(
     path="src/other.py",
@@ -114,6 +119,7 @@ FINDING_OTHER = PublishedFinding(
     suggestion="return early",
     confidence=0.8,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000502"),
 )
 FINDING_TWIN = PublishedFinding(
     path="src/app.py",
@@ -126,6 +132,7 @@ FINDING_TWIN = PublishedFinding(
     suggestion=None,
     confidence=0.7,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000503"),
 )
 FINDING_CONTEXT = PublishedFinding(
     path=CONTEXT_PATH,
@@ -138,6 +145,7 @@ FINDING_CONTEXT = PublishedFinding(
     suggestion=None,
     confidence=0.85,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000504"),
     gitlab_old_line=CONTEXT_OLD_LINE,
 )
 RENAME_OLD_PATH = "old/a.py"
@@ -167,6 +175,7 @@ FINDING_RENAME = PublishedFinding(
     suggestion=None,
     confidence=0.8,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000505"),
     gitlab_old_path=RENAME_OLD_PATH,
 )
 
@@ -217,10 +226,11 @@ FINDING_RANGE = PublishedFinding(
     suggestion=RANGE_SUGGESTION,
     confidence=0.9,
     rule_name=None,
-    gitlab_line_range_start_code=RANGE_LINE_CODE_START,
-    gitlab_line_range_end_code=RANGE_LINE_CODE_END,
-    gitlab_line_range_start_is_added=True,
-    gitlab_line_range_end_is_added=True,
+    finding_id=UUID("00000000-0000-4000-8000-000000000506"),
+    gitlab_line_range=GitLabLineRange(
+        start=GitLabLineRangeEdge(line_code=RANGE_LINE_CODE_START, is_added=True),
+        end=GitLabLineRangeEdge(line_code=RANGE_LINE_CODE_END, is_added=True),
+    ),
 )
 LONG_RANGE_START = 1
 LONG_RANGE_END = 102
@@ -240,8 +250,11 @@ FINDING_LONG_RANGE = PublishedFinding(
     suggestion=LONG_RANGE_SUGGESTION,
     confidence=0.8,
     rule_name=None,
-    gitlab_line_range_start_code=f"{RANGE_LINE_CODE_SHA}_0_1",
-    gitlab_line_range_end_code=f"{RANGE_LINE_CODE_SHA}_0_102",
+    finding_id=UUID("00000000-0000-4000-8000-000000000507"),
+    gitlab_line_range=GitLabLineRange(
+        start=GitLabLineRangeEdge(line_code=f"{RANGE_LINE_CODE_SHA}_0_1", is_added=True),
+        end=GitLabLineRangeEdge(line_code=f"{RANGE_LINE_CODE_SHA}_0_102", is_added=True),
+    ),
 )
 
 
@@ -277,7 +290,9 @@ def test_posts_new_side_range_discussion_with_line_range() -> None:
         {"body": SUMMARY_BODY},
     ]
     assert posts[0]["position"]["new_line"] == RANGE_END
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701, (), posted_inline_finding_ids=frozenset({FINDING_RANGE.finding_id})
+    )
     _assert_gitlab_only(seen)
 
 
@@ -419,7 +434,9 @@ def test_posts_context_line_discussion_with_old_and_new_line() -> None:
         {"body": SUMMARY_BODY},
     ]
     assert "line_range" not in posts[0]["position"]
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701, (), posted_inline_finding_ids=frozenset({FINDING_CONTEXT.finding_id})
+    )
 
 
 def test_posts_rename_discussion_with_distinct_old_and_new_paths() -> None:
@@ -454,7 +471,9 @@ def test_posts_rename_discussion_with_distinct_old_and_new_paths() -> None:
         {"body": SUMMARY_BODY},
     ]
     assert posts[0]["position"]["old_path"] != posts[0]["position"]["new_path"]
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701, (), posted_inline_finding_ids=frozenset({FINDING_RENAME.finding_id})
+    )
     _assert_gitlab_only(seen)
 
     rename_sha = hashlib.sha1(b"new/a.py").hexdigest()
@@ -481,12 +500,12 @@ def test_posts_rename_discussion_with_distinct_old_and_new_paths() -> None:
         suggestion=None,
         confidence=0.8,
         rule_name=None,
+        finding_id=UUID("00000000-0000-4000-8000-000000000508"),
         gitlab_old_path=RENAME_OLD_PATH,
-        gitlab_line_range_start_code=f"{rename_sha}_3_2",
-        gitlab_line_range_end_code=f"{rename_sha}_3_3",
-        gitlab_line_range_start_is_added=True,
-        gitlab_line_range_end_is_added=False,
-        gitlab_line_range_end_old_line=3,
+        gitlab_line_range=GitLabLineRange(
+            start=GitLabLineRangeEdge(line_code=f"{rename_sha}_3_2", is_added=True),
+            end=GitLabLineRangeEdge(line_code=f"{rename_sha}_3_3", is_added=False, old_line=3),
+        ),
     )
     _submit(
         respond_range,
@@ -536,7 +555,11 @@ def test_posts_new_side_discussions_then_one_summary() -> None:
         {"body": INLINE_BODY_OTHER, "position": POSITION_OTHER},
         {"body": SUMMARY_BODY},
     ]
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_OTHER.finding_id}),
+    )
 
 
 def test_second_submit_skips_create_when_markers_are_already_listed() -> None:
@@ -550,7 +573,11 @@ def test_second_submit_skips_create_when_markers_are_already_listed() -> None:
     result, seen = _submit(respond)
 
     assert [request.method for request in seen] == ["GET", "GET"]
-    assert result == SubmittedReview(880, ())
+    assert result == SubmittedReview(
+        880,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_OTHER.finding_id}),
+    )
 
 
 def test_markers_on_a_later_page_suppress_a_second_copy() -> None:
@@ -571,7 +598,11 @@ def test_markers_on_a_later_page_suppress_a_second_copy() -> None:
 
     assert [request.method for request in seen] == ["GET", "GET", "GET"]
     assert any(request.url.params.get("page") == "2" for request in seen)
-    assert result == SubmittedReview(880, ())
+    assert result == SubmittedReview(
+        880,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_OTHER.finding_id}),
+    )
 
 
 def test_listed_inline_marker_is_not_posted_again() -> None:
@@ -684,7 +715,11 @@ def test_retry_posts_the_other_finding_that_shares_a_line() -> None:
 
     result, _seen = _submit(respond, submission)
 
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_TWIN.finding_id}),
+    )
     assert posted == [INLINE_BODY_APP, INLINE_BODY_TWIN, SUMMARY_BODY]
 
 
@@ -1149,7 +1184,7 @@ def test_completed_summary_blocks_another_inline_after_fallback() -> None:
     result, seen = _submit(respond)
 
     assert [request.method for request in seen] == ["GET", "GET"]
-    assert result == SubmittedReview(880, ())
+    assert result == SubmittedReview(880, (), posted_inline_finding_ids=frozenset())
 
 
 def test_gateway_http_calls_do_not_use_a_database_session() -> None:

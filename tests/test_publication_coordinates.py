@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from uuid import UUID
 
 import pytest
 
@@ -13,7 +14,10 @@ from app.modules.reviews.application.publication_coordinates import (
     enrich_gitlab_publication_finding,
     gitlab_text_position,
 )
-from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.review_output import (
+    GitLabLineRangeEdge,
+    PublishedFinding,
+)
 from tests.diff_map_fakes import build_diff_map_fixture as _build
 from tests.diff_map_fakes import diff_map_file as _file
 
@@ -43,32 +47,30 @@ def _section_nine_five_diff_map() -> DiffMap:
     )
 
 
-def test_gitlab_deleted_row_serializes_old_line_only() -> None:
-    """CONTEXT §9.5 removed row old11 — fixture-only; v2 does not publish LEFT (#171)."""
-    finding = PublishedFinding(
-        path="a",
-        line=11,
-        start_line=None,
-        severity="high",
-        category="correctness",
-        title="Removed API",
-        body="Удаление нарушает показанный контракт вызывающего кода.",
-        suggestion=None,
-        confidence=0.9,
-        rule_name=None,
-        gitlab_old_line=11,
-        gitlab_old_line_only=True,
-    )
+_FINDING_ID = UUID("00000000-0000-4000-8000-000000000601")
 
-    assert gitlab_text_position(_VERSION, finding) == {
-        "position_type": "text",
-        "base_sha": _SPEC_BASE,
-        "start_sha": _SPEC_START,
-        "head_sha": _SPEC_HEAD,
-        "old_path": "a",
-        "new_path": "a",
-        "old_line": 11,
-    }
+
+def test_published_finding_requires_finding_id() -> None:
+    """#298 Part 5: omitting finding_id fails both mypy (call-arg) and runtime."""
+    with pytest.raises(TypeError):
+        PublishedFinding(  # type: ignore[call-arg]
+            path="a",
+            line=11,
+            start_line=None,
+            severity="high",
+            category="correctness",
+            title="Title",
+            body="Body.",
+            suggestion=None,
+            confidence=0.9,
+            rule_name=None,
+        )
+
+
+def test_gitlab_line_range_edge_requires_is_added() -> None:
+    """#298 Part 5: omitting is_added on range edge fails both mypy (call-arg) and runtime."""
+    with pytest.raises(TypeError):
+        GitLabLineRangeEdge(line_code=f"{_RANGE_LINE_CODE_SHA}_12_11")  # type: ignore[call-arg]
 
 
 def test_enrich_gitlab_finding_from_diff_map_matches_section_nine_five() -> None:
@@ -88,6 +90,7 @@ def test_enrich_gitlab_finding_from_diff_map_matches_section_nine_five() -> None
             suggestion=None,
             confidence=0.85,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     assert gitlab_text_position(_VERSION, context) == {
@@ -114,6 +117,7 @@ def test_enrich_gitlab_finding_from_diff_map_matches_section_nine_five() -> None
             suggestion="validate()\nnew_value()",
             confidence=0.9,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     assert gitlab_text_position(_VERSION, ranged) == {
@@ -155,6 +159,7 @@ def test_gitlab_line_range_on_context_rows_uses_old_type() -> None:
             suggestion=None,
             confidence=0.85,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     line_range = gitlab_text_position(_VERSION, enriched)["line_range"]
@@ -198,6 +203,7 @@ def test_enrich_gitlab_finding_sets_rename_old_path_from_diff_map() -> None:
             suggestion=None,
             confidence=0.8,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     position = gitlab_text_position(_VERSION, enriched)
@@ -218,6 +224,7 @@ def test_enrich_gitlab_finding_sets_rename_old_path_from_diff_map() -> None:
             suggestion=None,
             confidence=0.8,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     new_sha = hashlib.sha1(b"new/a.py").hexdigest()
@@ -255,6 +262,7 @@ def test_gitlab_mixed_range_corners_follow_row_types() -> None:
             suggestion=None,
             confidence=0.85,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     assert gitlab_text_position(_VERSION, context_to_added)["line_range"] == {
@@ -284,6 +292,7 @@ def test_gitlab_mixed_range_corners_follow_row_types() -> None:
             suggestion=None,
             confidence=0.85,
             rule_name=None,
+            finding_id=_FINDING_ID,
         ),
     )
     assert gitlab_text_position(_VERSION, added_to_context)["line_range"] == {
@@ -313,6 +322,7 @@ def _finding(*, path: str = "a", line: int = 12) -> PublishedFinding:
         suggestion=None,
         confidence=0.9,
         rule_name=None,
+        finding_id=_FINDING_ID,
     )
 
 
