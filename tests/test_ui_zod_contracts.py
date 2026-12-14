@@ -157,6 +157,15 @@ def _generated_schemas() -> dict[str, Any]:
     return schemas
 
 
+def test_metrics_summary_workspace_id_matches_the_auth_me_workspace_id_schema() -> None:
+    schemas = _generated_schemas()
+    metrics_id = schemas["metricsSummary"]["properties"]["workspaces"]["items"]["properties"]["id"]
+    me_id = schemas["me"]["properties"]["workspaces"]["items"]["properties"]["id"]
+
+    assert metrics_id == me_id
+    assert "id" in schemas["metricsSummary"]["properties"]["workspaces"]["items"]["required"]
+
+
 def test_api_responses_validate_against_json_schema_generated_from_ui_zod() -> None:
     repository = ContractRepository()
     app.dependency_overrides[get_run_repository] = lambda: repository

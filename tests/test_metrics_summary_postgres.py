@@ -13,6 +13,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.modules.auth.application.scope import AuthScope
+from app.modules.auth.infrastructure.current_user import SqlAlchemyCurrentUserRepository
 from app.modules.reviews.application.get_metrics_summary import GetMetricsSummary
 from app.modules.reviews.application.list_pulls import ListRepositoryPulls
 from app.modules.reviews.infrastructure.metrics_summary import SqlAlchemyMetricsSummary
@@ -197,6 +198,31 @@ def test_metrics_summary_counts_visible_runs_and_todays_spend(portal_env: Env) -
         assert summary.workspaces[0].spent_today_usd == Decimal("0.175")
         assert summary.workspaces[0].daily_budget_usd == Decimal("1")
         assert summary.workspaces[0].paused is False
+
+    asyncio.run(
+        exercise(),
+        loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
+    )
+
+
+def test_metrics_summary_workspace_id_matches_auth_me(portal_env: Env) -> None:
+    async def exercise() -> None:
+        engine = portal_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        scope = AuthScope(42, (WS_A, WS_B))
+        try:
+            current = await SqlAlchemyCurrentUserRepository(factory).get_current_user(scope)
+            summary = await GetMetricsSummary(
+                SqlAlchemyMetricsSummary(factory, scope), now=lambda: _NOW
+            ).execute(scope, range="7d", repo=None)
+        finally:
+            await engine.dispose()
+
+        assert current is not None
+        me_ids = {item.id: item.name for item in current.workspaces}
+        summary_ids = {item.id: item.name for item in summary.workspaces}
+        assert summary_ids == me_ids
+        assert set(summary_ids) == {WS_A, WS_B}
 
     asyncio.run(
         exercise(),

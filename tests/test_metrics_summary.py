@@ -26,6 +26,10 @@ from app.modules.reviews.infrastructure.metrics_summary import SqlAlchemyMetrics
 
 _NOW = datetime(2026, 10, 28, 15, tzinfo=UTC)
 _SCOPE = AuthScope(42, (UUID("00000000-0000-4000-8000-00000000000a"),))
+_UNSET = UUID("00000000-0000-4000-8000-000000000001")
+_TIGHT = UUID("00000000-0000-4000-8000-000000000002")
+_ROOM = UUID("00000000-0000-4000-8000-000000000003")
+_MINE = UUID("00000000-0000-4000-8000-000000000004")
 _DAYS = (
     "2026-10-21",
     "2026-10-22",
@@ -70,9 +74,9 @@ def test_seven_day_summary_zero_fills_buckets_verdicts_and_pauses() -> None:
                 ),
             ),
             workspaces=(
-                WorkspaceSpend("unset", Decimal("0"), Decimal("10")),
-                WorkspaceSpend("tight", Decimal("1"), Decimal("0.60")),
-                WorkspaceSpend("room", Decimal("1"), Decimal("0.40")),
+                WorkspaceSpend(_UNSET, "unset", Decimal("0"), Decimal("10")),
+                WorkspaceSpend(_TIGHT, "tight", Decimal("1"), Decimal("0.60")),
+                WorkspaceSpend(_ROOM, "room", Decimal("1"), Decimal("0.40")),
             ),
         )
     )
@@ -126,10 +130,15 @@ def test_seven_day_summary_zero_fills_buckets_verdicts_and_pauses() -> None:
     assert summary.totals.succeeded_average_duration_seconds == 5.0
     paused = {item.name: item.paused for item in summary.workspaces}
     assert paused == {"unset": False, "tight": True, "room": False}
+    assert {item.name: item.id for item in summary.workspaces} == {
+        "unset": _UNSET,
+        "tight": _TIGHT,
+        "room": _ROOM,
+    }
 
 
 def test_invisible_repo_is_empty_and_omitted_repo_keeps_the_caller_workspace() -> None:
-    caller = WorkspaceSpend("mine", Decimal("1"), Decimal("0.40"))
+    caller = WorkspaceSpend(_MINE, "mine", Decimal("1"), Decimal("0.40"))
     source = _Source(
         _read(),
         by_repo={
@@ -148,8 +157,10 @@ def test_invisible_repo_is_empty_and_omitted_repo_keeps_the_caller_workspace() -
     assert hidden.totals.cost_usd == Decimal("0")
     assert hidden.series[0].run_count == 0
     assert [item.name for item in hidden.workspaces] == ["mine"]
+    assert hidden.workspaces[0].id == _MINE
     assert visible.totals.runs_by_status.succeeded == 1
     assert [item.name for item in visible.workspaces] == ["mine"]
+    assert visible.workspaces[0].id == _MINE
     assert source.calls[0][3] == "secret/other"
     assert source.calls[1][3] is None
 
