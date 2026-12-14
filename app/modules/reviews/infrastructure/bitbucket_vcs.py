@@ -30,6 +30,10 @@ from app.modules.reviews.application.commit_prefix_limits import (
     CommitMessagePrefix,
     commit_prefix_incomplete,
 )
+from app.modules.reviews.application.pr_limits import (
+    MAX_BITBUCKET_PR_FILES,
+    PrDiffSizeAccumulator,
+)
 from app.modules.reviews.application.prompt_builder import (
     FileStatus,
     PullRequestMeta,
@@ -48,7 +52,7 @@ from app.modules.reviews.application.vcs_diff import (
 )
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
-_MAX_FILES = 200
+_MAX_FILES = MAX_BITBUCKET_PR_FILES
 _PAGE_SIZE = 100
 _MAX_PAGES = 2
 _MAX_PATCH_BYTES = 1024 * 1024
@@ -413,6 +417,7 @@ class HttpBitbucketVcsProvider:
         endpoint = f"/2.0/repositories/%7B%7D/%7B{self._http.target.repository_uuid}%7D/{suffix}"
         values: list[_Stat] = []
         total: int | None = None
+        diff_size = PrDiffSizeAccumulator()
         try:
             for page in range(1, _MAX_PAGES + 1):
                 raw = await self._read_json(
@@ -436,9 +441,12 @@ class HttpBitbucketVcsProvider:
                         total = size
                     elif size != total:
                         raise ValueError("changing Bitbucket diffstat size")
-                values.extend(self._stat(item) for item in batch)
+                page_stats = [self._stat(item) for item in batch]
+                values.extend(page_stats)
                 if len(values) > _MAX_FILES:
                     raise _DiffstatLimitExceeded
+                for stat in page_stats:
+                    diff_size.add(changes=stat.additions + stat.deletions, patch=None)
                 if total is not None and len(values) > total:
                     raise ValueError("Bitbucket diffstat size mismatch")
                 more = self._validate_next(data.get("next"), endpoint, page)
@@ -453,7 +461,7 @@ class HttpBitbucketVcsProvider:
             return tuple(values)
         except _DiffstatLimitExceeded:
             raise RunFailure(
-                "bitbucket_review_limit_exceeded", "Bitbucket PR exceeds the diffstat file limit"
+                "too_many_files", "Bitbucket PR exceeds the diffstat file limit"
             ) from None
         except (ValueError, TypeError):
             raise RunFailure(
@@ -682,6 +690,7 @@ class HttpBitbucketVcsProvider:
         assert self._current is not None and self._stats is not None
         current = self._current
         files: list[VcsFile] = []
+        diff_size = PrDiffSizeAccumulator()
         for stat in self._stats:
             try:
                 paths = [stat.path]
@@ -699,6 +708,7 @@ class HttpBitbucketVcsProvider:
                 if error.kind != "body_too_large":
                     raise
                 patch, omission = None, OmissionReason.TOO_LARGE
+            diff_size.add(changes=stat.additions + stat.deletions, patch=patch)
             blob_id: str | None = None
             if stat.status != "removed":
                 blob_id = sha256(f"{current.head}:{stat.path}".encode()).hexdigest()
@@ -770,6 +780,8 @@ class HttpBitbucketVcsProvider:
                 "bitbucket_response_budget_exceeded",
                 "bitbucket_review_limit_exceeded",
                 "bitbucket_request_budget_exceeded",
+                "too_many_files",
+                "pr_diff_too_large",
             } or (isinstance(error, BitbucketRunHttpError) and error.kind == "rate_limited"):
                 raise
             raise MergeBaseUnavailable("Bitbucket merge base is unavailable") from None

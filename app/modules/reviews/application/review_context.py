@@ -61,7 +61,7 @@ from app.modules.reviews.application.diff_map import (
     has_reviewable_hunks,
     is_supported_path,
 )
-from app.modules.reviews.application.get_run_diff import MAX_DIFF_LINES
+from app.modules.reviews.application.get_run_diff import MAX_DIFF_LINES as MAX_DIFF_LINES
 from app.modules.reviews.application.graph_retriever import GraphRetriever
 from app.modules.reviews.application.policy_errors import PolicyError
 from app.modules.reviews.application.policy_snapshot import PolicySnapshot

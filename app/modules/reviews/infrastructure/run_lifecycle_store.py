@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, and_, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,6 +30,12 @@ from app.modules.reviews.application.diff_map import VcsProviderName
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.handle_review_run import RunGuardSnapshot
 from app.modules.reviews.application.policy_errors import policy_error_detail
+from app.modules.reviews.application.pr_limits import (
+    RATE_LIMIT_PR_1H_WINDOW,
+    RATE_LIMIT_PR_5M_WINDOW,
+    RATE_LIMIT_WORKSPACE_24H_WINDOW,
+    RateLimitWindowCounts,
+)
 from app.modules.reviews.application.process_run import RunVcsInput
 from app.modules.reviews.application.publish_run_review import (
     GITHUB_PUBLISH_TOOL,
@@ -258,6 +264,79 @@ class SqlAlchemyRunLifecycleStore:
             prompt_version_id=run.prompt_version_id,
             rule_version_id=run.rule_version_id,
             repository_id=repository.id,
+            code_change_id=run.code_change_id,
+            trigger=run.trigger,
+        )
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts:
+        # Serialize concurrent T5 claims across PRs of the same workspace (INC §7.3.1).
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('rate_limit:' || :workspace_id))"),
+            {"workspace_id": str(workspace_id)},
+        )
+        # Keep literal trigger predicates so PostgreSQL matches ix_runs_started_at_rate_limits.
+        row = (
+            await self._session.execute(
+                text(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (
+                            WHERE r.code_change_id = :code_change_id
+                              AND r.started_at > :cutoff_5m
+                        ) AS pr_5m,
+                        COUNT(*) FILTER (
+                            WHERE r.code_change_id = :code_change_id
+                              AND r.started_at > :cutoff_1h
+                        ) AS pr_1h,
+                        COUNT(*) FILTER (
+                            WHERE cc.repository_id = :repository_id
+                              AND r.started_at > :cutoff_1h
+                        ) AS repo_1h,
+                        COUNT(*) FILTER (
+                            WHERE cc.repository_id = :repository_id
+                        ) AS repo_24h,
+                        COUNT(*) FILTER (
+                            WHERE r.started_at > :cutoff_1h
+                        ) AS ws_1h,
+                        COUNT(*) AS ws_24h
+                    FROM runs r
+                    JOIN code_changes cc ON cc.id = r.code_change_id
+                    JOIN repositories repo ON repo.id = cc.repository_id
+                    JOIN provider_installations pi ON pi.id = repo.provider_installation_id
+                    WHERE pi.workspace_id = :workspace_id
+                      AND r.id <> :current_run_id
+                      AND r.started_at IS NOT NULL
+                      AND r.started_at > :cutoff_24h
+                      AND r.trigger IN ('webhook', 'manual')
+                      AND r.state <> 'skipped'
+                    """
+                ),
+                {
+                    "workspace_id": workspace_id,
+                    "repository_id": repository_id,
+                    "code_change_id": code_change_id,
+                    "current_run_id": run_id,
+                    "cutoff_5m": now - RATE_LIMIT_PR_5M_WINDOW,
+                    "cutoff_1h": now - RATE_LIMIT_PR_1H_WINDOW,
+                    "cutoff_24h": now - RATE_LIMIT_WORKSPACE_24H_WINDOW,
+                },
+            )
+        ).one()
+        return RateLimitWindowCounts(
+            pr_5m=int(row.pr_5m),
+            pr_1h=int(row.pr_1h),
+            repo_1h=int(row.repo_1h),
+            repo_24h=int(row.repo_24h),
+            ws_1h=int(row.ws_1h),
+            ws_24h=int(row.ws_24h),
         )
 
     async def claim(

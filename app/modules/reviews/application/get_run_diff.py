@@ -8,6 +8,7 @@ from typing import Protocol
 from uuid import UUID
 
 from app.modules.reviews.application.diff_map import identity_or_path_omission
+from app.modules.reviews.application.pr_limits import MAX_DIFF_LINES as MAX_DIFF_LINES
 from app.modules.reviews.application.prompt_builder import ChangedFile, FileStatus
 from app.modules.reviews.application.vcs_diff import (
     VcsFile,
@@ -15,7 +16,6 @@ from app.modules.reviews.application.vcs_diff import (
     parse_file_patch,
 )
 
-MAX_DIFF_LINES = 3000
 # Characters in a stored provider name: the width of both name columns of a run's diff.
 MAX_STORED_NAME_LENGTH = 1024
 

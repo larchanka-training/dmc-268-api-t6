@@ -11,7 +11,11 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from app.modules.reviews.application.run_failures import RunCancelled, RunFailure
+from app.modules.reviews.application.run_failures import (
+    RETRYABLE_ERROR_CODES,
+    RunCancelled,
+    RunFailure,
+)
 from app.modules.reviews.application.vcs_diff import (
     BlobTooLargeError,
     FetchVcsReviewInput,
@@ -125,8 +129,10 @@ def test_provider_rejects_pr_exceeding_github_3000_file_cap() -> None:
             pr = await provider.get_pull_request(
                 PullRequestLocator(17, "octo/repo", 7), checkpoint=provider_checkpoint
             )
-            with pytest.raises(ValueError, match="3000"):
+            with pytest.raises(RunFailure) as error:
                 await provider.get_diff(pr, checkpoint=provider_checkpoint)
+            assert error.value.error_code == "too_many_files"
+            assert error.value.error_code not in RETRYABLE_ERROR_CODES
 
     asyncio.run(exercise())
 

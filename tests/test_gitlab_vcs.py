@@ -203,9 +203,8 @@ def test_saved_version_uncertainty_never_becomes_an_empty_complete_diff(fault: s
                 await FetchVcsReviewInput(
                     HttpGitLabVcsProvider(http=http), checkpoint=checkpoint
                 ).execute(INPUT.locator, INPUT.head_sha, INPUT.base_sha)
-            assert error.value.error_code == "diff_fetch_failed" and "GitHub" not in str(
-                error.value
-            )
+            expected_code = "too_many_files" if fault == "too_many" else "diff_fetch_failed"
+            assert error.value.error_code == expected_code and "GitHub" not in str(error.value)
 
     asyncio.run(scenario())
 
