@@ -46,13 +46,35 @@ from app.modules.reviews.application.run_trace import RunTrace, traced_step
 from app.modules.reviews.application.vcs_diff import (
     MAX_BLOB_BYTES,
     FetchVcsReviewInput,
+    OmissionReason,
     PullRequestLocator,
     VcsProvider,
     VcsProviderSelector,
     VcsStageVerifier,
+    is_binary_content,
 )
 
 _LOGGER = logging.getLogger(__name__)
+_UNCACHEABLE_OMISSION_REASONS = frozenset(
+    {
+        OmissionReason.TOO_LARGE.value,
+        OmissionReason.GENERATED.value,
+        OmissionReason.BINARY.value,
+    }
+)
+
+
+def _decode_cacheable_blob(blob: bytes) -> str | None:
+    """Decode a VCS blob only when it fits ``MAX_BLOB_BYTES`` and carries no binary content."""
+    if len(blob) > MAX_BLOB_BYTES or is_binary_content(blob):
+        return None
+    try:
+        content = blob.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if "\x00" in content:
+        return None
+    return content
 
 
 class RunDiffProvider(Protocol):
@@ -402,20 +424,31 @@ class ReviewRunProcessor:
         assert self._provider is not None
         blobs: list[tuple[BlobCacheKey, str]] = []
         for file in files:
-            if run.repository_id is None or file.blob_sha is None:
+            if (
+                run.repository_id is None
+                or file.blob_sha is None
+                or file.omission_reason in _UNCACHEABLE_OMISSION_REASONS
+            ):
                 continue
             content = await self._provider.fetch_file_content(
                 code_change_id=run.code_change_id,
                 head_sha=run.head_sha,
                 path=file.filename,
             )
+            try:
+                raw = content.encode("utf-8")
+            except UnicodeEncodeError:
+                continue
+            cacheable = _decode_cacheable_blob(raw)
+            if cacheable is None:
+                continue
             blobs.append(
                 (
                     BlobCacheKey(
                         repository_id=run.repository_id,
                         blob_sha=file.blob_sha,
                     ),
-                    content,
+                    cacheable,
                 )
             )
         if blobs:
@@ -438,7 +471,7 @@ class ReviewRunProcessor:
             if (
                 file.blob_sha is None
                 or file.blob_sha in failed_blob_shas
-                or file.omission_reason in {"too_large", "generated"}
+                or file.omission_reason in _UNCACHEABLE_OMISSION_REASONS
             ):
                 continue
             key = BlobCacheKey(run.repository_id, file.blob_sha)
@@ -479,13 +512,8 @@ class ReviewRunProcessor:
                     exc_info=True,
                 )
                 continue
-            if len(blob) > MAX_BLOB_BYTES:
-                continue
-            try:
-                content = blob.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            if "\x00" in content:
+            content = _decode_cacheable_blob(blob)
+            if content is None:
                 continue
             blobs.append((key, content))
 
