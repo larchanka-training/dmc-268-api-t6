@@ -835,12 +835,14 @@ def _contract_mismatches(
     return mismatches
 
 
-# The API already returns these fields (#455). ui main's Zod schema, and therefore the
+# The API already returns these fields (#455, #204). ui main's Zod schema, and therefore the
 # honest snapshot at UI_CONTRACT_COMMIT, does not. The mirror compares the rest. When a UI
 # commit adds the field, regenerate the snapshot and delete the name here.
 _API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
     "Repository": frozenset({"prDescriptionBadge"}),
     "RepositoryUpdate": frozenset({"prDescriptionBadge"}),
+    "RunSession": frozenset({"policyDiagnostic"}),
+    "RunDetail": frozenset({"policyDiagnostic"}),
 }
 
 
@@ -870,6 +872,17 @@ def test_pr_description_badge_is_not_in_the_ui_snapshot_yet() -> None:
         assert "prDescriptionBadge" not in zod[zod_name]["properties"]
 
 
+def test_policy_diagnostic_is_not_in_the_ui_snapshot_yet() -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    for component, zod_name in (
+        ("RunSession", "runSession"),
+        ("RunDetail", "runDetail"),
+    ):
+        assert "policyDiagnostic" in spec[component]["properties"]
+        assert "policyDiagnostic" not in zod[zod_name]["properties"]
+
+
 def test_ui_zod_snapshot_covers_the_shared_dtos() -> None:
     assert _generated_schemas().keys() == UI_ZOD_COMPONENTS.keys()
     assert len(UI_ZOD_COMPONENTS) >= 12
@@ -886,11 +899,14 @@ def test_contract_mirror_distinguishes_null_only_from_nullable_string() -> None:
 @pytest.mark.parametrize(("zod_name", "component"), UI_ZOD_COMPONENTS.items())
 def test_component_schemas_mirror_the_ui_zod_contract(zod_name: str, component: str) -> None:
     components = _components()
+    shared_components = {
+        name: _spec_shared_with_the_ui_snapshot(name, schema) for name, schema in components.items()
+    }
 
     mismatches = _contract_mismatches(
-        _spec_shared_with_the_ui_snapshot(component, components[component]),
+        shared_components[component],
         _generated_schemas()[zod_name],
-        components,
+        shared_components,
         component,
     )
 

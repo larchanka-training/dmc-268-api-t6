@@ -343,6 +343,7 @@ def test_mask_error_diagnostic_keeps_line_column_and_mask_index_apart() -> None:
         "actual": None,
         "actual_is_lower_bound": False,
         "retryable": False,
+        "excerpt": "src/a?.py",
     }
 
 

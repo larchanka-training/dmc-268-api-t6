@@ -620,6 +620,11 @@ def to_run_session_dto(item: RunListItem) -> RunSessionDto:
         started_at=item.started_at,
         finished_at=item.finished_at,
         error_code=item.error_code,
+        policy_diagnostic=(
+            RulesDiagnosticDto.model_validate(item.policy_diagnostic, from_attributes=True)
+            if item.policy_diagnostic is not None
+            else None
+        ),
         model=item.model,
         action_count=item.action_count,
         summary_only=item.summary_only,

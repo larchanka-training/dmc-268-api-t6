@@ -19,6 +19,7 @@ from app.modules.reviews.application.get_run import FindingView, RunReview
 from app.modules.reviews.application.get_run_actions import RunAction, RunActionResponse
 from app.modules.reviews.application.get_run_comments import PublishedComment
 from app.modules.reviews.application.list_runs import RunCursor, RunListItem
+from app.modules.reviews.application.policy_errors import PolicyDiagnostic
 from tests.portal_test_client import authenticated_test_client as TestClient
 
 CONTRACTS_PATH = Path(__file__).parent / "fixtures" / "ui_zod_contracts.json"
@@ -157,6 +158,18 @@ def _generated_schemas() -> dict[str, Any]:
     return schemas
 
 
+def _without_pending_run_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    # The pinned UI snapshot does not know policyDiagnostic (#204) yet; the rest still matches.
+    return {key: value for key, value in payload.items() if key != "policyDiagnostic"}
+
+
+def _without_pending_list_fields(page: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **page,
+        "items": [_without_pending_run_fields(item) for item in page["items"]],
+    }
+
+
 def test_api_responses_validate_against_json_schema_generated_from_ui_zod() -> None:
     repository = ContractRepository()
     app.dependency_overrides[get_run_repository] = lambda: repository
@@ -175,12 +188,19 @@ def test_api_responses_validate_against_json_schema_generated_from_ui_zod() -> N
     assert run_actions.status_code == 200
     assert review_comments.status_code == 200
 
+    listed_body = run_list_page.json()
+    detail_body = run_detail.json()
+    assert listed_body["items"][0]["policyDiagnostic"] is None
+    assert detail_body["policyDiagnostic"] is None
+
     schemas = _generated_schemas()
-    Draft202012Validator(schemas["runListPage"]).validate(run_list_page.json())
-    Draft202012Validator(schemas["runSession"]).validate(run_list_page.json()["items"][0])
-    Draft202012Validator(schemas["runDetail"]).validate(run_detail.json())
-    assert run_detail.json()["findings"]
-    Draft202012Validator(schemas["findingView"]).validate(run_detail.json()["findings"][0])
+    Draft202012Validator(schemas["runListPage"]).validate(_without_pending_list_fields(listed_body))
+    Draft202012Validator(schemas["runSession"]).validate(
+        _without_pending_run_fields(listed_body["items"][0])
+    )
+    Draft202012Validator(schemas["runDetail"]).validate(_without_pending_run_fields(detail_body))
+    assert detail_body["findings"]
+    Draft202012Validator(schemas["findingView"]).validate(detail_body["findings"][0])
     Draft202012Validator(schemas["runAction"]).validate(run_actions.json()[0])
     Draft202012Validator(schemas["reviewComment"]).validate(review_comments.json()[0])
 
@@ -211,6 +231,53 @@ def test_run_origin_validates_against_json_schema_generated_from_ui_zod(
     listed, detail = run_origin_responses(run_changes)
 
     schemas = _generated_schemas()
-    Draft202012Validator(schemas["runListPage"]).validate(listed)
-    Draft202012Validator(schemas["runDetail"]).validate(detail)
-    Draft202012Validator(schemas["runSession"]).validate(listed["items"][0])
+    Draft202012Validator(schemas["runListPage"]).validate(_without_pending_list_fields(listed))
+    Draft202012Validator(schemas["runDetail"]).validate(_without_pending_run_fields(detail))
+    Draft202012Validator(schemas["runSession"]).validate(
+        _without_pending_run_fields(listed["items"][0])
+    )
+
+
+def test_run_policy_diagnostic_validates_against_ui_zod_schema() -> None:
+    diagnostic = PolicyDiagnostic(
+        code="policy_ignore_pattern_invalid",
+        message=(
+            "The review-ignore block has a mask that is not allowed. "
+            "Where: file `.review/rules.md`, line 3, column 1, mask `bad[mask`."
+        ),
+        line=3,
+        column=1,
+        retryable=False,
+        pattern_index=0,
+        excerpt="bad[mask",
+    )
+    repository = ContractRepository()
+    repository.run_changes = {
+        "status": RunStatus.FAILED,
+        "error_code": "policy_ignore_pattern_invalid",
+        "policy_diagnostic": diagnostic,
+    }
+    app.dependency_overrides[get_run_repository] = lambda: repository
+    try:
+        client = TestClient(app)
+        listed = client.get("/api/runs").json()
+        detail = client.get(f"/api/runs/{RUN_ID}").json()
+    finally:
+        app.dependency_overrides.clear()
+
+    schemas = _generated_schemas()
+    Draft202012Validator(schemas["runListPage"]).validate(_without_pending_list_fields(listed))
+    Draft202012Validator(schemas["runSession"]).validate(
+        _without_pending_run_fields(listed["items"][0])
+    )
+    Draft202012Validator(schemas["runDetail"]).validate(_without_pending_run_fields(detail))
+    assert listed["items"][0]["policyDiagnostic"] == detail["policyDiagnostic"]
+    assert detail["policyDiagnostic"] == {
+        "code": "policy_ignore_pattern_invalid",
+        "message": diagnostic.message,
+        "line": 3,
+        "column": 1,
+        "retryable": False,
+        "patternIndex": 0,
+        "excerpt": "bad[mask",
+    }

@@ -1724,6 +1724,7 @@ components:
         - usage
         - triggeredBy
         - errorCode
+        - policyDiagnostic
       properties:
         id:
           type: string
@@ -1787,6 +1788,13 @@ components:
           description: >-
             Code from docs/PIPELINE_SPEC.md §6: the failure reason when `status` is `failed`,
             the termination reason when it is `cancelled` or `skipped`; null otherwise.
+        policyDiagnostic:
+          anyOf:
+            - $ref: "#/components/schemas/RulesDiagnostic"
+            - type: "null"
+          description: >-
+            Structured policy failure diagnostic (`RulesDiagnostic`, RULES_FORMAT_SPEC §9) when
+            `status` is `failed` with a `policy_*` `errorCode`; null for all other runs.
       additionalProperties: false
     RunDetail:
       type: object
@@ -1811,6 +1819,7 @@ components:
         - usage
         - triggeredBy
         - errorCode
+        - policyDiagnostic
         - findings
         - summary
         - verdict
@@ -1880,6 +1889,13 @@ components:
           description: >-
             Code from docs/PIPELINE_SPEC.md §6: the failure reason when `status` is `failed`,
             the termination reason when it is `cancelled` or `skipped`; null otherwise.
+        policyDiagnostic:
+          anyOf:
+            - $ref: "#/components/schemas/RulesDiagnostic"
+            - type: "null"
+          description: >-
+            Structured policy failure diagnostic (`RulesDiagnostic`, RULES_FORMAT_SPEC §9) when
+            `status` is `failed` with a `policy_*` `errorCode`; null for all other runs.
         findings:
           type: array
           description: Published findings, ordered by severity.

@@ -104,6 +104,7 @@ def test_runs_list_uses_the_camel_case_contract() -> None:
                 "startedAt": "2026-09-24T00:00:00Z",
                 "finishedAt": None,
                 "errorCode": None,
+                "policyDiagnostic": None,
                 "model": "gpt-test",
                 "actionCount": 2,
                 "summaryOnly": False,
@@ -120,6 +121,47 @@ def test_runs_list_uses_the_camel_case_contract() -> None:
             }
         ],
         "nextCursor": None,
+    }
+
+
+def test_runs_list_serializes_policy_diagnostic_for_failed_policy_run() -> None:
+    from app.modules.reviews.application.policy_errors import PolicyDiagnostic
+
+    diagnostic = PolicyDiagnostic(
+        code="policy_ignore_pattern_invalid",
+        message=(
+            "The review-ignore block has a mask that is not allowed. "
+            "Where: file `.review/rules.md`, line 3, column 1, mask `bad[mask`."
+        ),
+        line=3,
+        column=1,
+        retryable=False,
+        pattern_index=0,
+        excerpt="bad[mask",
+    )
+    failed_item = replace(
+        make_item(2, datetime(2026, 9, 24, tzinfo=UTC)),
+        status=RunStatus.FAILED,
+        finished_at=datetime(2026, 9, 24, 0, 1, tzinfo=UTC),
+        error_code="policy_ignore_pattern_invalid",
+        policy_diagnostic=diagnostic,
+    )
+    repository = FakeRunRepository([failed_item])
+    app.dependency_overrides[get_run_repository] = lambda: repository
+    try:
+        response = TestClient(app).get("/api/runs")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["policyDiagnostic"] == {
+        "code": "policy_ignore_pattern_invalid",
+        "message": diagnostic.message,
+        "line": 3,
+        "column": 1,
+        "retryable": False,
+        "patternIndex": 0,
+        "excerpt": "bad[mask",
     }
 
 
