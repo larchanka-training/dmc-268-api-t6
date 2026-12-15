@@ -32,9 +32,7 @@ from app.modules.reviews.infrastructure.run_lifecycle_store import (
     SqlAlchemyRunTraceUnitOfWork,
 )
 from tests.portal_postgres import NOW, RUN_B, RUN_DONE, WS_A, WS_B, Env, portal_schema
-from tests.rules_simulation_postgres import store_simulation
-
-SIMULATION = UUID("00000000-0000-4000-8000-000000031101")
+from tests.rules_simulation_postgres import SIMULATION, store_simulation
 
 
 @pytest.fixture

@@ -1,14 +1,31 @@
-"""Stored rules simulations for the PostgreSQL tests of #311, on the ``portal_postgres`` seed."""
+"""Setup shared by the PostgreSQL tests of rules simulations (#311), on the portal seed."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from tests.portal_postgres import REPO_A
+from tests.portal_postgres import REPO_A, Env
+
+SIMULATION = UUID("00000000-0000-4000-8000-000000031101")
+
+
+def run_scenario(env: Env, scenario: Callable[[async_sessionmaker[Any]], Awaitable[None]]) -> None:
+    """Run ``scenario`` on one session factory of the seeded schema."""
+
+    async def main() -> None:
+        engine = env.engine()
+        try:
+            await scenario(async_sessionmaker(engine, expire_on_commit=False))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(main())
 
 
 async def store_simulation(
