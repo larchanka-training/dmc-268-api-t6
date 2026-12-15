@@ -89,6 +89,7 @@ class GitLabMergeRequestCommand:
             or not 0 < self.iid <= 2147483647
             or not isinstance(self.action, str)
             or self.action not in GitLabMergeRequestAction
+            or (self.actor_login is not None and not isinstance(self.actor_login, str))
         ):
             raise ValueError("Invalid GitLab merge request command")
 
