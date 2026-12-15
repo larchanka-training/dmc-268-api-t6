@@ -65,6 +65,8 @@ def run_item(status: RunStatus = RunStatus.SUCCEEDED, *, summary_only: bool = Fa
         head_sha="a" * 40,
         created_at=NOW,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
         summary_only=summary_only,
     )
 
@@ -98,9 +100,6 @@ def review(*severities: str, usage_calls: int = 1) -> RunReview:
         findings=[finding(item, index) for index, item in enumerate(severities)],
         summary={"problem": "p", "done_well": "d", "effort": "small"},
         usage_calls=usage_calls,
-        tokens_in=100,
-        tokens_out=20,
-        cost_usd=Decimal("0.01"),
     )
 
 

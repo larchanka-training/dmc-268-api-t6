@@ -1,9 +1,10 @@
 import asyncio
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from app.common.domain.run_enums import Engine, RunStatus
-from app.modules.reviews.application.list_runs import ListRuns, RunCursor, RunListItem
+from app.modules.reviews.application.list_runs import ListRuns, RunCursor, RunListItem, RunUsage
 
 
 class FakeRunRepository:
@@ -53,6 +54,8 @@ def test_list_runs_builds_a_cursor_from_the_last_returned_item() -> None:
         head_sha="a" * 40,
         created_at=created_at,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
     second = RunListItem(
         provider="github",
@@ -73,6 +76,8 @@ def test_list_runs_builds_a_cursor_from_the_last_returned_item() -> None:
         head_sha="b" * 40,
         created_at=created_at,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
 
     class FullPageRepository(FakeRunRepository):

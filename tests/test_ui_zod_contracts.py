@@ -18,7 +18,7 @@ from app.main import app, get_run_repository
 from app.modules.reviews.application.get_run import FindingView, RunReview
 from app.modules.reviews.application.get_run_actions import RunAction, RunActionResponse
 from app.modules.reviews.application.get_run_comments import PublishedComment
-from app.modules.reviews.application.list_runs import RunCursor, RunListItem
+from app.modules.reviews.application.list_runs import RunCursor, RunListItem, RunUsage
 from app.modules.reviews.application.policy_errors import PolicyDiagnostic
 from tests.portal_test_client import authenticated_test_client as TestClient
 
@@ -75,6 +75,8 @@ class ContractRepository:
             head_sha="a" * 40,
             created_at=datetime(2026, 9, 24, 23, 59, 30, tzinfo=UTC),
             trigger="webhook",
+            usage=RunUsage(tokens_in=1200, tokens_out=300, cost_usd=Decimal("0.02")),
+            triggered_by=None,
             summary_only=False,
         )
         return replace(item, **self.run_changes)
@@ -106,9 +108,6 @@ class ContractRepository:
             ],
             summary={"problem": "One bug.", "done_well": "Clear names.", "effort": "small"},
             usage_calls=1,
-            tokens_in=1200,
-            tokens_out=300,
-            cost_usd=Decimal("0.02"),
         )
 
     async def get_run_actions(self, run_id: UUID) -> list[RunAction] | None:

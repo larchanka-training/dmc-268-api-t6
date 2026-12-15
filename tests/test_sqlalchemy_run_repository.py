@@ -113,7 +113,7 @@ def test_sqlalchemy_run_repository_filters_and_orders_with_a_tied_timestamp_curs
         head_sha="a" * 40,
         created_at=created_at,
         trigger="webhook",
-        triggered_by=None,
+        triggered_by="octocat",
         data_purged_at=None,
     )
     code_change = SimpleNamespace(
@@ -146,12 +146,18 @@ def test_sqlalchemy_run_repository_filters_and_orders_with_a_tied_timestamp_curs
     assert items[0].usage.tokens_in == 12
     assert items[0].usage.tokens_out == 5
     assert items[0].usage.cost_usd == Decimal("0.25")
+    assert items[0].triggered_by == "octocat"
     assert items[0].head_sha == "a" * 40
     assert session.statement is not None
     compiled = session.statement.compile()
     sql = str(compiled)
+    lowered_sql = sql.lower()
     assert "runs.state =" in sql
     assert "repositories.full_name =" in sql
+    assert "coalesce(" in lowered_sql
+    assert "sum(usage_events.tokens_in)" in lowered_sql
+    assert "sum(usage_events.tokens_out)" in lowered_sql
+    assert "sum(usage_events.cost_usd)" in lowered_sql
     # One row comparison, the same order as ORDER BY: an index condition, not a filter (#456).
     assert "(runs.created_at, runs.id) <" in sql
     assert "ORDER BY runs.created_at DESC, runs.id DESC" in sql
@@ -176,7 +182,7 @@ def test_sqlalchemy_run_repository_gets_detail_with_one_summary_query() -> None:
         head_sha="a" * 40,
         created_at=created_at,
         trigger="rerun",
-        triggered_by=None,
+        triggered_by="octocat",
         data_purged_at=None,
     )
     code_change = SimpleNamespace(
@@ -194,14 +200,20 @@ def test_sqlalchemy_run_repository_gets_detail_with_one_summary_query() -> None:
     assert item.model is None
     assert item.action_count == 4
     assert item.trigger == "rerun"
+    assert item.triggered_by == "octocat"
     assert item.provider == "github"
     assert item.created_at == created_at
     assert session.statement is not None
     compiled = session.statement.compile()
     sql = str(compiled)
+    lowered_sql = sql.lower()
     assert "WHERE runs.id =" in sql
     assert "SELECT usage_events.model" in sql
     assert "SELECT count(*)" in sql
+    assert "coalesce(" in lowered_sql
+    assert "sum(usage_events.tokens_in)" in lowered_sql
+    assert "sum(usage_events.tokens_out)" in lowered_sql
+    assert "sum(usage_events.cost_usd)" in lowered_sql
     assert run.id in compiled.params.values()
 
 

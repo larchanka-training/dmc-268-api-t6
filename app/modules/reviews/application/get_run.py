@@ -46,9 +46,6 @@ class RunReview:
     findings: list[FindingView]
     summary: dict[str, str] | None
     usage_calls: int
-    tokens_in: int
-    tokens_out: int
-    cost_usd: Decimal
     saved_result: SavedReviewResult | None = None
 
 
