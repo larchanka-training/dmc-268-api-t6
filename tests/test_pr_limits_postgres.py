@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,12 +26,7 @@ from app.modules.reviews.application.handle_review_run import (
     DeliveryOutcome,
     HandleReviewRun,
 )
-from app.modules.reviews.application.pr_limits import (
-    RATE_LIMIT_PR_1H_WINDOW,
-    RATE_LIMIT_PR_5M_WINDOW,
-    RATE_LIMIT_WORKSPACE_24H_WINDOW,
-    RateLimitWindowCounts,
-)
+from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
 from app.modules.reviews.infrastructure.run_lifecycle_store import (
     SqlAlchemyRunLifecycleStore,
     SqlAlchemyRunLifecycleUnitOfWork,
@@ -454,9 +450,11 @@ def test_rate_limit_partial_index_used_by_planner_and_migration_round_trips() ->
     with migrated_connection(database_url, "pr_limits_idx") as conn:
         config = alembic_config()
         config.attributes["connection"] = conn
+        head = ScriptDirectory.from_config(config).get_current_head()
+        assert head is not None
 
         version = conn.scalar(text("SELECT version_num FROM alembic_version"))
-        assert version == "20261214_0073"
+        assert version == head
         indexes = {idx["name"] for idx in inspect(conn).get_indexes("runs", schema="pr_limits_idx")}
         assert "ix_runs_started_at_rate_limits" in indexes
 
@@ -502,16 +500,16 @@ def test_rate_limit_partial_index_used_by_planner_and_migration_round_trips() ->
                 "repository_id": REPO_A,
                 "code_change_id": PR_OPEN,
                 "current_run_id": uuid4(),
-                "cutoff_5m": _NOW - RATE_LIMIT_PR_5M_WINDOW,
-                "cutoff_1h": _NOW - RATE_LIMIT_PR_1H_WINDOW,
-                "cutoff_24h": _NOW - RATE_LIMIT_WORKSPACE_24H_WINDOW,
+                "cutoff_5m": _NOW - timedelta(minutes=5),
+                "cutoff_1h": _NOW - timedelta(hours=1),
+                "cutoff_24h": _NOW - timedelta(hours=24),
             },
         ).scalar_one()
         plan = json.loads(plan_json) if isinstance(plan_json, str) else plan_json
         assert _plan_uses_index(plan, "ix_runs_started_at_rate_limits"), plan
         conn.commit()
 
-        command.downgrade(config, "20261110_0072")
+        command.downgrade(config, "20261213_0073")
         conn.commit()
         indexes = {idx["name"] for idx in inspect(conn).get_indexes("runs", schema="pr_limits_idx")}
         assert "ix_runs_started_at_rate_limits" not in indexes
@@ -519,6 +517,6 @@ def test_rate_limit_partial_index_used_by_planner_and_migration_round_trips() ->
         command.upgrade(config, "head")
         conn.commit()
         version = conn.scalar(text("SELECT version_num FROM alembic_version"))
-        assert version == "20261214_0073"
+        assert version == head
         indexes = {idx["name"] for idx in inspect(conn).get_indexes("runs", schema="pr_limits_idx")}
         assert "ix_runs_started_at_rate_limits" in indexes

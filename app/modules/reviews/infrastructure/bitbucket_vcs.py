@@ -692,6 +692,7 @@ class HttpBitbucketVcsProvider:
         files: list[VcsFile] = []
         diff_size = PrDiffSizeAccumulator()
         for stat in self._stats:
+            raw_patch_bytes: int | None = None
             try:
                 paths = [stat.path]
                 if stat.old_path is not None and stat.old_path != stat.path:
@@ -708,7 +709,12 @@ class HttpBitbucketVcsProvider:
                 if error.kind != "body_too_large":
                     raise
                 patch, omission = None, OmissionReason.TOO_LARGE
-            diff_size.add(changes=stat.additions + stat.deletions, patch=patch)
+                raw_patch_bytes = _MAX_PATCH_BYTES + 1
+            diff_size.add(
+                changes=stat.additions + stat.deletions,
+                patch=patch,
+                patch_bytes=raw_patch_bytes,
+            )
             blob_id: str | None = None
             if stat.status != "removed":
                 blob_id = sha256(f"{current.head}:{stat.path}".encode()).hexdigest()

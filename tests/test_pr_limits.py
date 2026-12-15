@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,9 @@ from app.modules.reviews.application.pr_limits import (
     RATE_LIMIT_PR_5M,
     RATE_LIMIT_REPO_1H,
     RATE_LIMIT_REPO_24H,
+    RATE_LIMIT_WINDOW_1H,
+    RATE_LIMIT_WINDOW_5M,
+    RATE_LIMIT_WINDOW_24H,
     RATE_LIMIT_WORKSPACE_1H,
     RATE_LIMIT_WORKSPACE_24H,
     PrDiffSizeAccumulator,
@@ -146,6 +150,15 @@ def test_pr_limit_constants_share_one_source_of_truth() -> None:
     assert gitlab_vcs._MAX_FILES == MAX_GITLAB_PR_FILES == 200
     assert MAX_PR_DIFF_LINES == 100_000
     assert MAX_PR_DIFF_PATCH_BYTES == 20 * 1024 * 1024
+    assert RATE_LIMIT_PR_5M == 3
+    assert RATE_LIMIT_PR_1H == 10
+    assert RATE_LIMIT_REPO_1H == 30
+    assert RATE_LIMIT_REPO_24H == 100
+    assert RATE_LIMIT_WORKSPACE_1H == 120
+    assert RATE_LIMIT_WORKSPACE_24H == 500
+    assert timedelta(minutes=5) == RATE_LIMIT_WINDOW_5M
+    assert timedelta(hours=1) == RATE_LIMIT_WINDOW_1H
+    assert timedelta(hours=24) == RATE_LIMIT_WINDOW_24H
     assert {"too_many_files", "pr_diff_too_large"} <= KNOWN_ERROR_CODES
     assert {"too_many_files", "pr_diff_too_large"}.isdisjoint(RETRYABLE_ERROR_CODES)
 
@@ -432,6 +445,60 @@ def test_bitbucket_pr_diff_too_large_stops_before_patch_reads() -> None:
     ]
 
 
+def test_bitbucket_oversized_patches_count_toward_20_mib_pr_diff_limit() -> None:
+    """Bitbucket body_too_large omitted patches still count >1 MiB toward the 20 MiB L2 cap."""
+    diff_requests: list[str] = []
+    oversized_patch = b"x" * (1024 * 1024 + 1)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"{BB_PREFIX}/pullrequests/7":
+            return httpx.Response(200, json=bb_pr())
+        if request.url.path == f"{BB_PREFIX}/diffstat/{BB_HEAD}..{BB_BASE}":
+            return httpx.Response(
+                200,
+                json={
+                    "size": 21,
+                    "page": 1,
+                    "pagelen": 100,
+                    "values": [
+                        {
+                            "status": "added",
+                            "lines_added": 1,
+                            "lines_removed": 0,
+                            "old": None,
+                            "new": {"path": f"src/big_{i}.py", "size": 1024 * 1024 + 1},
+                        }
+                        for i in range(21)
+                    ],
+                },
+            )
+        if request.url.path == f"{BB_PREFIX}/diff/{BB_HEAD}..{BB_BASE}":
+            diff_requests.append(request.url.params.get("path", ""))
+            return httpx.Response(200, content=oversized_patch)
+        raise AssertionError(request.url.path)
+
+    async def pipeline(claimed: ClaimedAttempt, llm_calls: list[str]) -> bool:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            vcs = HttpBitbucketVcsProvider(
+                http=BitbucketRunHttp(client, BitbucketCredentials(), BB_TARGET),
+                locator=bb_locator(),
+            )
+            await FetchVcsReviewInput(vcs, checkpoint=provider_checkpoint).execute(
+                bb_locator(), BB_HEAD, BB_BASE
+            )
+        llm_calls.append("llm.call")
+        return True
+
+    outcome, run, retries, _checks, llm_calls = _run_through_worker(pipeline)
+
+    assert outcome is DeliveryOutcome.ACK
+    assert run.state == "failed"
+    assert run.error_code == "pr_diff_too_large"
+    assert retries.published == []
+    assert llm_calls == []
+    assert len(diff_requests) == 20
+
+
 def test_gitlab_pr_diff_too_large_stops_before_head_file_calls() -> None:
     """GitLab diffs >100 000 cumulative lines fail with pr_diff_too_large before HEAD reads."""
     head_calls = 0
@@ -564,12 +631,12 @@ def test_summary_only_threshold_between_3000_and_100000_uses_shared_constant() -
 @pytest.mark.parametrize(
     ("window_name", "below_cap", "at_cap"),
     [
-        ("pr_5m", RATE_LIMIT_PR_5M - 1, RATE_LIMIT_PR_5M),
-        ("pr_1h", RATE_LIMIT_PR_1H - 1, RATE_LIMIT_PR_1H),
-        ("repo_1h", RATE_LIMIT_REPO_1H - 1, RATE_LIMIT_REPO_1H),
-        ("repo_24h", RATE_LIMIT_REPO_24H - 1, RATE_LIMIT_REPO_24H),
-        ("ws_1h", RATE_LIMIT_WORKSPACE_1H - 1, RATE_LIMIT_WORKSPACE_1H),
-        ("ws_24h", RATE_LIMIT_WORKSPACE_24H - 1, RATE_LIMIT_WORKSPACE_24H),
+        ("pr_5m", 2, 3),
+        ("pr_1h", 9, 10),
+        ("repo_1h", 29, 30),
+        ("repo_24h", 99, 100),
+        ("ws_1h", 119, 120),
+        ("ws_24h", 499, 500),
     ],
 )
 def test_rate_limit_all_six_windows_boundary_and_overflow(
@@ -616,12 +683,12 @@ def test_rate_limit_all_six_windows_boundary_and_overflow(
 def test_rate_limit_exempts_retries_and_reruns_and_runs_after_cheap_guards() -> None:
     """QA-LIM-23e & INC §7.3.1: retries (attempt>=1), reruns, and cheap-guard rejects skip lock."""
     saturated = RateLimitWindowCounts(
-        pr_5m=RATE_LIMIT_PR_5M,
-        pr_1h=RATE_LIMIT_PR_1H,
-        repo_1h=RATE_LIMIT_REPO_1H,
-        repo_24h=RATE_LIMIT_REPO_24H,
-        ws_1h=RATE_LIMIT_WORKSPACE_1H,
-        ws_24h=RATE_LIMIT_WORKSPACE_24H,
+        pr_5m=3,
+        pr_1h=10,
+        repo_1h=30,
+        repo_24h=100,
+        ws_1h=120,
+        ws_24h=500,
     )
 
     async def pipeline(claimed: ClaimedAttempt, llm_calls: list[str]) -> bool:

@@ -55,6 +55,7 @@ from app.modules.reviews.application.run_failures import (
     cancellation_reason,
     classify_failure,
 )
+from app.modules.reviews.application.run_trigger import RunTrigger
 from app.modules.reviews.application.try_enqueue_webhook_run import PendingRunMessage
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,7 +93,7 @@ class RunGuardSnapshot:
     origin_active: bool = True
     repository_id: UUID | None = None
     code_change_id: UUID | None = None
-    trigger: str = "webhook"
+    trigger: RunTrigger = "webhook"
 
 
 @dataclass(frozen=True)

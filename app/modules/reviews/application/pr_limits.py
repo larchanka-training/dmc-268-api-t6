@@ -26,17 +26,14 @@ MAX_PR_DIFF_PATCH_BYTES = 20 * 1024 * 1024  # 20 MiB UTF-8 patch bytes.
 # L5 RunGuard T5 sliding-window run frequency limits (INC §7.3.1).
 RATE_LIMITED_TRIGGERS = frozenset({"webhook", "manual"})
 RATE_LIMIT_PR_5M = 3
-RATE_LIMIT_PR_5M_WINDOW = timedelta(minutes=5)
 RATE_LIMIT_PR_1H = 10
-RATE_LIMIT_PR_1H_WINDOW = timedelta(hours=1)
 RATE_LIMIT_REPO_1H = 30
-RATE_LIMIT_REPO_1H_WINDOW = timedelta(hours=1)
 RATE_LIMIT_REPO_24H = 100
-RATE_LIMIT_REPO_24H_WINDOW = timedelta(hours=24)
 RATE_LIMIT_WORKSPACE_1H = 120
-RATE_LIMIT_WORKSPACE_1H_WINDOW = timedelta(hours=1)
 RATE_LIMIT_WORKSPACE_24H = 500
-RATE_LIMIT_WORKSPACE_24H_WINDOW = timedelta(hours=24)
+RATE_LIMIT_WINDOW_5M = timedelta(minutes=5)
+RATE_LIMIT_WINDOW_1H = timedelta(hours=1)
+RATE_LIMIT_WINDOW_24H = timedelta(hours=24)
 
 
 class PrDiffSizeAccumulator:
@@ -50,9 +47,11 @@ class PrDiffSizeAccumulator:
         self.total_lines = 0
         self.total_patch_bytes = 0
 
-    def add(self, *, changes: int, patch: str | None) -> None:
+    def add(self, *, changes: int, patch: str | None, patch_bytes: int | None = None) -> None:
         self.total_lines += changes
-        if patch:
+        if patch_bytes is not None:
+            self.total_patch_bytes += patch_bytes
+        elif patch:
             self.total_patch_bytes += len(patch.encode("utf-8"))
         if self.total_lines > MAX_PR_DIFF_LINES or self.total_patch_bytes > MAX_PR_DIFF_PATCH_BYTES:
             raise RunFailure(

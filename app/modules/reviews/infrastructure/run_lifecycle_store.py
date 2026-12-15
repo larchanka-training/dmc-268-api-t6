@@ -31,9 +31,9 @@ from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.handle_review_run import RunGuardSnapshot
 from app.modules.reviews.application.policy_errors import policy_error_detail
 from app.modules.reviews.application.pr_limits import (
-    RATE_LIMIT_PR_1H_WINDOW,
-    RATE_LIMIT_PR_5M_WINDOW,
-    RATE_LIMIT_WORKSPACE_24H_WINDOW,
+    RATE_LIMIT_WINDOW_1H,
+    RATE_LIMIT_WINDOW_5M,
+    RATE_LIMIT_WINDOW_24H,
     RateLimitWindowCounts,
 )
 from app.modules.reviews.application.process_run import RunVcsInput
@@ -324,9 +324,9 @@ class SqlAlchemyRunLifecycleStore:
                     "repository_id": repository_id,
                     "code_change_id": code_change_id,
                     "current_run_id": run_id,
-                    "cutoff_5m": now - RATE_LIMIT_PR_5M_WINDOW,
-                    "cutoff_1h": now - RATE_LIMIT_PR_1H_WINDOW,
-                    "cutoff_24h": now - RATE_LIMIT_WORKSPACE_24H_WINDOW,
+                    "cutoff_5m": now - RATE_LIMIT_WINDOW_5M,
+                    "cutoff_1h": now - RATE_LIMIT_WINDOW_1H,
+                    "cutoff_24h": now - RATE_LIMIT_WINDOW_24H,
                 },
             )
         ).one()

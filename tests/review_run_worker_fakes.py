@@ -23,6 +23,7 @@ from app.modules.reviews.application.handle_review_run import (
     RunGuardSnapshot,
 )
 from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
+from app.modules.reviews.application.run_trigger import RunTrigger
 from app.modules.reviews.application.try_enqueue_webhook_run import PendingRunMessage
 
 RUN = UUID("11111111-1111-1111-1111-111111111111")
@@ -50,7 +51,7 @@ class FakeRun:
     notifications: list[str] = field(default_factory=list)
     lease_extensions: list[datetime] = field(default_factory=list)
     lease_owner_lost: bool = False
-    trigger: str = "webhook"
+    trigger: RunTrigger = "webhook"
     rate_limit_counts: RateLimitWindowCounts = field(default_factory=RateLimitWindowCounts)
     rate_limit_checks: int = 0
 

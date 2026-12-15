@@ -132,8 +132,7 @@ generated → доказанное binary/empty_file → остальные пр
 Missing/truncated/malformed patch обычного файла — неполнота, не E и не T,
 для неё нет доказательства, позволяющего выбрать none. Критерии и хранение — §9.2.
 
-Успешные маршруты выбираются сверху вниз; ошибки policy/целостности по-прежнему
-дают failed. До сборки снимка диффа и классификации действуют входные лимиты уровня PR
+До сборки снимка диффа и классификации действуют входные лимиты уровня PR
 (единый источник порогов `app/modules/reviews/application/pr_limits.py`,
 [INCREMENTAL_REVIEW_AND_LIMITS_SPEC §7](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#7-сводная-таблица-лимитов-dos-защита-и-квоты-в-скоупе-ч3),
 [PIPELINE_SPEC §6](PIPELINE_SPEC.md#6-каталог-error_code)):
@@ -141,7 +140,8 @@ Missing/truncated/malformed patch обычного файла — неполно
 - **Число файлов PR (L2 ingestion):** `> 3 000` файлов для GitHub, `> 200` файлов для Bitbucket и GitLab (включая `"1000+"` / `> 200` в `changes_count`/`real_size`) → `failed/too_many_files`, 0 LLM, без retry (`bitbucket_review_limit_exceeded` остаётся только legacy-алиасом).
 - **Сырой размер диффа PR (L2 ingestion, до `review-ignore` и `StoreDiffSnapshot`):** `> 100 000` суммарных изменённых строк или `> 20 MiB` (`20 971 520` байт) UTF-8 патча → `failed/pr_diff_too_large`, 0 LLM, без retry. В пределах этих потолков порог `MAX_DIFF_LINES = 3 000` разрешённых строк (единый с `get_run_diff.py` и `review_context.py`) переводит PR в `succeeded/summary_only` (`diff_too_large`, 0 LLM).
 
-Сначала проверяются **оба** триггера §2.3.
+Успешные маршруты выбираются сверху вниз; ошибки policy/целостности по-прежнему
+дают failed. Сначала проверяются **оба** триггера §2.3.
 Relevant counters — additions/deletions вне E/T, включая incomplete; их сумма —
 counted allowed, даже если patch отсутствует. Raw counters E/T остаются диагностикой
 и сами по себе не вызывают summary-only. При полном inventory только E/T
