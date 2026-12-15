@@ -60,3 +60,25 @@ class RunTraceLlmCalls:
             started_at,
             0,
         )
+
+
+class UntracedLlmCalls:
+    """``LlmCallTrace`` of rules simulations (#311): writes nothing.
+
+    ``run_actions`` needs a Run, and a raw provider answer may quote the pasted code.
+    """
+
+    async def record_call(self, run_id: UUID, record: LlmCallRecord) -> None:
+        return None
+
+    async def record_result_cache_hit(
+        self,
+        run_id: UUID,
+        operation: str,
+        *,
+        started_at: datetime,
+        source_run_id: UUID,
+        source_call_id: UUID | None,
+        source_manifest_id: UUID | None,
+    ) -> None:
+        return None
