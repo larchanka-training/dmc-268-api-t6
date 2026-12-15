@@ -11,6 +11,7 @@ from sqlalchemy import and_, func, literal_column, or_, select, union_all, updat
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.common.application.title_keywords import match_title_keyword
 from app.common.infrastructure.db.enums import (
     CodeChangeState,
     RunState,
@@ -51,6 +52,7 @@ from app.modules.reviews.application.try_enqueue_webhook_run import (
     PendingRunMessage,
     RunInsertCandidate,
     UnsetType,
+    _consistent_identity,
 )
 from app.modules.reviews.infrastructure.bitbucket_eligibility_candidates import (
     read_bitbucket_eligibility_candidate,
@@ -381,6 +383,101 @@ class SqlAlchemyWebhookRunStore:
             await self._session.flush()
         return PendingRunMessage.from_candidate(inserted, candidate, now)
 
+    async def reenter_skipped_run(
+        self,
+        code_change_id: UUID,
+        expected_head_sha: str,
+        now: datetime,
+        *,
+        expected_installation_external_id: int | None = None,
+        expected_identity: WebhookRunIdentity | None = None,
+        triggered_by: str | None = None,
+    ) -> PendingRunMessage | None:
+        from app.modules.reviews.infrastructure.rerun_store import SqlAlchemyRerunStore
+
+        candidate = await self.lock_candidate(code_change_id, allow_unconfirmed_bitbucket=False)
+        if isinstance(candidate, CandidateMiss):
+            return None
+        if (
+            candidate.ci.state != PullRequestState.OPEN
+            or not candidate.ci.repository_enabled
+            or candidate.ci.head_sha != expected_head_sha
+            or not _consistent_identity(candidate, expected_identity)
+            or (
+                expected_installation_external_id is not None
+                and candidate.ci.installation_external_id != expected_installation_external_id
+            )
+        ):
+            return None
+
+        # Lock existing active Runs on this PR and Runs on this head strictly after
+        # Installation -> Repository -> CodeChange (same DAG order as RunGuard).
+        locked_runs = tuple(
+            await self._session.scalars(
+                select(Run)
+                .where(
+                    Run.code_change_id == code_change_id,
+                    or_(
+                        Run.state.in_([RunState.QUEUED, RunState.RUNNING, RunState.PUBLISHING]),
+                        Run.head_sha == expected_head_sha,
+                    ),
+                )
+                .order_by(Run.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        if any(
+            run.state in (RunState.QUEUED, RunState.RUNNING, RunState.PUBLISHING)
+            for run in locked_runs
+        ):
+            return None
+
+        head_runs = [run for run in locked_runs if run.head_sha == expected_head_sha]
+        skipped_runs = [
+            run
+            for run in head_runs
+            if run.state == RunState.SKIPPED and run.error_code == "title_keyword_matched"
+        ]
+        if not skipped_runs:
+            return None
+        latest_skipped = max(skipped_runs, key=lambda run: (run.created_at, run.id))
+        if any(
+            run.id != latest_skipped.id
+            and (
+                run.created_at > latest_skipped.created_at
+                or (run.created_at == latest_skipped.created_at and run.trigger != "webhook")
+            )
+            for run in head_runs
+        ):
+            return None
+
+        fresh = (
+            await self._session.execute(
+                select(
+                    CodeChange.title,
+                    CodeChange.ai_review_labeled,
+                    Repository.skip_title_keywords,
+                )
+                .join(Repository, CodeChange.repository_id == Repository.id)
+                .where(CodeChange.id == code_change_id)
+            )
+        ).one_or_none()
+        if fresh is None:
+            return None
+        pr_title, ai_review_labeled, raw_keywords = fresh
+        keywords = tuple(raw_keywords) if raw_keywords else ()
+        github_override = candidate.provider == "github" and bool(ai_review_labeled)
+        if not github_override and match_title_keyword(pr_title, keywords) is not None:
+            return None
+
+        return await SqlAlchemyRerunStore(self._session, allow_unscoped=True).insert_rerun(
+            candidate,
+            code_change_id,
+            now,
+            triggered_by=triggered_by,
+        )
+
     async def _push_author(self, candidate: RunInsertCandidate) -> str | None:
         if candidate.provider != "github":
             return None
@@ -425,7 +522,11 @@ class SqlAlchemyWebhookRunStore:
     async def mark_published(self, run_id: UUID, now: datetime) -> None:
         await self._session.execute(
             update(Run)
-            .where(Run.id == run_id, Run.trigger == "webhook", Run.message_published_at.is_(None))
+            .where(
+                Run.id == run_id,
+                Run.trigger.in_(("webhook", "rerun")),
+                Run.message_published_at.is_(None),
+            )
             .values(message_published_at=now)
         )
 

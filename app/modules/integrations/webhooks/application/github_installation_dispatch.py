@@ -25,7 +25,11 @@ from app.modules.reviews.application.project_github_pull_request import (
     PullRequestProjectionStatus,
     PullRequestState,
 )
-from app.modules.reviews.application.trigger_from_delivery import CiTriggerEvent, RunTriggerOutcome
+from app.modules.reviews.application.trigger_from_delivery import (
+    CiTriggerEvent,
+    RunTriggerOutcome,
+    SkippedRunTriggerHandler,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _RUN_TRIGGER_PR_ACTIONS = frozenset({"reopened", "synchronize"})
@@ -362,6 +366,10 @@ class GitHubInstallationDeliveryDispatcher:
                     )
                 outcome = await self._run_trigger.on_pr(event)
                 return self._trigger_result(outcome, result.status, event.action)
+            if event.action == "edited" and isinstance(self._run_trigger, SkippedRunTriggerHandler):
+                edited_outcome = await self._run_trigger.on_pr_edited(event)
+                if edited_outcome is not None:
+                    return self._trigger_result(edited_outcome, result.status, event.action)
             return result
         if isinstance(event, PushEvent):
             return await self._push_result(event)

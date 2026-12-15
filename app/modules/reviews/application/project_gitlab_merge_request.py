@@ -22,6 +22,7 @@ from app.modules.reviews.application.project_github_pull_request import RunCance
 from app.modules.reviews.application.try_enqueue_webhook_run import (
     UNSET,
     EnqueueResult,
+    SkippedRunReenterer,
     UnsetType,
 )
 
@@ -77,6 +78,7 @@ class GitLabMergeRequestCommand:
     external_id: int
     iid: int
     action: str
+    actor_login: str | None = None
 
     def __post_init__(self) -> None:
         GitLabTargetIdentity(self.origin_provider_installation_id, self.project_id)
@@ -326,17 +328,30 @@ class HandleGitLabMergeRequest:
         ):
             return GitLabMergeRequestHandlingResult(projection, None)
         target = projection.target
+        identity = WebhookRunIdentity(
+            "gitlab",
+            target.origin_provider_installation_id,
+            target.workspace_id,
+            target.repository_id,
+            target.project_id,
+            target.instance_origin,
+            target.credential_generation,
+        )
+        if command.action in {
+            GitLabMergeRequestAction.REOPEN,
+            GitLabMergeRequestAction.UPDATE,
+        } and isinstance(self._enqueuer, SkippedRunReenterer):
+            reentered = await self._enqueuer.reenter_skipped(
+                projection.code_change_id,
+                projection.current_head,
+                expected_identity=identity,
+                triggered_by=command.actor_login,
+            )
+            if reentered is not None:
+                return GitLabMergeRequestHandlingResult(projection, reentered)
         outcome = await self._enqueuer.execute(
             projection.code_change_id,
             projection.current_head,
-            expected_identity=WebhookRunIdentity(
-                "gitlab",
-                target.origin_provider_installation_id,
-                target.workspace_id,
-                target.repository_id,
-                target.project_id,
-                target.instance_origin,
-                target.credential_generation,
-            ),
+            expected_identity=identity,
         )
         return GitLabMergeRequestHandlingResult(projection, outcome)

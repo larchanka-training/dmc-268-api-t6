@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Protocol, cast
+from typing import Protocol, cast, runtime_checkable
 from uuid import UUID
 
 from app.modules.integrations.bitbucket.application.provider_error import BitbucketProviderError
@@ -21,6 +21,8 @@ from app.modules.integrations.webhooks.application.receive_github_delivery impor
     WebhookReceipt,
 )
 from app.modules.reviews.application.project_bitbucket_pull_request import (
+    BitbucketProjectionOutcome,
+    BitbucketPullRequestCommand,
     BitbucketPullRequestIdentityMismatch,
     BitbucketPullRequestStale,
     BitbucketPullRequestUntrackedClosed,
@@ -29,6 +31,11 @@ from app.modules.reviews.application.project_bitbucket_pull_request import (
     BitbucketPushRetryPending,
 )
 from app.modules.reviews.application.try_enqueue_webhook_run import EnqueueResult, EnqueueStatus
+
+
+@runtime_checkable
+class BitbucketCommandPullRequestHandler(Protocol):
+    async def execute(self, command: BitbucketPullRequestCommand) -> BitbucketProjectionOutcome: ...
 
 
 class BitbucketWebhookHandler(Protocol):
@@ -98,6 +105,7 @@ class BitbucketWebhookDispatchAdapter:
                 number = pr.get("id") if isinstance(pr, dict) else None
                 if type(number) is not int or not 0 < number <= 2147483647:
                     raise ValueError("invalid_pr")
+                actor_login = _actor_login(payload)
         except (ValueError, TypeError, RecursionError):
             return InstallationDeliveryDispatchResult(
                 InstallationDeliveryDispatchStatus.IGNORED_INVALID_EVENT, "invalid_payload"
@@ -118,9 +126,28 @@ class BitbucketWebhookDispatchAdapter:
                     delivery.delivery_id,
                 )
             else:
-                outcome = await self._handler.pull_request(
-                    installation, repository, repository_uuid, cast(int, number), binding, webhook
-                )
+                if isinstance(self._handler, BitbucketCommandPullRequestHandler):
+                    projection_outcome = await self._handler.execute(
+                        BitbucketPullRequestCommand(
+                            installation,
+                            repository,
+                            repository_uuid,
+                            cast(int, number),
+                            binding,
+                            webhook,
+                            actor_login=actor_login,
+                        )
+                    )
+                    outcome = projection_outcome.enqueue
+                else:
+                    outcome = await self._handler.pull_request(
+                        installation,
+                        repository,
+                        repository_uuid,
+                        cast(int, number),
+                        binding,
+                        webhook,
+                    )
                 outcomes = (outcome,) if outcome is not None else ()
         except BitbucketBindingGenerationChanged:
             return InstallationDeliveryDispatchResult(
@@ -203,3 +230,16 @@ def _push_branches(payload: dict[str, object]) -> frozenset[str]:
             raise ValueError("invalid_push")
         branches.add(name)
     return frozenset(branches)
+
+
+def _actor_login(payload: dict[str, object]) -> str | None:
+    actor = payload.get("actor")
+    if not isinstance(actor, dict):
+        return None
+    for key in ("nickname", "username", "display_name"):
+        value = actor.get(key)
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if trimmed:
+                return trimmed
+    return None

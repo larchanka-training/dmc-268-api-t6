@@ -12,6 +12,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.common.application.title_keywords import match_title_keyword
 from app.common.application.unit_of_work import UnitOfWork
 from app.modules.reviews.application.bitbucket_status import (
     BitbucketStatusGateway,
@@ -94,6 +95,10 @@ class RunGuardSnapshot:
     repository_id: UUID | None = None
     code_change_id: UUID | None = None
     trigger: RunTrigger = "webhook"
+    provider: str = "github"
+    pr_title: str = ""
+    ai_review_labeled: bool = False
+    skip_title_keywords: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -379,7 +384,7 @@ class HandleReviewRun:
                 return DeliveryOutcome.ACK
             if snapshot.state in TERMINAL_STATES and snapshot.attempt >= 1:
                 # RunGuard closes the check-run of a Run finished without a worker (T6, T13).
-                decision: tuple[str, str] | None = (snapshot.state, "closed")
+                decision: tuple[str, str, str | None] | None = (snapshot.state, "closed", None)
             elif snapshot.state != "queued" or snapshot.available_at > now:
                 return DeliveryOutcome.ACK
             else:
@@ -397,16 +402,16 @@ class HandleReviewRun:
                         now=now,
                     )
                     if rate_limit_exceeded(counts):
-                        decision = ("skipped", "rate_limited")
+                        decision = ("skipped", "rate_limited", None)
                 if decision is not None:
-                    state, reason = decision
+                    state, reason, error_message = decision
                     await uow.runs.finish(
                         run_id,
                         from_state="queued",
                         worker_id=None,
                         state=state,
                         error_code=reason,
-                        error_message=None,
+                        error_message=error_message,
                         now=now,
                     )
                 else:
@@ -420,7 +425,7 @@ class HandleReviewRun:
                 await uow.commit()
 
         if decision is not None:
-            state, reason = decision
+            state, reason, _ = decision
             # No check-run before the first claim, except an immediate T5 skip (§7).
             if reason == "closed" or (
                 reason != "repo_disabled" and (state == "skipped" or snapshot.attempt >= 1)
@@ -449,26 +454,34 @@ class HandleReviewRun:
         )
 
     @staticmethod
-    def _guard(snapshot: RunGuardSnapshot, matches: bool) -> tuple[str, str] | None:
+    def _guard(snapshot: RunGuardSnapshot, matches: bool) -> tuple[str, str, str | None] | None:
         if not snapshot.origin_active:
-            return "cancelled", "installation_unavailable"
+            return "cancelled", "installation_unavailable", None
         reason = cancellation_reason(
             pr_open=snapshot.pr_open,
             head_current=snapshot.head_sha == snapshot.pr_head_sha,
             cancel_requested=snapshot.cancel_requested,
         )
         if reason is not None:
-            return "cancelled", reason
+            return "cancelled", reason, None
         if not snapshot.repository_enabled:
-            return "skipped", "repo_disabled"
+            return "skipped", "repo_disabled", None
         if not matches:
-            return "skipped", "rule_not_matched"
+            return "skipped", "rule_not_matched", None
+        if (
+            snapshot.trigger == "webhook"
+            and snapshot.attempt == 0
+            and not (snapshot.provider == "github" and snapshot.ai_review_labeled)
+        ):
+            matched_keyword = match_title_keyword(snapshot.pr_title, snapshot.skip_title_keywords)
+            if matched_keyword is not None:
+                return "skipped", "title_keyword_matched", matched_keyword
         # daily_budget_usd = 0 means that no daily limit is configured.
         if (
             snapshot.daily_budget_usd > 0
             and snapshot.daily_budget_usd - snapshot.spent_today_usd < FAST_RUN_COST_LIMIT
         ):
-            return "skipped", "budget_paused"
+            return "skipped", "budget_paused", None
         return None
 
     async def _run_attempt(self, claimed: ClaimedAttempt, execution: _Execution) -> DeliveryOutcome:

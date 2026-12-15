@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 from app.common.application.unit_of_work import UnitOfWork
@@ -208,6 +208,33 @@ class WebhookRunStore(Protocol):
     async def pending_messages(self, limit: int) -> tuple[PendingRunMessage, ...]: ...
 
 
+@runtime_checkable
+class SkippedRunReentryStore(Protocol):
+    async def reenter_skipped_run(
+        self,
+        code_change_id: UUID,
+        expected_head_sha: str,
+        now: datetime,
+        *,
+        expected_installation_external_id: int | None = None,
+        expected_identity: WebhookRunIdentity | None = None,
+        triggered_by: str | None = None,
+    ) -> PendingRunMessage | None: ...
+
+
+@runtime_checkable
+class SkippedRunReenterer(Protocol):
+    async def reenter_skipped(
+        self,
+        code_change_id: UUID,
+        expected_head_sha: str,
+        *,
+        expected_installation_external_id: int | None = None,
+        expected_identity: WebhookRunIdentity | None = None,
+        triggered_by: str | None = None,
+    ) -> EnqueueResult | None: ...
+
+
 class WebhookRunUnitOfWork(UnitOfWork, Protocol):
     @property
     def runs(self) -> WebhookRunStore: ...
@@ -295,6 +322,33 @@ class TryEnqueueWebhookRun:
             await uow.runs.notify_run_updated(message.run_id, message.workspace_id, "queued")
             await uow.commit()
 
+        if not await self._publish_and_mark(message):
+            return EnqueueResult(EnqueueStatus.PUBLICATION_PENDING, message.run_id)
+        return EnqueueResult(EnqueueStatus.ENQUEUED, message.run_id)
+
+    async def reenter_skipped(
+        self,
+        code_change_id: UUID,
+        expected_head_sha: str,
+        *,
+        expected_installation_external_id: int | None = None,
+        expected_identity: WebhookRunIdentity | None = None,
+        triggered_by: str | None = None,
+    ) -> EnqueueResult | None:
+        async with self._uow_factory() as uow:
+            if not isinstance(uow.runs, SkippedRunReentryStore):
+                return None
+            message = await uow.runs.reenter_skipped_run(
+                code_change_id,
+                expected_head_sha,
+                self._now(),
+                expected_installation_external_id=expected_installation_external_id,
+                expected_identity=expected_identity,
+                triggered_by=triggered_by,
+            )
+            if message is None:
+                return None
+            await uow.commit()
         if not await self._publish_and_mark(message):
             return EnqueueResult(EnqueueStatus.PUBLICATION_PENDING, message.run_id)
         return EnqueueResult(EnqueueStatus.ENQUEUED, message.run_id)

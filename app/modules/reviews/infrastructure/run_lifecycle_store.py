@@ -238,6 +238,28 @@ class SqlAlchemyRunLifecycleStore:
         if row is None:
             return None
         run, pr, repository, installation, daily_budget = row
+        # RunGuard evaluates title keywords after taking FOR UPDATE OF runs. A separate
+        # statement takes a fresh READ COMMITTED snapshot so an edited PR title committed
+        # while claim waited on the Run lock is visible here without locking CodeChange.
+        fresh_guard_row = (
+            await self._session.execute(
+                select(
+                    CodeChange.title,
+                    CodeChange.ai_review_labeled,
+                    Repository.skip_title_keywords,
+                )
+                .join(Repository, CodeChange.repository_id == Repository.id)
+                .where(CodeChange.id == pr.id)
+            )
+        ).one_or_none()
+        pr_title = fresh_guard_row[0] if fresh_guard_row is not None else pr.title
+        ai_review_labeled = (
+            bool(fresh_guard_row[1]) if fresh_guard_row is not None else pr.ai_review_labeled
+        )
+        raw_keywords = (
+            fresh_guard_row[2] if fresh_guard_row is not None else repository.skip_title_keywords
+        )
+        skip_title_keywords = tuple(raw_keywords) if raw_keywords else ()
         now = datetime.now(UTC)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         spent = await self._session.scalar(
@@ -266,6 +288,10 @@ class SqlAlchemyRunLifecycleStore:
             repository_id=repository.id,
             code_change_id=run.code_change_id,
             trigger=run.trigger,
+            provider=installation.provider,
+            pr_title=pr_title,
+            ai_review_labeled=ai_review_labeled,
+            skip_title_keywords=skip_title_keywords,
         )
 
     async def count_rate_limit_windows(
@@ -542,12 +568,17 @@ class SqlAlchemyRunLifecycleStore:
             installation.external_id, repository.full_name, run.head_sha, run.id
         )
         if run.state != RunState.SUCCEEDED:
+            error_detail = (
+                run.error_message
+                if run.error_code == "title_keyword_matched" and run.error_message
+                else policy_error_detail(run.error_message)
+            )
             return CheckRunReport(
                 target,
                 run.state.value,
                 run.attempt,
                 run.error_code,
-                error_detail=policy_error_detail(run.error_message),
+                error_detail=error_detail,
                 provider=installation.provider,
             )
         findings = await self._published_findings(run_id)
