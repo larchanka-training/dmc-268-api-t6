@@ -29,6 +29,7 @@ from app.modules.reviews.application.rules_simulation import (
     ActiveRulesSimulationExists,
     CreateRulesSimulation,
     GetRulesSimulation,
+    RulesSimulationBudgetPaused,
     RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
@@ -45,6 +46,7 @@ from tests.portal_postgres import (
     REPO_A,
     REPO_B,
     RUN_ATTEMPTED,
+    RUN_B,
     RUN_DONE,
     WS_A,
     WS_B,
@@ -441,5 +443,34 @@ def test_the_spend_of_simulations_pauses_the_reviews_of_the_workspace(
                 text("SELECT state, error_code FROM runs WHERE id = :id"), {"id": RUN_ATTEMPTED}
             )
             assert tuple(row.one()) == (state, reason)
+
+    _run(portal_env, scenario)
+
+
+@pytest.mark.parametrize(
+    ("simulation", "day", "accepted"),
+    [("0.30", 0, True), ("0.31", 0, False), ("0.31", 1, True)],
+    ids=["half-a-dollar-left", "less-left", "the-next-utc-day"],
+)
+def test_a_create_reads_the_spend_of_the_repositorys_workspace_today(
+    portal_env: Env, simulation: str, day: int, accepted: bool
+) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await _spend(factory, daily="1", run="0.20", simulation=simulation)
+        # Another Workspace has its own budget, and its spend is not counted here.
+        await SqlAlchemyUsageLedger(factory).record(
+            RunCallContext(RUN_B, WS_B, 1, "fast", datetime.now(UTC)),
+            LlmUsage("router", "model", "review", 1, 1, 0, Decimal("5")),
+        )
+        create = _create(factory, _ALICE, datetime.now(UTC) + timedelta(days=day))
+
+        if accepted:
+            assert await create.execute(_request()) is not None
+        else:
+            with pytest.raises(RulesSimulationBudgetPaused):
+                await create.execute(_request())
+
+        alice = [row for row in await _rows(factory) if row.github_user_id == _ALICE.user_id]
+        assert len(alice) == (1 if accepted else 0)
 
     _run(portal_env, scenario)

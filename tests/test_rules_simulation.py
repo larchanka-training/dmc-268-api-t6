@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -21,6 +22,7 @@ from app.modules.reviews.application.rules_simulation import (
     CreateRulesSimulation,
     GetRulesSimulation,
     RulesSimulation,
+    RulesSimulationBudgetPaused,
     RulesSimulationMode,
     RulesSimulationRejected,
     RulesSimulationRequest,
@@ -220,6 +222,40 @@ def test_a_second_simulation_while_one_is_active_names_the_active_one() -> None:
 
 
 @pytest.mark.parametrize(
+    ("daily", "spent", "accepted"),
+    [("1", "0.50", True), ("1", "0.51", False), ("0", "100", True)],
+    ids=["half-a-dollar-left", "less-left", "no-daily-limit"],
+)
+def test_a_simulation_needs_the_fast_run_limit_left_in_the_daily_budget(
+    daily: str, spent: str, accepted: bool
+) -> None:
+    store, clock = FakeRulesSimulations(), Clock()
+    store.budget = (Decimal(daily), Decimal(spent))
+    create, _ = _use_cases(store, clock)
+
+    if accepted:
+        assert asyncio.run(create.execute(_request())) is not None
+    else:
+        with pytest.raises(RulesSimulationBudgetPaused, match="^budget_paused$"):
+            asyncio.run(create.execute(_request()))
+
+    assert len(store.rows) == (1 if accepted else 0)
+
+
+def test_an_active_simulation_is_named_before_the_budget_is_checked() -> None:
+    """The page follows the ``id``; the simulation itself may have spent the budget."""
+    store, clock = FakeRulesSimulations(), Clock()
+    create, _ = _use_cases(store, clock)
+    asyncio.run(create.execute(_request()))
+    store.budget = (Decimal("1"), Decimal("1"))
+
+    with pytest.raises(ActiveRulesSimulationExists) as caught:
+        asyncio.run(create.execute(_request()))
+
+    assert caught.value.simulation_id == FIRST_ID
+
+
+@pytest.mark.parametrize(
     ("elapsed", "status", "error_code"),
     [
         (timedelta(seconds=599), RulesSimulationStatus.QUEUED, None),
@@ -358,6 +394,18 @@ def test_a_second_simulation_is_409_with_the_active_id(client: TestClient) -> No
     assert response.status_code == 409
     assert response.json() == {"detail": "active_simulation_exists", "id": str(FIRST_ID)}
     _validator_for("post", POST_SPEC, "409").validate(response.json())
+
+
+def test_a_paused_daily_budget_is_409_without_an_id(
+    client: TestClient, store: FakeRulesSimulations
+) -> None:
+    store.budget = (Decimal("1"), Decimal("0.51"))
+
+    response = client.post(SIMULATIONS, json=VALID_BODY)
+
+    assert (response.status_code, response.json()) == (409, {"detail": "budget_paused"})
+    _validator_for("post", POST_SPEC, "409").validate(response.json())
+    assert store.rows == {}
 
 
 @pytest.mark.parametrize(
