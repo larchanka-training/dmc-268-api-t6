@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 from app.common.application.unit_of_work import UnitOfWork
 from app.modules.reviews.application.diff_map import is_supported_path
+from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.policy_documents import missing_document, normalize_document
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.policy_snapshot import (
@@ -69,6 +70,21 @@ class RulesSimulation:
     error_code: str | None
     created_at: datetime
     finished_at: datetime | None
+
+
+def simulation_call_context(simulation: RulesSimulation, workspace_id: UUID) -> RunCallContext:
+    """What ``build_simulation_gateway`` needs of a simulation; its id stands for a run's.
+
+    The limits are those of a fast run. A simulation has one attempt, so the call cap and the
+    cost limit cover all of it.
+    """
+    return RunCallContext(
+        run_id=simulation.id,
+        workspace_id=workspace_id,
+        attempt=1,
+        engine="fast",
+        deadline=simulation.created_at + SIMULATION_DEADLINE,
+    )
 
 
 @dataclass(frozen=True)

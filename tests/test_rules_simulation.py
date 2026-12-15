@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.bootstrap.reviews_api import get_create_rules_simulation, get_rules_simulation
 from app.main import app
+from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.rules_simulation import (
     ActiveRulesSimulationExists,
     CreateRulesSimulation,
@@ -25,6 +26,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationRequest,
     RulesSimulationStatus,
     check_simulation_input,
+    simulation_call_context,
 )
 from app.modules.reviews.infrastructure.rules_simulation_store import (
     SqlAlchemyRulesSimulationUnitOfWork,
@@ -266,6 +268,27 @@ def test_another_users_or_an_unknown_simulation_is_not_found() -> None:
 
     assert asyncio.run(other_get.execute(FIRST_ID)) is None
     assert asyncio.run(get.execute(UUID(int=99))) is None
+
+
+def test_a_simulation_calls_the_gateway_as_one_fast_attempt_until_its_deadline() -> None:
+    simulation = RulesSimulation(
+        id=UUID(int=1),
+        repository_id=VISIBLE_REPOSITORY_ID,
+        mode=RulesSimulationMode.CODE,
+        path="src/app.py",
+        status=RulesSimulationStatus.RUNNING,
+        error_code=None,
+        created_at=datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+        finished_at=None,
+    )
+
+    assert simulation_call_context(simulation, UUID(int=2)) == RunCallContext(
+        run_id=UUID(int=1),
+        workspace_id=UUID(int=2),
+        attempt=1,
+        engine="fast",
+        deadline=datetime(2026, 12, 15, 12, 10, tzinfo=UTC),
+    )
 
 
 def test_the_store_refuses_to_work_without_a_scope() -> None:
