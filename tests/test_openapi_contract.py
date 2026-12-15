@@ -269,6 +269,7 @@ REPOSITORY = RepositorySettings(
     rag_enabled=False,
     rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
     pr_description_badge=False,
+    skip_title_keywords=(),
 )
 
 
@@ -835,12 +836,12 @@ def _contract_mismatches(
     return mismatches
 
 
-# The API already returns these fields (#455, #204). ui main's Zod schema, and therefore the
+# The API already returns these fields (#455, #204, #447). ui main's Zod schema, and therefore the
 # honest snapshot at UI_CONTRACT_COMMIT, does not. The mirror compares the rest. When a UI
 # commit adds the field, regenerate the snapshot and delete the name here.
 _API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
-    "Repository": frozenset({"prDescriptionBadge"}),
-    "RepositoryUpdate": frozenset({"prDescriptionBadge"}),
+    "Repository": frozenset({"prDescriptionBadge", "skipTitleKeywords"}),
+    "RepositoryUpdate": frozenset({"prDescriptionBadge", "skipTitleKeywords"}),
     "RunSession": frozenset({"policyDiagnostic"}),
     "RunDetail": frozenset({"policyDiagnostic"}),
 }
@@ -861,15 +862,16 @@ def _spec_shared_with_the_ui_snapshot(component: str, schema: Mapping[str, Any])
     return copied
 
 
-def test_pr_description_badge_is_not_in_the_ui_snapshot_yet() -> None:
+@pytest.mark.parametrize("field_name", ("prDescriptionBadge", "skipTitleKeywords"))
+def test_api_fields_before_ui_snapshot_are_not_in_the_ui_snapshot_yet(field_name: str) -> None:
     spec = _components()
     zod = _generated_schemas()
     for component, zod_name in (
         ("Repository", "repository"),
         ("RepositoryUpdate", "repositoryUpdate"),
     ):
-        assert "prDescriptionBadge" in spec[component]["properties"]
-        assert "prDescriptionBadge" not in zod[zod_name]["properties"]
+        assert field_name in spec[component]["properties"]
+        assert field_name not in zod[zod_name]["properties"]
 
 
 def test_policy_diagnostic_is_not_in_the_ui_snapshot_yet() -> None:
@@ -1315,9 +1317,14 @@ def test_published_rag_index_validates_against_the_spec_and_the_ui_zod_schema(
     }
     body = response.json()
     _validator_for("get", "/api/repos/{repo_id}", "200").validate(body)
-    # The UI snapshot does not know prDescriptionBadge yet; the rest of the body still matches.
+    # The UI snapshot does not know prDescriptionBadge or skipTitleKeywords yet.
     assert isinstance(body["prDescriptionBadge"], bool)
-    ui_body = {key: value for key, value in body.items() if key != "prDescriptionBadge"}
+    assert body["skipTitleKeywords"] == []
+    ui_body = {
+        key: value
+        for key, value in body.items()
+        if key not in {"prDescriptionBadge", "skipTitleKeywords"}
+    }
     Draft202012Validator(_generated_schemas()["repository"]).validate(ui_body)
 
 

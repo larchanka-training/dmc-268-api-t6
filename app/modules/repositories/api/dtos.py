@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from app.common.application.branch_patterns import validate_branch_patterns
+from app.common.application.title_keywords import normalize_title_keywords
 from app.modules.code_index.domain.enums import RagIndexStatus
 from app.modules.repositories.application.repository_enums import (
     RepositoryEngine,
@@ -52,6 +53,7 @@ class RepositoryDto(ApiDto):
     max_comments: int
     review_event: ReviewEvent
     branch_filter: list[str]
+    skip_title_keywords: list[str]
     severity_threshold: SeverityThreshold
     # Read-only: ``enabled`` is the stored preference AND this availability (SD §6.9).
     installation_available: bool
@@ -73,6 +75,7 @@ class RepositoryUpdateDto(ApiDto):
     max_comments: int | None = Field(default=None, ge=1, le=10)
     review_event: ReviewEvent | None = None
     branch_filter: list[str] | None = None
+    skip_title_keywords: list[str] | None = None
     severity_threshold: SeverityThreshold | None = None
     rag_enabled: bool | None = None
     pr_description_badge: bool | None = None
@@ -82,6 +85,13 @@ class RepositoryUpdateDto(ApiDto):
     def validate_branch_filter(cls, value: list[str] | None) -> list[str] | None:
         if value is not None:
             validate_branch_patterns(value)
+        return value
+
+    @field_validator("skip_title_keywords")
+    @classmethod
+    def validate_skip_title_keywords(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None:
+            return normalize_title_keywords(value)
         return value
 
     @model_validator(mode="after")

@@ -34,6 +34,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.application.branch_patterns import BRANCH_PATTERN_MAX_LENGTH
 from app.common.application.github_repository_name import REPOSITORY_FULL_NAME_MAX_LENGTH
+from app.common.application.title_keywords import TITLE_KEYWORD_MAX_LENGTH
 from app.common.infrastructure.db.base import Base
 from app.common.infrastructure.db.columns import pg_enum, timestamp_column
 from app.common.infrastructure.db.enums import (
@@ -150,6 +151,10 @@ class Repository(Base):
     # Target-branch patterns (SD §6.1); the empty default selects every branch.
     branch_filter: Mapped[list[str]] = mapped_column(
         ARRAY(String(BRANCH_PATTERN_MAX_LENGTH)), nullable=False, server_default=text("'{}'")
+    )
+    # Literal title substrings that skip auto-review (SD §6.1, #447); empty disables skipping.
+    skip_title_keywords: Mapped[list[str]] = mapped_column(
+        ARRAY(String(TITLE_KEYWORD_MAX_LENGTH)), nullable=False, server_default=text("'{}'")
     )
     severity_threshold: Mapped[SeverityThreshold] = mapped_column(
         pg_enum(SeverityThreshold, "severity_threshold"),
