@@ -1,4 +1,4 @@
-"""Rules playground simulations in PostgreSQL (#311 Part 1).
+"""Rules playground simulations in PostgreSQL (#311): the store and the daily budget.
 
 Opt-in: ``TEST_DATABASE_URL``. The use cases run on the real store and unit of work.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from typing import Any
 from uuid import UUID
@@ -16,7 +17,14 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger, UsageSource
 from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.application.handle_review_run import (
+    ClaimedAttempt,
+    DeliveryOutcome,
+    HandleReviewRun,
+)
+from app.modules.reviews.application.llm import LlmUsage, RunCallContext
 from app.modules.reviews.application.rules_simulation import (
     ActiveRulesSimulationExists,
     CreateRulesSimulation,
@@ -30,7 +38,21 @@ from app.modules.reviews.infrastructure.rules_simulation_store import (
     SqlAlchemyRulesSimulationStore,
     SqlAlchemyRulesSimulationUnitOfWork,
 )
-from tests.portal_postgres import REPO_A, REPO_B, WS_A, WS_B, Env, api
+from app.modules.reviews.infrastructure.run_lifecycle_store import (
+    SqlAlchemyRunLifecycleUnitOfWork,
+)
+from tests.portal_postgres import (
+    REPO_A,
+    REPO_B,
+    RUN_ATTEMPTED,
+    RUN_DONE,
+    WS_A,
+    WS_B,
+    Env,
+    api,
+)
+from tests.review_run_worker_fakes import RetryQueue
+from tests.rules_simulation_postgres import store_simulation
 
 pytest_plugins = ("tests.portal_postgres",)
 
@@ -40,6 +62,7 @@ _ALICE = AuthScope(42, (WS_A,))
 _BOB = AuthScope(43, (WS_A,))
 _T0 = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 _SECRET = "sk-sandbox-SECRET-4f1c"
+_SIMULATION = UUID("00000000-0000-4000-8000-000000031101")
 
 
 def _request(repository_id: UUID = REPO_A, content: str = "print(1)\n") -> RulesSimulationRequest:
@@ -363,3 +386,60 @@ def test_the_endpoints_run_on_the_real_store(portal_env: Env) -> None:
         {"detail": "active_simulation_exists", "id": created.json()["id"]},
     )
     assert (other.status_code, other.json()) == (404, {"detail": "repository not found"})
+
+
+async def _spend(
+    factory: async_sessionmaker[Any], *, daily: str, run: str, simulation: str
+) -> None:
+    """Set Workspace A's daily budget and record today's spend of a run and of a simulation."""
+    async with factory.begin() as session:
+        await session.execute(
+            text("UPDATE workspaces SET daily_budget_usd = :daily WHERE id = :id"),
+            {"daily": Decimal(daily), "id": WS_A},
+        )
+    await store_simulation(factory, _SIMULATION, user_id=43)
+    for ledger, owner, cost in (
+        (SqlAlchemyUsageLedger(factory), RUN_DONE, run),
+        (
+            SqlAlchemyUsageLedger(factory, source=UsageSource.RULES_SIMULATION),
+            _SIMULATION,
+            simulation,
+        ),
+    ):
+        await ledger.record(
+            RunCallContext(owner, WS_A, 1, "fast", datetime.now(UTC)),
+            LlmUsage("router", "model", "review", 1, 1, 0, Decimal(cost)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("simulation", "state", "reason"),
+    [("0.30", "running", None), ("0.31", "skipped", "budget_paused")],
+)
+def test_the_spend_of_simulations_pauses_the_reviews_of_the_workspace(
+    portal_env: Env, simulation: str, state: str, reason: str | None
+) -> None:
+    """$1.00 a day: $0.20 of a run and $0.30 of a simulation leave exactly the $0.50 needed."""
+
+    async def pipeline(claimed: ClaimedAttempt) -> bool:
+        return True
+
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await _spend(factory, daily="1", run="0.20", simulation=simulation)
+        guard = HandleReviewRun(
+            uow_factory=lambda: SqlAlchemyRunLifecycleUnitOfWork(factory),
+            pipeline=pipeline,
+            retry_queue=RetryQueue(),
+            check_runs=None,
+            worker_id="issue311-test",
+        )
+
+        assert await guard.execute(RUN_ATTEMPTED) is DeliveryOutcome.ACK
+
+        async with factory() as session:
+            row = await session.execute(
+                text("SELECT state, error_code FROM runs WHERE id = :id"), {"id": RUN_ATTEMPTED}
+            )
+            assert tuple(row.one()) == (state, reason)
+
+    _run(portal_env, scenario)
