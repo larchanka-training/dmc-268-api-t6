@@ -44,7 +44,8 @@ RAG» выводили RAG из MVP (#19); CVS §1 исключал RAG, embeddi
   excluded/unsupported/missing), `symbol_id` вида `revision[:12]:path#index`.
 - Клиента архива дерева и чтения GitLab нет; сравнение коммитов GitHub есть только
   как `get_merge_base`.
-- `usage_events.run_id` — NOT NULL.
+- `usage_events.run_id` — NOT NULL. С #311 строка принадлежит run или симуляции
+  песочницы, ровно одному (CHECK): расходу индексации владельца по-прежнему нет.
 - `installation_repositories.removed` и `installation.deleted` только отключают
   доступ; данные репозитория сейчас не удаляются.
 - Прецедент fencing — `reserved_generation`/`applied_generation` (миграция 0013,
