@@ -82,11 +82,15 @@ services:
       rabbitmq:
         condition: service_healthy
 
-  # One shot, as on staging (deploy/compose/staging.yml): migrations and the prompt seed complete
-  # before backend and the workers start. A failure stops `up` with nothing started on top.
+  # One shot: migrations, the prompt seed, and idempotent local demo data complete before backend
+  # and the workers start (staging/prod in deploy/compose/staging.yml run only migrations and the
+  # prompt seed). A failure stops `up` with nothing started on top.
   bootstrap:
     build: .
-    command: ["sh", "-c", "alembic upgrade head && python -m app.bootstrap.seed_prompts"]
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && python -m app.bootstrap.seed_prompts && python -m app.bootstrap.seed_demo
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@postgres:5432/${POSTGRES_DB:-app}
     depends_on:

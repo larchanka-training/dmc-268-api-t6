@@ -70,9 +70,12 @@ def _service_block(compose: Path, name: str) -> str:
 
 
 def _command(block: str) -> str:
-    match = re.search(r"^    command: (.+)$", block, re.MULTILINE)
-    assert match is not None
-    return match.group(1)
+    inline = re.search(r"^    command: (.+)$", block, re.MULTILINE)
+    if inline is not None:
+        return inline.group(1)
+    listed = re.search(r"^    command:\n((?:      - .+\n)+)", block, re.MULTILINE)
+    assert listed is not None, "command is missing"
+    return " ".join(line.strip()[2:] for line in listed.group(1).splitlines())
 
 
 def _healthcheck_test(block: str) -> list[str]:
@@ -103,10 +106,20 @@ def _site(host: str) -> str:
 def test_local_bootstrap_migrates_and_seeds_like_staging() -> None:
     local = _service_block(LOCAL_COMPOSE, "bootstrap")
     staging = _service_block(STAGING_COMPOSE, "bootstrap")
+    local_command = _command(local)
+    staging_command = _command(staging)
 
-    assert _command(local) == _command(staging)
-    assert "alembic upgrade head" in _command(local)
-    assert "python -m app.bootstrap.seed_prompts" in _command(local)
+    for command in (local_command, staging_command):
+        assert "alembic upgrade head" in command
+        assert "python -m app.bootstrap.seed_prompts" in command
+        assert command.index("alembic upgrade head") < command.index(
+            "python -m app.bootstrap.seed_prompts"
+        )
+    assert "python -m app.bootstrap.seed_demo" in local_command
+    assert local_command.index("python -m app.bootstrap.seed_prompts") < local_command.index(
+        "python -m app.bootstrap.seed_demo"
+    )
+    assert "seed_demo" not in staging_command
     # One shot: a failed migration must stop the stack, not loop.
     assert re.search(r'^    restart: "no"$', local, re.MULTILINE)
     assert "ports:" not in local
