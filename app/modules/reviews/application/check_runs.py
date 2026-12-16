@@ -181,13 +181,13 @@ def summary_only_reason_of(summary: object) -> str | None:
 def is_summary_only_stop(summary: object) -> bool:
     """The stage stop, not a builder payload that still continues to the model.
 
-    Both record ``status == summary_only``. The builder always stores
-    ``reviewable_lines``; the stop payload does not. A legacy technical skip
-    keeps the model path, so that payload must not publish ``summaryOnly``.
+    Both record ``status == summary_only``; only the stage stop marks
+    ``summary_only_stop: True`` (#627). A legacy technical skip keeps the model
+    path, so that payload must not publish ``summaryOnly``.
     """
     if not isinstance(summary, dict) or summary.get("status") != "summary_only":
         return False
-    return "reviewable_lines" not in summary
+    return summary.get("summary_only_stop") is True
 
 
 def _succeeded_conclusion(verdict: Verdict | None, review_event: ReviewEvent | None) -> str:

@@ -388,7 +388,8 @@ def test_a_summary_only_head_has_no_verdict_and_its_result_is_not_read(portal_en
                 await session.execute(
                     text(
                         "INSERT INTO context_payloads (id, run_id, schema_version, summary) "
-                        'VALUES (:id, :run, 1, \'{"status": "summary_only"}\')'
+                        "VALUES (:id, :run, 1, "
+                        '\'{"status": "summary_only", "summary_only_stop": true}\')'
                     ),
                     {"id": uuid4(), "run": stopped},
                 )

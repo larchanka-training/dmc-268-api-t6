@@ -407,6 +407,7 @@ def test_a_pass_skips_a_locked_run_without_waiting_and_takes_it_later(portal_env
 _STOP: dict[str, Any] = {
     "status": "summary_only",
     "reason": "diff_inventory_incomplete",
+    "summary_only_stop": True,
     "blocks": [],
 }
 _BUILDER: dict[str, Any] = {

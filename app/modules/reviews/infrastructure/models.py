@@ -49,6 +49,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationStatus,
 )
 from app.modules.reviews.application.run_trigger import RunTrigger
+from app.modules.reviews.infrastructure.summary_only_stop import SUMMARY_ONLY_STOP_INDEX_WHERE
 
 
 class PromptVersion(Base):
@@ -399,9 +400,7 @@ class ContextPayload(Base):
         Index(
             "ix_context_payloads_summary_only_stop",
             "run_id",
-            postgresql_where=text(
-                "(summary ->> 'status') = 'summary_only' AND NOT (summary ? 'reviewable_lines')"
-            ),
+            postgresql_where=text(SUMMARY_ONLY_STOP_INDEX_WHERE),
         ),
     )
 
