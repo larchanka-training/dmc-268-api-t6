@@ -509,7 +509,7 @@ def test_rate_limit_partial_index_used_by_planner_and_migration_round_trips() ->
         assert _plan_uses_index(plan, "ix_runs_started_at_rate_limits"), plan
         conn.commit()
 
-        command.downgrade(config, "20261213_0073")
+        command.downgrade(config, "20261214_0074")
         conn.commit()
         indexes = {idx["name"] for idx in inspect(conn).get_indexes("runs", schema="pr_limits_idx")}
         assert "ix_runs_started_at_rate_limits" not in indexes

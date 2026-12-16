@@ -1,7 +1,7 @@
 """Add partial index on runs.started_at for RunGuard T5 rate-limit windows (#314 Part 2).
 
-Revision ID: 20261215_0074
-Revises: 20261213_0073
+Revision ID: 20261215_0075
+Revises: 20261214_0074
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261215_0074"
-down_revision = "20261213_0073"
+revision = "20261215_0075"
+down_revision = "20261214_0074"
 branch_labels = None
 depends_on = None
 
