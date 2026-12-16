@@ -1,10 +1,11 @@
 import asyncio
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from app.common.domain.run_enums import Engine, RunStatus
 from app.modules.reviews.application.get_run import GetRun
-from app.modules.reviews.application.list_runs import RunListItem
+from app.modules.reviews.application.list_runs import RunListItem, RunUsage
 
 
 class FakeRunDetailRepository:
@@ -38,6 +39,8 @@ def test_get_run_returns_the_repository_projection() -> None:
         head_sha="a" * 40,
         created_at=datetime(2026, 9, 24, tzinfo=UTC),
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
     repository = FakeRunDetailRepository(item)
 

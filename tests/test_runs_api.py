@@ -51,9 +51,6 @@ def empty_review() -> RunReview:
         findings=[],
         summary=None,
         usage_calls=0,
-        tokens_in=0,
-        tokens_out=0,
-        cost_usd=Decimal("0"),
     )
 
 
@@ -77,6 +74,8 @@ def make_item(value: int, created_at: datetime) -> RunListItem:
         head_sha="a" * 40,
         created_at=created_at,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
 
 
@@ -180,9 +179,6 @@ def test_runs_list_and_detail_return_usage_totals() -> None:
             return replace(
                 empty_review(),
                 usage_calls=1,
-                tokens_in=3,
-                tokens_out=5,
-                cost_usd=Decimal("0.375"),
             )
 
     try:

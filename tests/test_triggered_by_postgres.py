@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import selectors
 from collections.abc import Iterator
 from dataclasses import replace
@@ -48,6 +49,11 @@ _COLUMN = (
     "SELECT count(*) FROM information_schema.columns "
     "WHERE table_schema = current_schema() AND table_name = 'runs' "
     "AND column_name = 'triggered_by'"
+)
+_INDEXES = (
+    "SELECT count(*) FROM pg_indexes "
+    "WHERE schemaname = current_schema() AND tablename = 'webhook_events' "
+    "AND indexname IN ('ix_webhook_events_pull_request_head', 'ix_webhook_events_push_after')"
 )
 
 
@@ -120,9 +126,11 @@ def _downgrade_and_upgrade(env: Env) -> None:
             config.attributes["connection"] = connection
             command.downgrade(config, "20261026_0043")
             assert connection.scalar(text(_COLUMN)) == 0
+            assert connection.scalar(text(_INDEXES)) == 0
             connection.commit()
             command.upgrade(config, "head")
             assert connection.scalar(text(_COLUMN)) == 1
+            assert connection.scalar(text(_INDEXES)) == 2
             connection.commit()
     finally:
         sync.dispose()
@@ -331,8 +339,222 @@ def test_push_author_query_uses_both_sha_expression_indexes(triggered_by_env: En
                     assert index_name in conditions
                     assert "#>>" in conditions[index_name]
                     assert head in conditions[index_name]
+
+                generic_explained = await connection.exec_driver_sql(
+                    "EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + _to_generic_plan_sql(sql)
+                )
+                generic_plan = generic_explained.scalar_one()[0]["Plan"]
+                generic_conditions = _index_conditions(generic_plan)
+                for index_name in (
+                    "ix_webhook_events_pull_request_head",
+                    "ix_webhook_events_push_after",
+                ):
+                    assert index_name in generic_conditions
+                    assert "#>>" in generic_conditions[index_name]
         finally:
             sa_event.remove(engine.sync_engine, "before_cursor_execute", capture)
+            await engine.dispose()
+
+    asyncio.run(
+        exercise(),
+        loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
+    )
+
+
+def _to_generic_plan_sql(sql: str) -> str:
+    placeholders: dict[str, str] = {}
+
+    def replace_param(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in placeholders:
+            placeholders[name] = f"${len(placeholders) + 1}"
+        return placeholders[name]
+
+    return re.sub(r"%\(([^)]+)\)s", replace_param, sql)
+
+
+def test_push_author_ignores_foreign_repo_or_installation_and_picks_latest_synchronize(
+    triggered_by_env: Env,
+) -> None:
+    async def exercise() -> None:
+        engine = triggered_by_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory.begin() as session:
+                await session.execute(
+                    text("UPDATE runs SET state = 'succeeded' WHERE code_change_id = :pr"),
+                    {"pr": PR_NEW},
+                )
+                store = SqlAlchemyWebhookRunStore(session)
+
+                # Case 1: matching head SHA in another repository of the same installation.
+                foreign_repo_head = "a" * 40
+                await session.execute(
+                    text("UPDATE code_changes SET head_sha = :head WHERE id = :pr"),
+                    {"head": foreign_repo_head, "pr": PR_NEW},
+                )
+                candidate = await store.lock_candidate(PR_NEW)
+                assert isinstance(candidate, RunInsertCandidate)
+                await session.execute(
+                    text(
+                        "INSERT INTO webhook_events (id, installation_external_id, delivery_id, "
+                        "event, action, payload, received_at) VALUES (:id, :installation, "
+                        ":delivery, 'pull_request', 'synchronize', CAST(:payload AS jsonb), "
+                        ":received)"
+                    ),
+                    {
+                        "id": uuid4(),
+                        "installation": candidate.ci.installation_external_id,
+                        "delivery": "foreign-repo",
+                        "payload": json.dumps(
+                            {
+                                "repository": {"id": candidate.repository_external_id + 999},
+                                "pull_request": {"head": {"sha": foreign_repo_head}},
+                                "sender": {"login": "foreign-repo-user"},
+                            }
+                        ),
+                        "received": NOW,
+                    },
+                )
+                msg_foreign_repo = await store.insert_webhook_run(
+                    candidate, NOW, triggered_by=UNSET
+                )
+                assert isinstance(msg_foreign_repo, PendingRunMessage)
+                assert (
+                    await session.scalar(
+                        text("SELECT triggered_by FROM runs WHERE id = :id"),
+                        {"id": msg_foreign_repo.run_id},
+                    )
+                    is None
+                )
+
+                # Case 2: matching head SHA & repo ID in a different installation.
+                await session.execute(
+                    text("UPDATE runs SET state = 'succeeded' WHERE id = :id"),
+                    {"id": msg_foreign_repo.run_id},
+                )
+                foreign_install_head = "b" * 40
+                await session.execute(
+                    text("UPDATE code_changes SET head_sha = :head WHERE id = :pr"),
+                    {"head": foreign_install_head, "pr": PR_NEW},
+                )
+                candidate = await store.lock_candidate(PR_NEW)
+                assert isinstance(candidate, RunInsertCandidate)
+                await session.execute(
+                    text(
+                        "INSERT INTO webhook_events (id, installation_external_id, delivery_id, "
+                        "event, action, payload, received_at) VALUES (:id, :installation, "
+                        ":delivery, 'pull_request', 'synchronize', CAST(:payload AS jsonb), "
+                        ":received)"
+                    ),
+                    {
+                        "id": uuid4(),
+                        "installation": candidate.ci.installation_external_id + 999,
+                        "delivery": "foreign-installation",
+                        "payload": json.dumps(
+                            _delivery(
+                                candidate,
+                                foreign_install_head,
+                                {"sender": {"login": "foreign-install-user"}},
+                            )
+                        ),
+                        "received": NOW,
+                    },
+                )
+                msg_foreign_install = await store.insert_webhook_run(
+                    candidate, NOW, triggered_by=UNSET
+                )
+                assert isinstance(msg_foreign_install, PendingRunMessage)
+                assert (
+                    await session.scalar(
+                        text("SELECT triggered_by FROM runs WHERE id = :id"),
+                        {"id": msg_foreign_install.run_id},
+                    )
+                    is None
+                )
+
+                # Case 3: two synchronize receipts for the same head; latest received_at wins.
+                await session.execute(
+                    text("UPDATE runs SET state = 'succeeded' WHERE id = :id"),
+                    {"id": msg_foreign_install.run_id},
+                )
+                latest_head = "c" * 40
+                await session.execute(
+                    text("UPDATE code_changes SET head_sha = :head WHERE id = :pr"),
+                    {"head": latest_head, "pr": PR_NEW},
+                )
+                candidate = await store.lock_candidate(PR_NEW)
+                assert isinstance(candidate, RunInsertCandidate)
+                for delivery_id, login, offset_minutes in (
+                    ("sync-older", "older-pusher", 5),
+                    ("sync-newer", "newer-pusher", 1),
+                ):
+                    await session.execute(
+                        text(
+                            "INSERT INTO webhook_events (id, installation_external_id, "
+                            "delivery_id, event, action, payload, received_at) VALUES "
+                            "(:id, :installation, :delivery, 'pull_request', 'synchronize', "
+                            "CAST(:payload AS jsonb), :received)"
+                        ),
+                        {
+                            "id": uuid4(),
+                            "installation": candidate.ci.installation_external_id,
+                            "delivery": delivery_id,
+                            "payload": json.dumps(
+                                _delivery(
+                                    candidate,
+                                    latest_head,
+                                    {"sender": {"login": login}},
+                                )
+                            ),
+                            "received": NOW - timedelta(minutes=offset_minutes),
+                        },
+                    )
+                msg_latest = await store.insert_webhook_run(candidate, NOW, triggered_by=UNSET)
+                assert isinstance(msg_latest, PendingRunMessage)
+                assert (
+                    await session.scalar(
+                        text("SELECT triggered_by FROM runs WHERE id = :id"),
+                        {"id": msg_latest.run_id},
+                    )
+                    == "newer-pusher"
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(
+        exercise(),
+        loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
+    )
+
+
+def test_run_repository_reads_non_null_triggered_by_in_list_and_detail(
+    triggered_by_env: Env,
+) -> None:
+    async def exercise() -> None:
+        engine = triggered_by_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        repository = SqlAlchemyRunRepository(factory, scope=AuthScope(42, (WS_A,)))
+        try:
+            async with factory.begin() as session:
+                await session.execute(
+                    text("UPDATE runs SET triggered_by = 'octocat' WHERE id = :id"),
+                    {"id": RUN_DONE},
+                )
+
+            items = await repository.list_runs(
+                status=None, repository="octo/a", cursor=None, limit=10
+            )
+            done_item = next(item for item in items if item.id == RUN_DONE)
+            attempted_item = next(item for item in items if item.id == RUN_ATTEMPTED)
+            done_detail = await repository.get_run(RUN_DONE)
+            attempted_detail = await repository.get_run(RUN_ATTEMPTED)
+
+            assert done_item.triggered_by == "octocat"
+            assert attempted_item.triggered_by is None
+            assert done_detail is not None and done_detail.triggered_by == "octocat"
+            assert attempted_detail is not None and attempted_detail.triggered_by is None
+        finally:
             await engine.dispose()
 
     asyncio.run(

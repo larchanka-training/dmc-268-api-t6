@@ -353,9 +353,6 @@ class SqlAlchemyRunRepository:
             summary=result.summary if result is not None else None,
             saved_result=result,
             usage_calls=int(usage_calls or 0),
-            tokens_in=0,
-            tokens_out=0,
-            cost_usd=Decimal(0),
         )
 
     async def get_published_comments(self, run_id: UUID) -> list[PublishedComment] | None:

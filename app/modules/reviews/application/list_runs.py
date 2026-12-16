@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -50,9 +50,9 @@ class RunCursor:
 
 @dataclass(frozen=True)
 class RunUsage:
-    tokens_in: int = 0
-    tokens_out: int = 0
-    cost_usd: Decimal = Decimal(0)
+    tokens_in: int
+    tokens_out: int
+    cost_usd: Decimal
 
 
 @dataclass(frozen=True)
@@ -75,9 +75,9 @@ class RunListItem:
     created_at: datetime
     trigger: RunTrigger
     provider: RunProvider
+    usage: RunUsage
+    triggered_by: str | None
     summary_only: bool = False
-    usage: RunUsage = field(default_factory=RunUsage)
-    triggered_by: str | None = None
     data_purged: bool = False
     policy_diagnostic: PolicyDiagnostic | None = None
 

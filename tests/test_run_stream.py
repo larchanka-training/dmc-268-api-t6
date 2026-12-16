@@ -6,6 +6,7 @@ import time
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -14,7 +15,7 @@ import pytest
 from app.common.domain.run_enums import Engine, RunStatus
 from app.main import app, get_run_event_hub, get_run_repository, get_run_step_hub
 from app.modules.reviews.application.cancel_run import CancelRequestResult, CancelRun
-from app.modules.reviews.application.list_runs import RunListItem
+from app.modules.reviews.application.list_runs import RunListItem, RunUsage
 from app.modules.reviews.application.run_events import (
     InMemoryRunStepHub,
     InMemoryRunUpdateHub,
@@ -54,6 +55,8 @@ def make_item(status: RunStatus = RunStatus.RUNNING) -> RunListItem:
         head_sha="a" * 40,
         created_at=created_at,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
 
 
