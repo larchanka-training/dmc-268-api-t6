@@ -119,7 +119,10 @@ def test_local_bootstrap_migrates_and_seeds_like_staging() -> None:
     assert local_command.index("python -m app.bootstrap.seed_prompts") < local_command.index(
         "python -m app.bootstrap.seed_demo"
     )
+    assert 'DEMO_SEED_ENABLED: "1"' in local
     assert "seed_demo" not in staging_command
+    assert "DEMO_SEED_ENABLED" not in staging_command
+    assert "DEMO_SEED_ENABLED" not in staging
     # One shot: a failed migration must stop the stack, not loop.
     assert re.search(r'^    restart: "no"$', local, re.MULTILINE)
     assert "ports:" not in local

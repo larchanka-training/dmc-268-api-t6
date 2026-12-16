@@ -93,6 +93,8 @@ services:
       - alembic upgrade head && python -m app.bootstrap.seed_prompts && python -m app.bootstrap.seed_demo
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@postgres:5432/${POSTGRES_DB:-app}
+      DEMO_SEED_ENABLED: "1"
+      DEMO_SEED_GITHUB_USER_ID: ${DEMO_SEED_GITHUB_USER_ID:-}
     depends_on:
       postgres:
         condition: service_healthy

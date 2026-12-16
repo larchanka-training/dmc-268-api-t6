@@ -644,7 +644,10 @@ integration-тесты получают свою копию мигрирован
 
 - Миграции и сид промптов выполняет разовый сервис `bootstrap`
   (`alembic upgrade head && python -m app.bootstrap.seed_prompts`) — на staging
-  (`deploy/compose/staging.yml`) и локально (`docker-compose.yml`).
+  (`deploy/compose/staging.yml`) и локально (`docker-compose.yml`). В локальном Compose
+  `bootstrap` дополнительно запускает `python -m app.bootstrap.seed_demo` при явно
+  заданном `DEMO_SEED_ENABLED=1` (нелокальные `DEPLOY_ENVIRONMENT` отвергаются;
+  опциональный `DEMO_SEED_GITHUB_USER_ID` выдаёт demo-гранты пользователю).
 - API и оба воркера зависят от него с условием `service_completed_successfully`. При
   ненулевом коде выхода `bootstrap` Compose их не запускает, а `docker compose up --wait`
   завершается ошибкой; на staging `deploy.sh` после этого откатывает выкат. Свежий стек с
