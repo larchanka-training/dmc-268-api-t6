@@ -471,6 +471,8 @@ class SqlAlchemyWebhookRunStore:
         if not github_override and match_title_keyword(pr_title, keywords) is not None:
             return None
 
+        # System-initiated webhook re-entry: lock_candidate already verified the installation,
+        # repository, and CodeChange under FOR UPDATE locks without a portal user JWT scope.
         return await SqlAlchemyRerunStore(self._session, allow_unscoped=True).insert_rerun(
             candidate,
             code_change_id,

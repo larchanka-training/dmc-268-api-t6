@@ -236,7 +236,7 @@ def _actor_login(payload: dict[str, object]) -> str | None:
     actor = payload.get("actor")
     if not isinstance(actor, dict):
         return None
-    for key in ("nickname", "username", "display_name"):
+    for key in ("nickname", "username"):
         value = actor.get(key)
         if isinstance(value, str):
             trimmed = value.strip()

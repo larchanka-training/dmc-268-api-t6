@@ -589,6 +589,63 @@ def test_title_keyword_github_reentry_edited_labeled_reopened_postgres(
                     text("SELECT triggered_by FROM runs WHERE id=:id"), {"id": reopen_msg.run_id}
                 )
             assert triggered_by == "reopener"
+
+            # 4) Retry after clean-title projection committed while rerun Run is not yet created
+            #    keeps the same updated_at and still creates one rerun Run (AC10).
+            async with sessions.begin() as session:
+                await session.execute(
+                    text("DELETE FROM runs WHERE id=:id"), {"id": reopen_msg.run_id}
+                )
+            retry_updated_at = now + timedelta(seconds=20)
+            await _prepare_github_pr(
+                sessions,
+                keywords=["wip"],
+                title="[WIP] Retry draft",
+                ai_review_labeled=False,
+                run_state="skipped",
+                attempt=0,
+                error_code="title_keyword_matched",
+                error_message="wip",
+            )
+            async with sessions.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE code_changes SET title='Ready on retry', "
+                        "provider_updated_at=:updated_at WHERE id=:pr"
+                    ),
+                    {"pr": PR_NEW, "updated_at": retry_updated_at},
+                )
+            retry_edit = PullRequestEvent(
+                installation_external_id=17,
+                repository_external_id=101,
+                action="edited",
+                external_id=903,
+                number=3,
+                title="Ready on retry",
+                description=None,
+                author_login="octocat",
+                web_url="https://github.test/pull/3",
+                source_branch="feature",
+                target_branch="main",
+                base_sha="b" * 40,
+                head_sha=HEAD,
+                state=PullRequestState.OPEN,
+                provider_updated_at=retry_updated_at,
+                sender_login="retry-editor",
+            )
+            retry_res = await _make_dispatcher().execute(
+                GitHubDispatchEvent(delivery_id="gh-edit-retry-projected", value=retry_edit)
+            )
+            assert retry_res.status == InstallationDeliveryDispatchStatus.PROJECTED_PR
+            assert len(publisher.messages) == 4
+            retry_msg = publisher.messages[3]
+            assert isinstance(retry_msg, StoredRunMessage)
+            assert retry_msg.trigger == "rerun"
+            async with sessions() as session:
+                retry_actor = await session.scalar(
+                    text("SELECT triggered_by FROM runs WHERE id=:id"), {"id": retry_msg.run_id}
+                )
+            assert retry_actor == "retry-editor"
         finally:
             await engine.dispose()
 
@@ -705,6 +762,10 @@ def test_title_keyword_gitlab_and_bitbucket_reentry_postgres(title_keyword_env: 
                     return None
 
             class _GlCurrentProvider:
+                state = GitLabMergeRequestState.OPENED
+                title = "Ready: clean now"
+                updated_at = now + timedelta(seconds=10)
+
                 async def get_current(
                     self,
                     command: GitLabMergeRequestCommand,
@@ -719,17 +780,18 @@ def test_title_keyword_gitlab_and_bitbucket_reentry_postgres(title_keyword_env: 
                         iid=12,
                         target_project_id=7001,
                         source_project_id=7001,
-                        state=GitLabMergeRequestState.OPENED,
-                        title="Ready: clean now",
+                        state=self.state,
+                        title=self.title,
                         description=None,
                         author_login="gl-author",
                         web_url="https://gitlab.example/group/gl/-/merge_requests/12",
                         source_branch="feat",
                         target_branch="main",
-                        provider_updated_at=now + timedelta(seconds=10),
+                        provider_updated_at=self.updated_at,
                         diff_refs=GitLabDiffRefs(HEAD, "b" * 40, "a" * 40),
                     )
 
+            gl_provider = _GlCurrentProvider()
             gl_proj_lock = SqlAlchemyGitLabMergeRequestProjectionLock(
                 title_keyword_env.database_url,
                 connect_args={"options": f"-csearch_path={title_keyword_env.schema}"},
@@ -737,7 +799,7 @@ def test_title_keyword_gitlab_and_bitbucket_reentry_postgres(title_keyword_env: 
             try:
                 gl_projector = ProjectGitLabMergeRequest(
                     authority=_GlAuthority(),
-                    current_provider=_GlCurrentProvider(),
+                    current_provider=gl_provider,
                     projection_lock=gl_proj_lock,
                     uow_factory=lambda: SqlAlchemyGitLabMergeRequestProjectionUnitOfWork(sessions),
                     now=lambda: now + timedelta(seconds=10),
@@ -761,22 +823,78 @@ def test_title_keyword_gitlab_and_bitbucket_reentry_postgres(title_keyword_env: 
                         actor_login="gl-editor",
                     )
                 )
+
+                assert gl_result.enqueue is not None
+                assert gl_result.enqueue.status == EnqueueStatus.ENQUEUED
+                assert len(publisher.messages) == 1
+                gl_msg = publisher.messages[0]
+                assert isinstance(gl_msg, StoredRunMessage)
+                assert gl_msg.trigger == "rerun"
+                assert gl_msg.provider == "gitlab"
+                assert message_trigger(gl_msg) == "rerun"
+                async with sessions() as session:
+                    gl_triggered = await session.scalar(
+                        text("SELECT triggered_by FROM runs WHERE id=:id"), {"id": gl_msg.run_id}
+                    )
+                assert gl_triggered == "gl-editor"
+
+                # GitLab closed MR with clean title -> UPDATE does not enqueue;
+                # REOPEN creates rerun (AC9/AC10).
+                async with sessions.begin() as session:
+                    await session.execute(
+                        text("DELETE FROM runs WHERE id=:id"), {"id": gl_msg.run_id}
+                    )
+                    await session.execute(
+                        text(
+                            "UPDATE code_changes SET title='Draft: closed', state='closed', "
+                            "provider_updated_at=:updated_at WHERE id=:pr"
+                        ),
+                        {"pr": gl_pr, "updated_at": now + timedelta(seconds=15)},
+                    )
+                gl_provider.state = GitLabMergeRequestState.CLOSED
+                gl_provider.title = "Ready: cleaned while closed"
+                gl_provider.updated_at = now + timedelta(seconds=20)
+                gl_closed_res = await gl_handler.execute(
+                    GitLabMergeRequestCommand(
+                        gl_install,
+                        7001,
+                        888,
+                        12,
+                        GitLabMergeRequestAction.UPDATE,
+                        actor_login="gl-closer",
+                    )
+                )
+                assert gl_closed_res.enqueue is None
+                assert len(publisher.messages) == 1
+
+                gl_provider.state = GitLabMergeRequestState.OPENED
+                gl_provider.title = "Ready: cleaned while closed"
+                gl_provider.updated_at = now + timedelta(seconds=25)
+                gl_reopen_res = await gl_handler.execute(
+                    GitLabMergeRequestCommand(
+                        gl_install,
+                        7001,
+                        888,
+                        12,
+                        GitLabMergeRequestAction.REOPEN,
+                        actor_login="gl-reopener",
+                    )
+                )
+                assert gl_reopen_res.enqueue is not None
+                assert gl_reopen_res.enqueue.status == EnqueueStatus.ENQUEUED
+                assert len(publisher.messages) == 2
+                gl_reopen_msg = publisher.messages[1]
+                assert isinstance(gl_reopen_msg, StoredRunMessage)
+                assert gl_reopen_msg.trigger == "rerun"
+                assert gl_reopen_msg.provider == "gitlab"
+                async with sessions() as session:
+                    gl_reopen_actor = await session.scalar(
+                        text("SELECT triggered_by FROM runs WHERE id=:id"),
+                        {"id": gl_reopen_msg.run_id},
+                    )
+                assert gl_reopen_actor == "gl-reopener"
             finally:
                 await gl_proj_lock.aclose()
-
-            assert gl_result.enqueue is not None
-            assert gl_result.enqueue.status == EnqueueStatus.ENQUEUED
-            assert len(publisher.messages) == 1
-            gl_msg = publisher.messages[0]
-            assert isinstance(gl_msg, StoredRunMessage)
-            assert gl_msg.trigger == "rerun"
-            assert gl_msg.provider == "gitlab"
-            assert message_trigger(gl_msg) == "rerun"
-            async with sessions() as session:
-                gl_triggered = await session.scalar(
-                    text("SELECT triggered_by FROM runs WHERE id=:id"), {"id": gl_msg.run_id}
-                )
-            assert gl_triggered == "gl-editor"
 
             # --- Bitbucket setup ---
             bb_install = uuid4()
@@ -937,8 +1055,8 @@ def test_title_keyword_gitlab_and_bitbucket_reentry_postgres(title_keyword_env: 
             )
             assert bb_outcome.enqueue is not None
             assert bb_outcome.enqueue.status == EnqueueStatus.ENQUEUED
-            assert len(publisher.messages) == 2
-            bb_msg = publisher.messages[1]
+            assert len(publisher.messages) == 3
+            bb_msg = publisher.messages[2]
             assert isinstance(bb_msg, StoredRunMessage)
             assert bb_msg.trigger == "rerun"
             assert bb_msg.provider == "bitbucket"

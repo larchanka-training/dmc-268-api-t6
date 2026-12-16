@@ -485,3 +485,27 @@ def test_title_keyword_gitlab_and_bitbucket_actor_login_extraction() -> None:
     res_bb = asyncio.run(BitbucketWebhookDispatchAdapter(_BitbucketHandler()).execute(receipt_bb))
     assert res_bb.status == InstallationDeliveryDispatchStatus.PROJECTED_PR
     assert recorded_bb[0].actor_login == "bb-editor"
+
+    recorded_bb.clear()
+    receipt_bb_display_only = WebhookReceipt(
+        delivery_id="bb-2",
+        event_name="pullrequest:updated",
+        payload_json=json.dumps(
+            {
+                "repository": {"uuid": "{" + str(uuid4()) + "}"},
+                "pullrequest": {"id": 9},
+                "actor": {"display_name": "Bitbucket Editor Only"},
+            }
+        ),
+        provider="bitbucket",
+        origin_provider_installation_id=uuid4(),
+        origin_repository_id=uuid4(),
+        origin_binding_generation=1,
+        origin_webhook_generation=1,
+        received_at=datetime.now(UTC),
+    )
+    res_bb_display = asyncio.run(
+        BitbucketWebhookDispatchAdapter(_BitbucketHandler()).execute(receipt_bb_display_only)
+    )
+    assert res_bb_display.status == InstallationDeliveryDispatchStatus.PROJECTED_PR
+    assert recorded_bb[0].actor_login is None
