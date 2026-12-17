@@ -20,8 +20,15 @@ docker compose up --build --wait
 ```
 
 It starts PostgreSQL, RabbitMQ and Redis; then the one-shot `bootstrap` service applies the
-migrations (`alembic upgrade head`) and seeds the review prompts; `backend` and the review
-`worker` start only after it has completed. `--wait` returns when every service is healthy. If a
+migrations (`alembic upgrade head`), seeds the review prompts (`app.bootstrap.seed_prompts`), and
+seeds local-only idempotent demo data (`app.bootstrap.seed_demo`, gated by
+`DEMO_SEED_ENABLED=1`); `backend` and the review `worker` start only after it has completed.
+
+To reset local state including seeded demo data, run `docker compose down -v`. Set
+`DEMO_SEED_GITHUB_USER_ID=<your-github-user-id>` to also grant your logged-in user access to the
+demo workspace and repositories in the UI/API (GitHub OAuth sign-in replaces user grants from
+GitHub, so re-run `DEMO_SEED_GITHUB_USER_ID=<id> docker compose run --rm bootstrap` after signing in
+if you want demo visibility restored). `--wait` returns when every service is healthy. If a
 migration fails, the command fails and new `backend` and `worker` containers are not started,
 so a fresh stack without the schema never looks healthy. Containers that were already running
 keep running: there the exit code of `up` is the only signal. `Can't locate revision` from
@@ -41,7 +48,7 @@ unlike `--build`, needs no access to the registry.
 |---|---|---|
 | `backend` | API, `uvicorn app.main:app` | `http://localhost:8000`, `http://localhost:8000/healthcheck` |
 | `worker` | review worker, `python -m app.worker`: consumes the review queues | — |
-| `bootstrap` | migrations and the prompt seed, exits when done | — |
+| `bootstrap` | migrations, prompt seed, local demo seed, exits when done | — |
 | `postgres` | PostgreSQL 17 | `localhost:5432`, user, password and database `app` |
 | `rabbitmq` | RabbitMQ 4, the review queue broker | `localhost:5672`, management UI `http://localhost:15672`, `app` / `app` |
 | `redis` | Redis 8, cache | `localhost:6379` |
@@ -72,7 +79,7 @@ uv run --env-file .env python -m app.worker  # review worker, in its own termina
 
 ## Seed review prompts
 
-`docker compose up` and the staging deploy do this in the `bootstrap` service. Outside Compose,
+`docker compose up` (plus local demo data) and the staging deploy (migrations and prompts only) do this in the `bootstrap` service. Outside Compose,
 before running an application version that uses AI review, load the versioned
 prompt artifacts into PostgreSQL from the repository checkout:
 

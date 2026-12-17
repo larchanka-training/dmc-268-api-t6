@@ -107,7 +107,7 @@ flowchart TD
 | `backend` (на staging `api`) | `app/main.py` | маршруты портала, входа и вебхуков в одном приложении; читает и пишет PostgreSQL, Redis не использует |
 | `worker` | `app/worker.py` | `review.run.fast`, `review.publish`, `index.repo`, лидер: no-CI sweep, повторная публикация, задачи индекса |
 | `webhook-worker` | `app/webhook_worker.py` | квитанции `webhook_events` → проекция и Run |
-| `bootstrap` | миграции Alembic, `app/bootstrap/seed_prompts.py` | разово: схема БД и промпты |
+| `bootstrap` | миграции Alembic, `app/bootstrap/seed_prompts.py` (локально ещё `app/bootstrap/seed_demo.py`) | разово: схема БД и промпты (+ локальные demo-данные) |
 
 Хранилища:
 
