@@ -1436,12 +1436,15 @@ check-run используют «нет доступных для анализа
 Оригинальное модельное summary хранится только как raw diagnostic output.
 Никакой fallback к нему в API, теле ревью или check-run не допускается. Все три
 поверхности используют один `result_id` и согласованные counts/text. Check-run
-следует PIPELINE_SPEC §7: succeeded — `success` для clean и attention, `failure`
+следует PIPELINE_SPEC §7: succeeded — `success` для clean (включая `APPROVE` при
+`reviewEvent = APPROVE`, #463) и attention, `failure`
 для blocking, чьё ревью принято с `REQUEST_CHANGES`, иначе `neutral` (partial с
 verdict null, summary-only, blocking с `COMMENT`); `neutral` для failed, `skipped`
 для исключённого scope, `cancelled` для отменённого run.
-`reviewEvent=REQUEST_CHANGES` применяется только при blocking и соответствующей
-настройке репозитория; в остальных случаях `COMMENT`.
+`reviewEvent=REQUEST_CHANGES` отправляет `REQUEST_CHANGES` на blocking и `COMMENT`
+в остальных случаях; `reviewEvent=APPROVE` отправляет `APPROVE` на clean (только
+при `coverage.status=complete`: при неполном покрытии `verdict=null` и событие
+`COMMENT`), `REQUEST_CHANGES` на blocking и `COMMENT` на attention.
 
 ### 8.3. Хранилище и миграция
 

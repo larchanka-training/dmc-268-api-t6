@@ -527,12 +527,17 @@ def _succeeded(
     ("report", "conclusion"),
     [
         (_succeeded(verdict="clean", coverage_status="complete"), "success"),
+        (
+            _succeeded(verdict="clean", coverage_status="complete", review_event="APPROVE"),
+            "success",
+        ),
         (_succeeded(verdict="attention", severity_counts={"medium": 1}), "success"),
         (
             _succeeded(verdict="attention", review_event="REQUEST_CHANGES"),
             "success",
         ),
         (_succeeded(verdict="blocking", review_event="COMMENT"), "neutral"),
+        (_succeeded(verdict="blocking", review_event="APPROVE"), "neutral"),
         (_succeeded(verdict="blocking", review_event="REQUEST_CHANGES"), "failure"),
         (_succeeded(verdict="blocking"), "neutral"),
         (
@@ -549,9 +554,11 @@ def _succeeded(
     ],
     ids=[
         "clean",
+        "clean-approve",
         "attention",
         "attention-request-changes",
         "blocking-comment",
+        "blocking-approve",
         "blocking-request-changes",
         "blocking-no-event",
         "blocking-request-changes-no-inline",

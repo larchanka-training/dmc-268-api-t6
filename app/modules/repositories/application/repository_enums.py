@@ -12,5 +12,5 @@ from typing import Literal
 # deep (SandboxEngine) is phase 3 (SD §13): it has no worker in the MVP.
 type RepositoryEngine = Literal["fast"]
 type WaitForCi = Literal["auto", "always", "never"]
-type ReviewEvent = Literal["COMMENT", "REQUEST_CHANGES"]
+type ReviewEvent = Literal["COMMENT", "REQUEST_CHANGES", "APPROVE"]
 type SeverityThreshold = Literal["all", "warning", "critical"]

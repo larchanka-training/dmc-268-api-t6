@@ -37,7 +37,7 @@
         },
         "head_sha": { "$ref": "#/$defs/CommitSha" },
         "findings_hash": { "$ref": "#/$defs/FindingsHash" },
-        "review_event": { "type": "string", "enum": ["COMMENT", "REQUEST_CHANGES"] }
+        "review_event": { "type": "string", "enum": ["COMMENT", "REQUEST_CHANGES", "APPROVE"] }
       }
     }
   }

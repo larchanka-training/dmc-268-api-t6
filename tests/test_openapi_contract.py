@@ -847,19 +847,36 @@ _API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
 }
 
 
+# The API already accepts these enum values (#463). ui main's Zod snapshot at UI_CONTRACT_COMMIT
+# does not yet; regenerate the snapshot after ui#244 merges and delete the value here.
+_API_ENUM_VALUES_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
+    "ReviewEvent": frozenset({"APPROVE"}),
+}
+
+
 def _spec_shared_with_the_ui_snapshot(component: str, schema: Mapping[str, Any]) -> dict[str, Any]:
     pending = _API_FIELDS_BEFORE_UI_SNAPSHOT.get(component, frozenset())
+    pending_enum = _API_ENUM_VALUES_BEFORE_UI_SNAPSHOT.get(component, frozenset())
     copied = copy.deepcopy(dict(schema))
-    if not pending:
-        return copied
-    properties = copied.get("properties")
-    if isinstance(properties, dict):
-        for name in pending:
-            properties.pop(name, None)
-    required = copied.get("required")
-    if isinstance(required, list):
-        copied["required"] = [name for name in required if name not in pending]
+    if pending:
+        properties = copied.get("properties")
+        if isinstance(properties, dict):
+            for name in pending:
+                properties.pop(name, None)
+        required = copied.get("required")
+        if isinstance(required, list):
+            copied["required"] = [name for name in required if name not in pending]
+    if pending_enum and isinstance(copied.get("enum"), list):
+        copied["enum"] = [item for item in copied["enum"] if item not in pending_enum]
     return copied
+
+
+def test_review_event_approve_is_not_in_the_ui_snapshot_yet() -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    assert "APPROVE" in spec["ReviewEvent"]["enum"]
+    for zod_name in ("repository", "repositoryUpdate"):
+        assert "APPROVE" not in zod[zod_name]["properties"]["reviewEvent"]["enum"]
 
 
 @pytest.mark.parametrize("field_name", ("prDescriptionBadge", "skipTitleKeywords"))
@@ -1203,13 +1220,14 @@ def test_repository_update_validates_and_returns_the_repository_schema(client: T
     url = f"/api/repos/{REPOSITORY_ID}"
     updated = client.patch(url, json={"waitForCi": "never", "maxComments": 3})
     review_event = client.patch(url, json={"reviewEvent": "REQUEST_CHANGES"})
+    approve_event = client.patch(url, json={"reviewEvent": "APPROVE"})
     invalid = [
         client.patch(url, json=body)
         for body in (
             {"maxComments": 0},
             {"maxComments": 11},
             {"waitForCi": "sometimes"},
-            {"reviewEvent": "APPROVE"},
+            {"reviewEvent": "MERGE"},
             {"name": "renamed"},
             {"enabled": None},
             {},
@@ -1222,7 +1240,10 @@ def test_repository_update_validates_and_returns_the_repository_schema(client: T
     assert updated.status_code == 200
     assert (updated.json()["waitForCi"], updated.json()["maxComments"]) == ("never", 3)
     assert review_event.json()["reviewEvent"] == "REQUEST_CHANGES"
+    assert approve_event.status_code == 200
+    assert approve_event.json()["reviewEvent"] == "APPROVE"
     _validator_for("patch", "/api/repos/{repo_id}", "200").validate(updated.json())
+    _validator_for("patch", "/api/repos/{repo_id}", "200").validate(approve_event.json())
     assert [response.status_code for response in invalid] == [422] * 8
     assert missing.status_code == 404
 

@@ -113,10 +113,10 @@ class UpdateRepository:
         self, repository_id: UUID, change: RepositorySettingsChange
     ) -> RepositorySettings | None:
         async with self._uow_factory() as uow:
-            if (
-                change.wait_for_ci not in (None, "never")
-                or change.review_event == "REQUEST_CHANGES"
-            ):
+            if change.wait_for_ci not in (None, "never") or change.review_event in {
+                "REQUEST_CHANGES",
+                "APPROVE",
+            }:
                 current = await uow.repositories.get_repository(repository_id)
                 if current is None:
                     return None
