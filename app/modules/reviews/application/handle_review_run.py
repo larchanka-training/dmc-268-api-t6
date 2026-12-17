@@ -33,6 +33,11 @@ from app.modules.reviews.application.conventions import (
 from app.modules.reviews.application.execute_review import ReviewModel, ReviewReply
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.llm import EngineName
+from app.modules.reviews.application.pr_limits import (
+    RateLimitWindowCounts,
+    is_rate_limited_trigger,
+    rate_limit_exceeded,
+)
 from app.modules.reviews.application.process_run import RunDiffProvider
 from app.modules.reviews.application.prompt_builder import PullRequestMeta, ReviewContext
 from app.modules.reviews.application.queue_messages import RunRetryQueue
@@ -50,6 +55,7 @@ from app.modules.reviews.application.run_failures import (
     cancellation_reason,
     classify_failure,
 )
+from app.modules.reviews.application.run_trigger import RunTrigger
 from app.modules.reviews.application.try_enqueue_webhook_run import PendingRunMessage
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,6 +92,8 @@ class RunGuardSnapshot:
     rule_version_id: UUID
     origin_active: bool = True
     repository_id: UUID | None = None
+    code_change_id: UUID | None = None
+    trigger: RunTrigger = "webhook"
 
 
 @dataclass(frozen=True)
@@ -116,6 +124,16 @@ class CheckRunReportUnitOfWork(UnitOfWork, Protocol):
 
 class RunLifecycleStore(CheckRunReports, Protocol):
     async def lock_for_claim(self, run_id: UUID) -> RunGuardSnapshot | None: ...
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts: ...
 
     async def claim(
         self, run_id: UUID, *, worker_id: str, now: datetime, lease_until: datetime
@@ -366,6 +384,20 @@ class HandleReviewRun:
                 return DeliveryOutcome.ACK
             else:
                 decision = self._guard(snapshot, matches)
+                if (
+                    decision is None
+                    and snapshot.attempt == 0
+                    and is_rate_limited_trigger(snapshot.trigger)
+                ):
+                    counts = await uow.runs.count_rate_limit_windows(
+                        run_id=snapshot.run_id,
+                        workspace_id=snapshot.workspace_id,
+                        repository_id=snapshot.repository_id,
+                        code_change_id=snapshot.code_change_id,
+                        now=now,
+                    )
+                    if rate_limit_exceeded(counts):
+                        decision = ("skipped", "rate_limited")
                 if decision is not None:
                     state, reason = decision
                     await uow.runs.finish(

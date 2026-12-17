@@ -13,6 +13,7 @@ import pytest
 
 from app.modules.reviews.application.check_runs import CheckRunReport
 from app.modules.reviews.application.handle_review_run import RunGuardSnapshot
+from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer
 from app.modules.reviews.application.reconcile_runs import ReconcileRuns
 from app.modules.reviews.application.try_enqueue_webhook_run import (
@@ -118,6 +119,17 @@ class Store:
         return message(self.runs[run_id])
 
     async def lock_for_claim(self, run_id: UUID) -> RunGuardSnapshot | None:
+        raise AssertionError("not used by the reconciler")
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts:
         raise AssertionError("not used by the reconciler")
 
     async def claim(

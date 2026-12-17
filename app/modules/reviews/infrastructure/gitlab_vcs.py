@@ -40,6 +40,10 @@ from app.modules.reviews.application.commit_prefix_limits import (
     commit_prefix_incomplete,
 )
 from app.modules.reviews.application.diff_map import is_supported_path
+from app.modules.reviews.application.pr_limits import (
+    MAX_GITLAB_PR_FILES,
+    PrDiffSizeAccumulator,
+)
 from app.modules.reviews.application.prompt_builder import (
     FileStatus,
     PullRequestMeta,
@@ -65,10 +69,14 @@ from app.modules.reviews.application.vcs_diff import (
 
 _LOGGER = logging.getLogger(__name__)
 _VCS_BYTES = 33554432
-_MAX_FILES = 200
+_MAX_FILES = MAX_GITLAB_PR_FILES
 
 
 class _InvalidResponse(Exception):
+    pass
+
+
+class _FileLimitExceeded(Exception):
     pass
 
 
@@ -94,9 +102,19 @@ def _integer(value: JsonValue, *, maximum: int = 9223372036854775807, zero: bool
 
 
 def _count(value: JsonValue) -> int:
-    if not isinstance(value, str) or re.fullmatch(r"[0-9]{1,3}", value) is None:
+    if not isinstance(value, str):
         raise _InvalidResponse
-    return _integer(int(value), maximum=_MAX_FILES, zero=True)
+    overflow = re.fullmatch(r"([0-9]{1,19})\+", value)
+    if overflow is not None:
+        if int(overflow[1]) >= _MAX_FILES:
+            raise _FileLimitExceeded
+        raise _InvalidResponse
+    if re.fullmatch(r"[0-9]{1,19}", value) is None:
+        raise _InvalidResponse
+    parsed = int(value)
+    if parsed > _MAX_FILES:
+        raise _FileLimitExceeded
+    return parsed
 
 
 def _text(value: JsonValue, maximum: int = 4096, *, empty: bool = False) -> str:
@@ -355,14 +373,14 @@ class HttpGitLabVcsProvider:
         ) != (snapshot.head_sha, snapshot.start_sha, snapshot.base_sha):
             raise _InvalidResponse
         records = detail.get("diffs")
-        if (
-            not isinstance(records, list)
-            or len(records) != count
-            or _count(detail.get("real_size")) != count
-        ):
+        if isinstance(records, list) and len(records) > _MAX_FILES:
+            raise _FileLimitExceeded
+        real_size = _count(detail.get("real_size"))
+        if not isinstance(records, list) or len(records) != count or real_size != count:
             raise _InvalidResponse
         listed: list[VcsFile] = []
         names: set[str] = set()
+        diff_size = PrDiffSizeAccumulator()
         for record in records:
             try:
                 item = self._file(_object(record))
@@ -382,6 +400,7 @@ class HttpGitLabVcsProvider:
                 )
                 names.add(missing.path)
                 continue
+            diff_size.add(changes=item.changes, patch=item.patch)
             names.add(item.filename)
             listed.append(item)
         if len(names) != count:
@@ -482,6 +501,11 @@ class HttpGitLabVcsProvider:
         self._locator(locator)
         try:
             return await self._prepare(checkpoint)
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse) as error:
             raise self._failure(error, "diff_fetch_failed") from None
 
@@ -525,6 +549,11 @@ class HttpGitLabVcsProvider:
             await self._canonical(checkpoint, "diff_fetch_failed")
             self._resolved = tuple(result)
             return self._resolved
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse) as error:
             raise self._failure(error, "diff_fetch_failed") from None
 
@@ -584,6 +613,11 @@ class HttpGitLabVcsProvider:
                 raise RunCancelled("superseded")
             assert self._snapshot is not None
             return self._snapshot.base_sha
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse):
             raise MergeBaseUnavailable("GitLab merge base is unavailable") from None
 
@@ -640,5 +674,10 @@ class HttpGitLabVcsProvider:
                     break
             await self._canonical(checkpoint, code)
             return CommitMessagePrefix(tuple(messages), incomplete)
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse) as error:
             raise self._failure(error, code) from None

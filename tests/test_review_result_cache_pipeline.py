@@ -39,6 +39,7 @@ from app.modules.reviews.application.policy_snapshot import (
     CallManifest,
     PolicySnapshot,
 )
+from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
 from app.modules.reviews.application.prompt_builder import (
     ChangedFile,
     DiffLine,
@@ -272,6 +273,17 @@ class _ClaimStore:
     async def lock_for_claim(self, run_id: UUID) -> RunGuardSnapshot:
         assert run_id == self.snapshot.run_id
         return self.snapshot
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts:
+        return RateLimitWindowCounts()
 
     async def claim(
         self, run_id: UUID, *, worker_id: str, now: datetime, lease_until: datetime

@@ -132,6 +132,8 @@ KNOWN_ERROR_CODES = (
         "bitbucket_engine_unsupported",
         "github_publish_failed",
         "pr_base_changed",
+        "pr_diff_too_large",
+        "too_many_files",
         "lease_expired",
     }
 )

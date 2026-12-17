@@ -12,6 +12,7 @@ from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.commit_prefix_limits import (
     CommitMessagePrefix as CommitMessagePrefix,
 )
+from app.modules.reviews.application.pr_limits import PrDiffSizeAccumulator
 from app.modules.reviews.application.prompt_builder import (
     ChangedFile,
     DiffLine,
@@ -219,6 +220,10 @@ class FetchVcsReviewInput:
                 f"pinned={expected_base_sha} live={pull_request.base_sha}",
             )
         files = await self._provider.get_diff(pull_request, checkpoint=self._checkpoint)
+        # Defense-in-depth L2 guard for providers/fakes that do not accumulate during pagination.
+        diff_size = PrDiffSizeAccumulator()
+        for file in files:
+            diff_size.add(changes=file.changes, patch=file.patch)
         changed: list[ChangedFile] = []
         omitted: list[VcsFileOmission] = []
         failed_blob_shas: set[str] = set()

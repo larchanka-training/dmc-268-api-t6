@@ -736,7 +736,13 @@ class ReviewContextStage:
                 raise
             except Exception as exc:
                 if isinstance(exc, RunFailure) and (
-                    exc.error_code in {"deadline_exceeded", "bitbucket_review_limit_exceeded"}
+                    exc.error_code
+                    in {
+                        "deadline_exceeded",
+                        "bitbucket_review_limit_exceeded",
+                        "too_many_files",
+                        "pr_diff_too_large",
+                    }
                     or exc.rate_limited
                 ):
                     raise

@@ -255,6 +255,11 @@ class Run(Base):
             "id",
             postgresql_where=text("data_purged_at IS NULL AND finished_at IS NOT NULL"),
         ),
+        Index(
+            "ix_runs_started_at_rate_limits",
+            "started_at",
+            postgresql_where=text("trigger IN ('webhook', 'manual')"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)

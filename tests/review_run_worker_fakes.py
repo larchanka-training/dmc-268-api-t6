@@ -22,6 +22,8 @@ from app.modules.reviews.application.handle_review_run import (
     HandleReviewRun,
     RunGuardSnapshot,
 )
+from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
+from app.modules.reviews.application.run_trigger import RunTrigger
 from app.modules.reviews.application.try_enqueue_webhook_run import PendingRunMessage
 
 RUN = UUID("11111111-1111-1111-1111-111111111111")
@@ -49,6 +51,9 @@ class FakeRun:
     notifications: list[str] = field(default_factory=list)
     lease_extensions: list[datetime] = field(default_factory=list)
     lease_owner_lost: bool = False
+    trigger: RunTrigger = "webhook"
+    rate_limit_counts: RateLimitWindowCounts = field(default_factory=RateLimitWindowCounts)
+    rate_limit_checks: int = 0
 
 
 class FakeStore:
@@ -73,7 +78,22 @@ class FakeStore:
             engine="fast",
             prompt_version_id=UUID(int=3),
             rule_version_id=UUID(int=4),
+            repository_id=UUID(int=5),
+            code_change_id=UUID(int=6),
+            trigger=run.trigger,
         )
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts:
+        self.run.rate_limit_checks += 1
+        return self.run.rate_limit_counts
 
     async def claim(
         self, run_id: UUID, *, worker_id: str, now: datetime, lease_until: datetime

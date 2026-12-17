@@ -34,6 +34,11 @@ from app.modules.reviews.application.commit_prefix_limits import (
     MAX_COMMIT_RESPONSE_BYTES,
     commit_prefix_incomplete,
 )
+from app.modules.reviews.application.pr_limits import (
+    MAX_GITHUB_PR_FILES,
+    MAX_PR_DIFF_LINES,
+    PrDiffSizeAccumulator,
+)
 from app.modules.reviews.application.prompt_builder import (
     PullRequestMeta,
     shorten_commit_message,
@@ -56,7 +61,7 @@ from app.modules.reviews.infrastructure.vcs_failures import (
 )
 
 _SHA = r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"
-_MAX_FILES = 3000
+_MAX_FILES = MAX_GITHUB_PR_FILES
 _PAGE_SIZE = 100
 _REQUEST_TIMEOUT = 10.0
 _MAX_BLOB_RESPONSE_BYTES = 1_500_000  # 1 MiB of base64 content plus JSON envelope.
@@ -292,10 +297,19 @@ class HttpGitHubVcsProvider:
         prefix = _repository_prefix(locator)
         expected = pull_request.meta.files_changed
         if expected > _MAX_FILES:
-            raise ValueError("GitHub pull request exceeds the 3000-file API cap")
+            raise RunFailure(
+                "too_many_files",
+                f"GitHub pull request exceeds the {_MAX_FILES}-file API cap",
+            )
+        if pull_request.meta.lines_added + pull_request.meta.lines_removed > MAX_PR_DIFF_LINES:
+            raise RunFailure(
+                "pr_diff_too_large",
+                f"GitHub pull request exceeds the {MAX_PR_DIFF_LINES}-line ingestion limit",
+            )
         await checkpoint()
         token = await self._tokens.get_installation_access_token(locator.installation_external_id)
         files: list[VcsFile] = []
+        diff_size = PrDiffSizeAccumulator()
         for page in range(1, _MAX_FILES // _PAGE_SIZE + 1):
             await checkpoint()
             response = await self._client.get(
@@ -308,20 +322,21 @@ class HttpGitHubVcsProvider:
             batch = _FILES.validate_python(response.json())
             if len(batch) > _PAGE_SIZE:
                 raise ValueError("GitHub file page exceeded 100 entries")
-            files.extend(
-                VcsFile(
-                    filename=item.filename,
-                    status=item.status,
-                    blob_sha=None if item.status == "removed" else item.sha,
-                    previous_filename=item.previous_filename,
-                    additions=item.additions,
-                    deletions=item.deletions,
-                    changes=item.changes,
-                    patch=item.patch,
-                    size=item.size,
+            for item in batch:
+                diff_size.add(changes=item.changes, patch=item.patch)
+                files.append(
+                    VcsFile(
+                        filename=item.filename,
+                        status=item.status,
+                        blob_sha=None if item.status == "removed" else item.sha,
+                        previous_filename=item.previous_filename,
+                        additions=item.additions,
+                        deletions=item.deletions,
+                        changes=item.changes,
+                        patch=item.patch,
+                        size=item.size,
+                    )
                 )
-                for item in batch
-            )
             if len(files) > expected:
                 raise ValueError("GitHub file pagination exceeded the PR file count")
             if len(files) == expected:
@@ -329,7 +344,10 @@ class HttpGitHubVcsProvider:
             if len(batch) < _PAGE_SIZE:
                 raise ValueError("GitHub file pagination ended before the PR file count")
         else:
-            raise ValueError("GitHub file pagination exceeded the 3000-file API cap")
+            raise RunFailure(
+                "too_many_files",
+                f"GitHub file pagination exceeded the {_MAX_FILES}-file API cap",
+            )
         if len({file.filename for file in files}) != len(files):
             raise ValueError("GitHub file pagination repeated a filename")
         if await self.get_pull_request(locator, checkpoint=checkpoint) != pull_request:

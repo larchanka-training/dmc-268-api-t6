@@ -27,6 +27,7 @@ from app.modules.reviews.application.handle_review_run import (
     DeliveryOutcome,
     RunGuardSnapshot,
 )
+from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
 from app.modules.reviews.application.publish_run_review import (
     PublishContext,
     ReviewSubmission,
@@ -78,6 +79,17 @@ class Store:
             prompt_version_id=UUID(int=3),
             rule_version_id=UUID(int=4),
         )
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts:
+        return RateLimitWindowCounts()
 
     async def publish_context(self, run_id: UUID) -> PublishContext:
         self.assert_transaction(run_id)
