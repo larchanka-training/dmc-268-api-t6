@@ -237,6 +237,7 @@ from app.modules.reviews.infrastructure.redis_context_cache import (
     RedisLike,
     RedisTreeCache,
 )
+from app.modules.reviews.infrastructure.redis_ecb_fx_store import RedisFxQuoteStore
 from app.modules.reviews.infrastructure.redis_review_result_cache import (
     REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS,
     RedisReviewResultCache,
@@ -1165,6 +1166,7 @@ async def _run_worker(
         else:
             # One gateway and separate LLM/ECB HTTP pools per process.
             result_cache: RedisReviewResultCache | None = None
+            fx_store: RedisFxQuoteStore | None = None
             if settings.redis_url is not None:
                 # Second client on the same URL. Tokens, AST, and trees keep the
                 # shared client below, whose socket wait is unchanged (#209, #315).
@@ -1175,13 +1177,14 @@ async def _run_worker(
                 )
                 stack.push_async_callback(result_redis.aclose)
                 result_cache = RedisReviewResultCache(cast(RedisLike, result_redis))
+                fx_store = RedisFxQuoteStore(cast(RedisLike, result_redis))
             llm_client = await stack.enter_async_context(httpx.AsyncClient(transport=llm_transport))
             fx_client = await stack.enter_async_context(httpx.AsyncClient(transport=fx_transport))
             gateway = build_gateway(
                 settings.llm,
                 llm_client,
                 session_factory,
-                fx_provider=EcbFxQuoteCache(EcbFxRateAdapter(fx_client)),
+                fx_provider=EcbFxQuoteCache(EcbFxRateAdapter(fx_client), store=fx_store),
                 result_cache=result_cache,
             )
         redis: Redis | None = None

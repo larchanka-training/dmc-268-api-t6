@@ -25,11 +25,16 @@ FAILURE_BACKOFF_SECONDS = 300.0
 # ECB request per process every 10 s.
 COLD_FAILURE_BACKOFF_SECONDS = 10.0
 MAX_OBSERVATION_AGE_DAYS = 7
+FX_QUOTE_STORE_TIMEOUT_SECONDS = 0.2
 logger = logging.getLogger(__name__)
 
 
 class EcbFxError(ValueError):
     """The current ECB observation could not be safely obtained."""
+
+    def __init__(self, message: str, *, reason: str = "invalid_response") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,12 @@ class FxQuoteProvider(Protocol):
     async def get_quote(self) -> FxQuoteResult: ...
 
 
+class FxQuoteStore(Protocol):
+    async def load(self) -> FxQuote | None: ...
+
+    async def save(self, quote: FxQuote) -> None: ...
+
+
 class EcbFxQuoteCache:
     def __init__(
         self,
@@ -61,16 +72,21 @@ class EcbFxQuoteCache:
         *,
         wall_clock: Callable[[], datetime] | None = None,
         monotonic_clock: Callable[[], float] | None = None,
+        store: FxQuoteStore | None = None,
+        store_timeout_seconds: float = FX_QUOTE_STORE_TIMEOUT_SECONDS,
     ) -> None:
         self._fetcher = fetcher
         self._wall_clock = wall_clock or (lambda: datetime.now(UTC))
         self._monotonic_clock = monotonic_clock or time.monotonic
+        self._store = store
+        self._store_timeout_seconds = store_timeout_seconds
         self._lock = asyncio.Lock()
         self._quote: FxQuote | None = None
         self._last_success_mono: float | None = None
         self._last_failure_mono: float | None = None
 
     async def get_quote(self) -> FxQuoteResult:
+        quote_to_persist: FxQuote | None = None
         async with self._lock:
             now = self._monotonic_clock()
             last_success = self._last_success_mono
@@ -93,27 +109,78 @@ class EcbFxQuoteCache:
                         self._quote is not None
                         and quote.observation_date < self._quote.observation_date
                     ):
-                        raise EcbFxError("ECB returned an older observation")
+                        raise EcbFxError(
+                            "ECB returned an older observation", reason="older_observation"
+                        )
                     if not self._is_usable(quote):
-                        raise EcbFxError("ECB returned an expired observation")
-                except Exception:
+                        raise EcbFxError(
+                            "ECB returned an expired observation", reason="expired_observation"
+                        )
+                except Exception as error:
                     # CancelledError is a BaseException, so cancellation still releases the lock.
+                    reason = error.reason if isinstance(error, EcbFxError) else type(error).__name__
+                    loaded = await self._load_from_store()
+                    if loaded is not None and (
+                        self._quote is None
+                        or not self._is_usable(self._quote)
+                        or loaded.observation_date > self._quote.observation_date
+                    ):
+                        self._quote = loaded
                     self._last_failure_mono = self._monotonic_clock()
                     logger.warning(
-                        "ECB quote refresh failed; source=%s observation_date=%s",
+                        "ECB quote refresh failed; source=%s observation_date=%s reason=%s",
                         ECB_SERIES,
                         self._quote.observation_date.isoformat() if self._quote else "none",
+                        reason,
                     )
                     return self._result(stale_cache=True)
                 self._quote = quote
                 self._last_success_mono = self._monotonic_clock()
                 self._last_failure_mono = None
+                quote_to_persist = quote
                 logger.info(
                     "ECB quote refresh succeeded; source=%s observation_date=%s",
                     ECB_SERIES,
                     quote.observation_date.isoformat(),
                 )
-            return self._result(stale_cache=False)
+            result = self._result(stale_cache=False)
+        if quote_to_persist is not None:
+            await self._save_to_store(quote_to_persist)
+        return result
+
+    async def _load_from_store(self) -> FxQuote | None:
+        if self._store is None:
+            return None
+        try:
+            async with asyncio.timeout(self._store_timeout_seconds):
+                loaded = await self._store.load()
+        except Exception as exc:
+            logger.warning(
+                "ECB quote store load failed; source=%s error_type=%s",
+                ECB_SERIES,
+                type(exc).__name__,
+            )
+            return None
+        if loaded is None or loaded.source != ECB_SERIES:
+            return None
+        if not loaded.rate_usd_per_eur.is_finite() or loaded.rate_usd_per_eur <= 0:
+            return None
+        if not self._is_usable(loaded):
+            return None
+        return loaded
+
+    async def _save_to_store(self, quote: FxQuote) -> None:
+        if self._store is None:
+            return
+        try:
+            async with asyncio.timeout(self._store_timeout_seconds):
+                await self._store.save(quote)
+        except Exception as exc:
+            logger.warning(
+                "ECB quote store save failed; source=%s error_type=%s",
+                ECB_SERIES,
+                type(exc).__name__,
+            )
 
     def _is_usable(self, quote: FxQuote) -> bool:
         now = self._wall_clock()
@@ -144,7 +211,9 @@ class EcbFxRateAdapter:
             key in self._client.headers
             for key in ("authorization", "proxy-authorization", "x-api-key")
         ):
-            raise EcbFxError("ECB client must not carry credentials")
+            raise EcbFxError(
+                "ECB client must not carry credentials", reason="client_credentials_forbidden"
+            )
         try:
             async with asyncio.timeout(ECB_TIMEOUT_SECONDS):
                 async with self._client.stream(
@@ -158,16 +227,24 @@ class EcbFxRateAdapter:
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(body) + len(chunk) > MAX_CSV_BYTES:
-                            raise EcbFxError("ECB CSV response is too large")
+                            raise EcbFxError(
+                                "ECB CSV response is too large", reason="response_too_large"
+                            )
                         body.extend(chunk)
-        except TimeoutError as error:
-            raise EcbFxError("ECB request timed out") from error
+        except (TimeoutError, httpx.TimeoutException) as error:
+            raise EcbFxError("ECB request timed out", reason="timeout") from error
+        except httpx.HTTPStatusError as error:
+            raise EcbFxError(
+                "ECB request failed", reason=f"http_{error.response.status_code}"
+            ) from error
         except httpx.HTTPError as error:
-            raise EcbFxError("ECB request failed") from error
+            raise EcbFxError(
+                "ECB request failed", reason=f"network_{type(error).__name__}"
+            ) from error
 
         retrieved_at = self._clock()
         if retrieved_at.tzinfo is None or retrieved_at.utcoffset() is None:
-            raise EcbFxError("ECB quote clock must be timezone-aware")
+            raise EcbFxError("ECB quote clock must be timezone-aware", reason="invalid_clock")
         retrieved_at = retrieved_at.astimezone(UTC)
         try:
             reader = csv.DictReader(StringIO(body.decode("utf-8-sig"), newline=""), strict=True)
@@ -183,14 +260,16 @@ class EcbFxRateAdapter:
             }
             fields = reader.fieldnames
             if fields is None or not required.issubset(fields) or len(set(fields)) != len(fields):
-                raise EcbFxError("ECB CSV header is invalid")
+                raise EcbFxError("ECB CSV header is invalid", reason="invalid_csv")
             rows = list(reader)
             if (
                 len(rows) != 1
                 or None in rows[0]
                 or any(value is None for value in rows[0].values())
             ):
-                raise EcbFxError("ECB CSV must contain exactly one complete observation")
+                raise EcbFxError(
+                    "ECB CSV must contain exactly one complete observation", reason="invalid_csv"
+                )
             row = rows[0]
             if any(
                 row[key] != expected
@@ -203,18 +282,20 @@ class EcbFxRateAdapter:
                     ("EXR_SUFFIX", "A"),
                 )
             ):
-                raise EcbFxError("ECB CSV series does not match USD per EUR daily spot")
+                raise EcbFxError(
+                    "ECB CSV series does not match USD per EUR daily spot", reason="invalid_csv"
+                )
             date_text = row["TIME_PERIOD"]
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_text) is None:
-                raise EcbFxError("ECB observation date is invalid")
+                raise EcbFxError("ECB observation date is invalid", reason="invalid_csv")
             observation_date = date.fromisoformat(date_text)
             rate = Decimal(row["OBS_VALUE"])
             if observation_date > retrieved_at.date() or not rate.is_finite() or rate <= 0:
-                raise EcbFxError("ECB observation date or rate is invalid")
+                raise EcbFxError("ECB observation date or rate is invalid", reason="invalid_csv")
         except (UnicodeDecodeError, csv.Error, ValueError, InvalidOperation) as error:
             if isinstance(error, EcbFxError):
                 raise
-            raise EcbFxError("ECB CSV is invalid") from error
+            raise EcbFxError("ECB CSV is invalid", reason="invalid_csv") from error
         return FxQuote(
             rate_usd_per_eur=rate,
             observation_date=observation_date,
