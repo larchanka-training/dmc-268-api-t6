@@ -1130,14 +1130,15 @@ paths:
       tags: [metrics]
       summary: Totals, a daily series, and workspace daily budgets
       description: >-
-        Runs, verdicts, findings, and spend for repositories the caller can see.
-        An unknown or invisible `repo` is an empty summary, not 404. `repo` does not
-        filter the workspace list.
+        Runs, verdicts, findings, and spend over the inclusive UTC window `[now - range, now]`
+        for repositories the caller can see. An unknown or invisible `repo` returns an empty
+        summary, not 404. `repo` does not filter the `workspaces` list.
       x-service: portal-api
       parameters:
         - name: range
           in: query
           required: false
+          description: Lookback window ending at `now` (`24h`, `7d`, or `30d`).
           schema:
             type: string
             enum: [24h, 7d, 30d]
@@ -1901,7 +1902,12 @@ components:
           $ref: "#/components/schemas/RunUsage"
         triggeredBy:
           type: [string, "null"]
-          description: GitHub login that started the run; null when the actor is unknown.
+          description: >-
+            Actor login that initiated the run: GitHub webhook sender (or push/synchronize
+            author matching `headSha` for CI/sweep-triggered GitHub runs), GitLab MR author or
+            triggering username, or portal user login on manual `rerun`. Returns null when no
+            actor exists (e.g. Bitbucket, unattributable sweeps, purged receipts, or a missing
+            portal user profile on rerun).
         errorCode:
           type: [string, "null"]
           description: >-
@@ -2002,7 +2008,12 @@ components:
           $ref: "#/components/schemas/RunUsage"
         triggeredBy:
           type: [string, "null"]
-          description: GitHub login that started the run; null when the actor is unknown.
+          description: >-
+            Actor login that initiated the run: GitHub webhook sender (or push/synchronize
+            author matching `headSha` for CI/sweep-triggered GitHub runs), GitLab MR author or
+            triggering username, or portal user login on manual `rerun`. Returns null when no
+            actor exists (e.g. Bitbucket, unattributable sweeps, purged receipts, or a missing
+            portal user profile on rerun).
         errorCode:
           type: [string, "null"]
           description: >-
@@ -3281,7 +3292,9 @@ components:
       additionalProperties: false
     MetricsSummary:
       type: object
-      description: Totals, a zero-filled UTC day series, and workspace daily budgets.
+      description: >-
+        Totals, zero-filled UTC day series from `start.date()` through `end.date()` inclusive,
+        and accessible workspace daily budgets for the current UTC day.
       required: [range, totals, series, workspaces]
       properties:
         range:
@@ -3321,6 +3334,7 @@ components:
         succeededAverageDurationSeconds:
           type: number
           minimum: 0
+          description: Average duration in seconds across succeeded runs in the window; 0 when none.
         tokensIn:
           type: integer
           minimum: 0
@@ -3330,6 +3344,7 @@ components:
         costUsd:
           type: number
           minimum: 0
+          description: Total LLM usage cost in USD summed across visible runs in the window.
       additionalProperties: false
     RunsByStatus:
       type: object
@@ -3359,6 +3374,9 @@ components:
       additionalProperties: false
     PullsByVerdict:
       type: object
+      description: >-
+        Per-pull-request latest terminal run verdict counts within the window, ordered per PR by
+        `finishedAt DESC NULLS LAST, id DESC`.
       required: [blocking, attention, clean, noVerdict]
       properties:
         blocking:
@@ -3393,25 +3411,31 @@ components:
       additionalProperties: false
     MetricsDay:
       type: object
+      description: One zero-filled UTC calendar day bucket in the requested window.
       required: [day, findingsByCategory, runCount, averageDurationSeconds, costUsd]
       properties:
         day:
           type: string
           format: date
+          description: UTC calendar date (`YYYY-MM-DD`).
         findingsByCategory:
           $ref: "#/components/schemas/FindingsByCategory"
         runCount:
           type: integer
           minimum: 0
+          description: Number of visible runs created on this UTC day (all states).
         averageDurationSeconds:
           type: number
           minimum: 0
+          description: Average duration in seconds of succeeded runs created on this UTC day; 0 when none.
         costUsd:
           type: number
           minimum: 0
+          description: Total LLM cost in USD across visible runs created on this UTC day.
       additionalProperties: false
     WorkspaceDailyBudget:
       type: object
+      description: Daily UTC spend and automatic pause status for one accessible workspace.
       required: [name, dailyBudgetUsd, spentTodayUsd, paused]
       properties:
         name:
@@ -3419,11 +3443,16 @@ components:
         dailyBudgetUsd:
           type: number
           minimum: 0
+          description: Configured daily UTC spend limit in USD; 0 means unlimited.
         spentTodayUsd:
           type: number
           minimum: 0
+          description: Recorded LLM spend in USD since `00:00:00Z` today.
         paused:
           type: boolean
+          description: >-
+            True when `dailyBudgetUsd > 0` and remaining budget `dailyBudgetUsd - spentTodayUsd`
+            is strictly below `0.50` USD.
       additionalProperties: false
     DeleteWorkspaceRequest:
       type: object

@@ -9,9 +9,9 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Date, String, and_, cast, func, select, text, true
+from sqlalchemy import Date, Label, Select, String, and_, cast, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
 from app.common.infrastructure.db.enums import RunState
 from app.modules.analytics.infrastructure.models import UsageEvent
@@ -24,8 +24,10 @@ from app.modules.reviews.application.get_metrics_summary import (
     WorkspaceSpend,
 )
 from app.modules.reviews.infrastructure.models import CodeChange, Finding, Run
-from app.modules.reviews.infrastructure.run_repository import SqlAlchemyRunRepository
-from app.modules.reviews.infrastructure.saved_review_results import load_review_results
+from app.modules.reviews.infrastructure.saved_review_results import (
+    load_review_results,
+    summary_only_projection,
+)
 from app.modules.workspaces.domain.status import WorkspaceStatus
 from app.modules.workspaces.infrastructure.models import GitHubUserWorkspaceAccess, Workspace
 from app.modules.workspaces.infrastructure.repository_access import repository_access_predicate
@@ -97,8 +99,12 @@ class SqlAlchemyMetricsSummary:
         )
 
     def _visible(
-        self, columns: tuple[Any, ...], start: datetime, end: datetime, repo: str | None
-    ) -> Any:
+        self,
+        columns: tuple[SQLColumnExpression[Any], ...],
+        start: datetime,
+        end: datetime,
+        repo: str | None,
+    ) -> Select[Any]:
         statement = (
             select(*columns)
             .select_from(Run)
@@ -167,13 +173,16 @@ class SqlAlchemyMetricsSummary:
     async def _terminal_heads(
         self, session: AsyncSession, start: datetime, end: datetime, repo: str | None
     ) -> tuple[TerminalHead, ...]:
+        # Pick the latest *terminal* run per pull request in the window, matching
+        # ListRepositoryPulls: finished_at DESC NULLS LAST, tie-broken by id DESC so an
+        # in-flight attempt or older terminal row lacking finished_at cannot hide a newer outcome.
         latest = (
             self._visible(
                 (
                     Run.id,
                     Run.state,
                     Run.head_sha,
-                    SqlAlchemyRunRepository._summary_only_projection(),
+                    summary_only_projection(),
                 ),
                 start,
                 end,
@@ -203,11 +212,11 @@ class SqlAlchemyMetricsSummary:
                 )
             )
         ).all()
-        grouped: dict[UUID, list[Any]] = {}
+        grouped: dict[UUID, tuple[str, str, bool, list[str]]] = {}
         for run_id, state, head_sha, summary_only, severity in rows:
             head = grouped.get(run_id)
             if head is None:
-                head = [_state_name(state), str(head_sha), bool(summary_only), []]
+                head = (_state_name(state), str(head_sha), bool(summary_only), [])
                 grouped[run_id] = head
             if severity is not None:
                 head[3].append(severity)
@@ -305,7 +314,7 @@ class SqlAlchemyMetricsSummary:
         )
 
 
-def _utc_day() -> ColumnElement[Any]:
+def _utc_day() -> Label[date]:
     return cast(func.timezone("UTC", Run.created_at), Date).label("day")
 
 
@@ -357,5 +366,5 @@ class _RunTotals:
             item.succeeded += count
 
 
-def _state_name(state: Any) -> str:
+def _state_name(state: RunState | str) -> str:
     return state.value if isinstance(state, RunState) else str(state)
