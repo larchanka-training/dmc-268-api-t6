@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from app.common.application.title_keywords import (
     TITLE_KEYWORD_MAX_ITEMS,
     TITLE_KEYWORD_MAX_LENGTH,
+    match_title_keyword,
     normalize_title_keywords,
 )
 from app.modules.repositories.api.dtos import RepositoryUpdateDto
@@ -67,3 +68,21 @@ def test_repository_update_dto_validates_and_trims_skip_title_keywords() -> None
         RepositoryUpdateDto.model_validate({"skipTitleKeywords": None})
     with pytest.raises(ValidationError):
         RepositoryUpdateDto.model_validate({"skipTitleKeywords": ["WIP", "wip"]})
+
+
+@pytest.mark.parametrize(
+    ("title", "keywords", "expected"),
+    [
+        ("[WIP] Fix login flow", ["wip"], "wip"),
+        ("Fix swipe navigation", ["WIP"], "WIP"),
+        ("Big Straße refactor", ["STRASSE"], "STRASSE"),
+        ("Draft feature: wait for review", ["[skip]", "Draft"], "Draft"),
+        ("[WIP] Clean architecture", [], None),
+        ("", ["wip"], None),
+        ("Clean architecture", ["wip", "draft"], None),
+    ],
+)
+def test_match_title_keyword_uses_casefold_and_returns_configured_keyword(
+    title: str, keywords: list[str], expected: str | None
+) -> None:
+    assert match_title_keyword(title, keywords) == expected

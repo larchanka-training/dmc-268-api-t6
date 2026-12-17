@@ -27,12 +27,18 @@ class GitLabMergeRequestAttributesDto(BaseModel):
     target_project_id: BigId | None = None
 
 
+class GitLabWebhookUserDto(BaseModel):
+    model_config = ConfigDict(strict=True)
+    username: str | None = None
+
+
 class GitLabMergeRequestDto(BaseModel):
     model_config = ConfigDict(strict=True)
     object_kind: Literal["merge_request"]
     project: GitLabProjectDto
     object_attributes: GitLabMergeRequestAttributesDto
     event_type: Literal["merge_request"] | None = None
+    user: GitLabWebhookUserDto | None = None
 
 
 class GitLabPayloadInvalid(ValueError):

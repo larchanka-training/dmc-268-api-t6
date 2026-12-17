@@ -22,8 +22,10 @@ from app.modules.repositories.infrastructure.models import (
 from app.modules.reviews.application.queue_messages import StoredRunMessage
 from app.modules.reviews.application.rerun_run import RerunFacts, RerunOriginFacts
 from app.modules.reviews.application.try_enqueue_webhook_run import (
+    UNSET,
     PendingRunMessage,
     RunInsertCandidate,
+    UnsetType,
 )
 from app.modules.reviews.infrastructure.bitbucket_run_origin import (
     bitbucket_rerun_origin_continuous,
@@ -150,10 +152,18 @@ class SqlAlchemyRerunStore:
         )
 
     async def insert_rerun(
-        self, candidate: RunInsertCandidate, code_change_id: UUID, now: datetime
+        self,
+        candidate: RunInsertCandidate,
+        code_change_id: UUID,
+        now: datetime,
+        *,
+        triggered_by: str | None | UnsetType = UNSET,
     ) -> PendingRunMessage:
         new_id = uuid4()
-        login = await self._portal_login()
+        if isinstance(triggered_by, UnsetType):
+            login = await self._portal_login()
+        else:
+            login = triggered_by.strip() or None if isinstance(triggered_by, str) else None
         self._session.add(
             Run(
                 id=new_id,

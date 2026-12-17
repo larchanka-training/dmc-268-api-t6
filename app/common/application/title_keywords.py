@@ -49,3 +49,18 @@ def normalize_title_keywords(keywords: Sequence[str]) -> list[str]:
         seen.add(folded)
         normalized.append(trimmed)
     return normalized
+
+
+def match_title_keyword(title: str, keywords: Sequence[str]) -> str | None:
+    """Return the first configured keyword matching ``title`` case-insensitively.
+
+    Matching uses Unicode ``casefold()`` substring search and returns the exact
+    stored keyword from ``Repository.skipTitleKeywords`` (never slices of the PR title).
+    """
+    if not keywords or not title:
+        return None
+    folded_title = title.casefold()
+    for keyword in keywords:
+        if keyword and keyword.casefold() in folded_title:
+            return keyword
+    return None

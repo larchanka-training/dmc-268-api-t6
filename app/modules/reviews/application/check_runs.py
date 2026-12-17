@@ -23,6 +23,10 @@ SUMMARY_ONLY_LINES = {
 }
 _FALLBACK_SUMMARY_ONLY_LINE = "Построчное AI-ревью не выполнено"
 
+_TITLE_KEYWORD_ACTION_HINT = (
+    "Чтобы запустить ревью, уберите его из заголовка или перезапустите ревью в портале."
+)
+
 # Author-facing texts of the §6 error_code catalog.
 _ERROR_TEXTS = {
     "llm_timeout": "Модель не ответила вовремя. Прогон можно перезапустить из UI.",
@@ -63,6 +67,10 @@ _ERROR_TEXTS = {
     "cancelled_by_user": "Прогон отменён из UI.",
     "pr_closed": "PR закрыт.",
     "rule_not_matched": "Целевая ветка PR не подходит под фильтр веток репозитория.",
+    "title_keyword_matched": (
+        "В заголовке PR найдено стоп-слово из настроек репозитория, ревью пропущено. "
+        f"{_TITLE_KEYWORD_ACTION_HINT}"
+    ),
     "all_changes_ignored": "Все изменения исключены из AI-ревью.",
     "no_changes": "В PR нет изменённых файлов. Ревью не выполнялось.",
     "policy_document_too_large": (
@@ -115,6 +123,11 @@ def failure_reason(error_code: str | None, detail: str | None = None) -> str:
     An unknown code is shown as is. Shared by the check-run and the rules status of a
     repository (#150), so that both say the same thing about one policy error.
     """
+    if error_code == "title_keyword_matched" and detail:
+        return (
+            f"В заголовке PR найдено слово `{detail}` из настроек репозитория, ревью пропущено. "
+            f"{_TITLE_KEYWORD_ACTION_HINT}"
+        )
     reason = _ERROR_TEXTS.get(error_code or "", error_code or "")
     return f"{reason} Where: {detail}." if detail else reason
 

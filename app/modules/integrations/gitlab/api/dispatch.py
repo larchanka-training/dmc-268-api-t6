@@ -60,12 +60,18 @@ class GitLabWebhookDispatchAdapter:
                 return InstallationDeliveryDispatchResult(
                     InstallationDeliveryDispatchStatus.IGNORED_IRRELEVANT_EVENT
                 )
+            actor_login = (
+                mr.user.username.strip() or None
+                if mr.user is not None and isinstance(mr.user.username, str)
+                else None
+            )
             command = GitLabMergeRequestCommand(
                 origin,
                 project_id,
                 attributes.id,
                 attributes.iid,
                 attributes.action,
+                actor_login=actor_login,
             )
         except ValueError:
             return InstallationDeliveryDispatchResult(

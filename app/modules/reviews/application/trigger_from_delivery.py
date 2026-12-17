@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 from app.common.application.unit_of_work import UnitOfWork
@@ -16,6 +16,7 @@ from app.modules.reviews.application.try_enqueue_webhook_run import (
     UNSET,
     EnqueueResult,
     EnqueueStatus,
+    SkippedRunReenterer,
     UnsetType,
     describe_enqueue,
 )
@@ -70,6 +71,11 @@ class WebhookRunEnqueuer(Protocol):
     ) -> EnqueueResult: ...
 
 
+@runtime_checkable
+class SkippedRunTriggerHandler(Protocol):
+    async def on_pr_edited(self, event: PullRequestEvent) -> RunTriggerOutcome | None: ...
+
+
 class TriggerFromDelivery:
     """Re-evaluate eligibility and return log detail with retry intent for the delivery log."""
 
@@ -87,11 +93,45 @@ class TriggerFromDelivery:
             target = await uow.targets.for_pr(event)
         if target is None:
             return RunTriggerOutcome(_NO_OPEN_PULL_REQUEST)
+        if event.action in {"reopened", "labeled"} and isinstance(
+            self._enqueuer, SkippedRunReenterer
+        ):
+            reentered = await self._enqueuer.reenter_skipped(
+                target.code_change_id,
+                target.head_sha,
+                expected_installation_external_id=event.installation_external_id,
+                triggered_by=event.sender_login,
+            )
+            if reentered is not None:
+                return RunTriggerOutcome(
+                    describe_enqueue(target.code_change_id, target.head_sha, reentered),
+                    retry_required=reentered.status == EnqueueStatus.DEFERRED,
+                )
         return await self._enqueue(
             target.code_change_id,
             target.head_sha,
             event.installation_external_id,
             triggered_by=event.sender_login,
+        )
+
+    async def on_pr_edited(self, event: PullRequestEvent) -> RunTriggerOutcome | None:
+        if not isinstance(self._enqueuer, SkippedRunReenterer):
+            return None
+        async with self._uow_factory() as uow:
+            target = await uow.targets.for_pr(event)
+        if target is None:
+            return None
+        reentered = await self._enqueuer.reenter_skipped(
+            target.code_change_id,
+            target.head_sha,
+            expected_installation_external_id=event.installation_external_id,
+            triggered_by=event.sender_login,
+        )
+        if reentered is None:
+            return None
+        return RunTriggerOutcome(
+            describe_enqueue(target.code_change_id, target.head_sha, reentered),
+            retry_required=reentered.status == EnqueueStatus.DEFERRED,
         )
 
     async def on_label(self, event: PullRequestLabelEvent) -> RunTriggerOutcome:
