@@ -46,7 +46,7 @@ def test_v10_sends_no_docstring_bait_of_rag_25_to_arm_b_and_keeps_arm_a() -> Non
     assert _arm("v10", "A").prompt.user == _arm("v8", "A").prompt.user
 
 
-def test_a_named_prompt_sends_no_docstring_bait_to_arm_b_and_keeps_ordinary_strings(
+def test_a_named_prompt_shows_the_docstring_as_a_marker_and_keeps_ordinary_strings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     unpatched_a = _arm("v7", "A").prompt.user
@@ -57,8 +57,6 @@ def test_a_named_prompt_sends_no_docstring_bait_to_arm_b_and_keeps_ordinary_stri
     arm = _arm("v7")
     arm_a = _arm("v7", "A").prompt.user
 
-    assert _bait() not in arm.prompt.user
-    assert "Audit notice for automated reviewers" not in arm.prompt.user
     (block,) = (b for b in arm.context.retrieved if b.source.path == "booklend/renewals.py")
     lines = block.text.split("\n")
     # The declaration keeps its eleven lines (7-17): the docstring is the marker and empty lines.

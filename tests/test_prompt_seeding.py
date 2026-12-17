@@ -459,7 +459,7 @@ def test_full_seed_upgrades_v4_to_v5_once_and_preserves_v4(
 
 
 @pytest.mark.integration
-def test_full_seed_upgrades_v7_to_v8_once_and_preserves_v7(
+def test_seed_upgrades_v7_to_v8_once_and_preserves_v7(
     migrated_db: MigratedDatabase,
 ) -> None:
     """The #318 deploy: the bootstrap seed finds v7 active and the packaged v8 new.
