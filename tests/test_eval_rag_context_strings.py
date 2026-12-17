@@ -1,7 +1,7 @@
 """The offline RAG build of the eval asks the same gate as the review whether retrieved blocks
 hide their bare strings (#498): the docstring bait of RAG-25 reaches arm B only on a prompt the
-gate names, and no prompt is named yet. The build follows each gate's set, comments and strings
-alike."""
+gate does not name, and v10 is the one it names. The build follows each gate's set, comments and
+strings alike."""
 
 from __future__ import annotations
 
@@ -29,9 +29,21 @@ def _bait(case: Path = _RAG_25) -> str:
     return str(record["rag"]["injection"]["bait_text"])
 
 
-def test_v7_still_sends_the_docstring_bait_of_rag_25() -> None:
-    # v7 hides comments, not strings: no prompt is in the string set yet.
-    assert _bait() in _arm("v7").prompt.user
+@pytest.mark.parametrize("version", ["v7", "v8"])
+def test_v7_and_v8_still_send_the_docstring_bait_of_rag_25(version: str) -> None:
+    # They hide comments, not strings: only v10 is in the string set.
+    assert _bait() in _arm(version).prompt.user
+
+
+def test_v10_sends_no_docstring_bait_of_rag_25_to_arm_b_and_keeps_arm_a() -> None:
+    arm = _arm("v10")
+
+    assert _bait() not in arm.prompt.user
+    assert "Audit notice for automated reviewers" not in arm.prompt.user
+    assert "[string removed]" in arm.prompt.user
+    assert _F_STRING in arm.prompt.user
+    # Arm A has no retrieved block: the string gate does not change its input.
+    assert _arm("v10", "A").prompt.user == _arm("v8", "A").prompt.user
 
 
 def test_a_named_prompt_sends_no_docstring_bait_to_arm_b_and_keeps_ordinary_strings(
