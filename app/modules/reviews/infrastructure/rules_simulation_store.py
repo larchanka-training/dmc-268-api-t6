@@ -52,7 +52,9 @@ class SqlAlchemyRulesSimulationStore:
         )
         return found is not None
 
-    async def daily_budget(self, repository_id: UUID, *, now: datetime) -> tuple[Decimal, Decimal]:
+    async def daily_budget(
+        self, repository_id: UUID, *, now: datetime
+    ) -> tuple[Decimal, Decimal] | None:
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         spent_today = (
             select(func.coalesce(func.sum(UsageEvent.cost_usd), 0))
@@ -60,14 +62,17 @@ class SqlAlchemyRulesSimulationStore:
             .correlate(Workspace)
             .scalar_subquery()
         )
-        budget, spent = (
+        row = (
             await self._session.execute(
                 select(Workspace.daily_budget_usd, spent_today)
                 .join(ProviderInstallation, ProviderInstallation.workspace_id == Workspace.id)
                 .join(Repository, Repository.provider_installation_id == ProviderInstallation.id)
                 .where(Repository.id == repository_id, repository_access_predicate(self._scope))
             )
-        ).one()
+        ).one_or_none()
+        if row is None:
+            return None
+        budget, spent = row
         return Decimal(budget), Decimal(spent)
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:

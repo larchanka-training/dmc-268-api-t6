@@ -74,9 +74,10 @@ class FakeRulesSimulations:
     async def repository_visible(self, repository_id: UUID) -> bool:
         return repository_id in self.visible
 
-    async def daily_budget(self, repository_id: UUID, *, now: datetime) -> tuple[Decimal, Decimal]:
-        assert repository_id in self.visible, "the budget of an unseen repository was read"
-        return self.budget
+    async def daily_budget(
+        self, repository_id: UUID, *, now: datetime
+    ) -> tuple[Decimal, Decimal] | None:
+        return self.budget if repository_id in self.visible else None
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         for simulation_id, (owner, item) in list(self._rows.items()):
