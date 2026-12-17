@@ -190,7 +190,7 @@ from a missing scope.
   the asserts of a shared module rewritten. It takes a module that its test files import
   before pytest loads it as a plugin, or a plain module whose helpers assert (today
   `tests.worker_queue_postgres`, `tests.webhook_notifications_postgres`,
-  `tests.rules_md_e2e`, `tests.deploy_host_fakes`,
+  `tests.rules_md_e2e`, `tests.deploy_host_fakes`, `tests.ci_workflow`,
   `tests.deploy_prod_workflow_fakes`, `tests.monitoring_deploy_host`,
   `tests.code_index_postgres`, `tests.portal_postgres`,
   `tests.code_index_indexer_support`, `tests.gitlab_projection_support`,
