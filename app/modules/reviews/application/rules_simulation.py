@@ -10,12 +10,15 @@ import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 from app.common.application.unit_of_work import UnitOfWork
+from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.diff_map import is_supported_path
+from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.policy_documents import missing_document, normalize_document
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.policy_snapshot import (
@@ -36,7 +39,7 @@ SIMULATION_COUNTER_VERSION = "counter/v2"
 # A simulation not finished this long after its creation has failed and is no longer active.
 SIMULATION_DEADLINE = timedelta(minutes=10)
 DEADLINE_EXCEEDED = "deadline_exceeded"
-# Bounds the retries when the active simulation finishes between a refused insert and its read.
+# Bounds the retries when a concurrent create wins the insert; the next round names its id.
 _CREATE_ATTEMPTS = 3
 
 
@@ -69,6 +72,21 @@ class RulesSimulation:
     error_code: str | None
     created_at: datetime
     finished_at: datetime | None
+
+
+def simulation_call_context(simulation: RulesSimulation, workspace_id: UUID) -> RunCallContext:
+    """What ``build_simulation_gateway`` needs of a simulation; its id stands for a run's.
+
+    The limits are those of a fast run. A simulation has one attempt, so the call cap and the
+    cost limit cover all of it.
+    """
+    return RunCallContext(
+        run_id=simulation.id,
+        workspace_id=workspace_id,
+        attempt=1,
+        engine="fast",
+        deadline=simulation.created_at + SIMULATION_DEADLINE,
+    )
 
 
 @dataclass(frozen=True)
@@ -138,10 +156,26 @@ class ActiveRulesSimulationExists(Exception):
         self.simulation_id = simulation_id
 
 
+class RulesSimulationBudgetPaused(Exception):
+    """The rest of the Workspace's daily budget is below the fast run limit, as for a run."""
+
+    def __init__(self) -> None:
+        super().__init__("budget_paused")
+
+
 class RulesSimulationStore(Protocol):
     """The caller's simulations in repositories the caller can see; flushes, never commits."""
 
     async def repository_visible(self, repository_id: UUID) -> bool: ...
+
+    async def daily_budget(
+        self, repository_id: UUID, *, now: datetime
+    ) -> tuple[Decimal, Decimal] | None:
+        """The daily budget of the repository's Workspace and its spend of the UTC day, in USD.
+
+        ``None`` when the caller does not see the repository, or no longer does.
+        """
+        ...
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         """Fail the caller's active simulations created at or before ``cutoff``."""
@@ -166,7 +200,9 @@ class RulesSimulationUnitOfWork(UnitOfWork, Protocol):
 class CreateRulesSimulation:
     """Check the input, then store a ``queued`` simulation; ``None`` is an unseen repository.
 
-    An overdue simulation of the caller is failed first, so it never blocks a new one.
+    An overdue simulation of the caller is failed first, so it never blocks a new one. An
+    active one is named before the budget is checked (INCREMENTAL_REVIEW_AND_LIMITS_SPEC
+    §7.4.2): it may itself have spent the budget, and the caller waits for it.
     """
 
     def __init__(
@@ -188,13 +224,18 @@ class CreateRulesSimulation:
             now = self._now()
             await uow.simulations.expire_overdue(cutoff=now - SIMULATION_DEADLINE, now=now)
             for _ in range(_CREATE_ATTEMPTS):
+                active = await uow.simulations.active_id()
+                if active is not None:
+                    raise ActiveRulesSimulationExists(active)
+                budget = await uow.simulations.daily_budget(request.repository_id, now=now)
+                if budget is None:
+                    return None
+                if daily_budget_paused(*budget):
+                    raise RulesSimulationBudgetPaused
                 created = await uow.simulations.create(self._new_id(), request, created_at=now)
                 if created is not None:
                     await uow.commit()
                     return created
-                active = await uow.simulations.active_id()
-                if active is not None:
-                    raise ActiveRulesSimulationExists(active)
         raise RuntimeError("the active rules simulation kept changing")
 
 

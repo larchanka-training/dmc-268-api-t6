@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -15,16 +16,19 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.bootstrap.reviews_api import get_create_rules_simulation, get_rules_simulation
 from app.main import app
+from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.rules_simulation import (
     ActiveRulesSimulationExists,
     CreateRulesSimulation,
     GetRulesSimulation,
     RulesSimulation,
+    RulesSimulationBudgetPaused,
     RulesSimulationMode,
     RulesSimulationRejected,
     RulesSimulationRequest,
     RulesSimulationStatus,
     check_simulation_input,
+    simulation_call_context,
 )
 from app.modules.reviews.infrastructure.rules_simulation_store import (
     SqlAlchemyRulesSimulationUnitOfWork,
@@ -196,6 +200,23 @@ def test_a_repository_the_caller_cannot_see_creates_nothing() -> None:
     assert store.rows == {}
 
 
+class _RevokedAfterTheCheck(FakeRulesSimulations):
+    """The caller loses the repository right after it was found visible."""
+
+    async def repository_visible(self, repository_id: UUID) -> bool:
+        seen = await super().repository_visible(repository_id)
+        self.visible = frozenset()
+        return seen
+
+
+def test_a_repository_revoked_before_the_budget_is_read_creates_nothing() -> None:
+    store, clock = _RevokedAfterTheCheck(), Clock()
+    create, _ = _use_cases(store, clock)
+
+    assert asyncio.run(create.execute(_request())) is None
+    assert store.rows == {}
+
+
 def test_a_refused_input_never_opens_a_transaction() -> None:
     store, clock = FakeRulesSimulations(), Clock()
     create, _ = _use_cases(store, clock)
@@ -215,6 +236,40 @@ def test_a_second_simulation_while_one_is_active_names_the_active_one() -> None:
 
     assert caught.value.simulation_id == FIRST_ID
     assert set(store.rows) == {FIRST_ID}
+
+
+@pytest.mark.parametrize(
+    ("daily", "spent", "accepted"),
+    [("1", "0.50", True), ("1", "0.51", False), ("0", "100", True)],
+    ids=["half-a-dollar-left", "less-left", "no-daily-limit"],
+)
+def test_a_simulation_needs_the_fast_run_limit_left_in_the_daily_budget(
+    daily: str, spent: str, accepted: bool
+) -> None:
+    store, clock = FakeRulesSimulations(), Clock()
+    store.budget = (Decimal(daily), Decimal(spent))
+    create, _ = _use_cases(store, clock)
+
+    if accepted:
+        assert asyncio.run(create.execute(_request())) is not None
+    else:
+        with pytest.raises(RulesSimulationBudgetPaused, match="^budget_paused$"):
+            asyncio.run(create.execute(_request()))
+
+    assert len(store.rows) == (1 if accepted else 0)
+
+
+def test_an_active_simulation_is_named_before_the_budget_is_checked() -> None:
+    """The page follows the ``id``; the simulation itself may have spent the budget."""
+    store, clock = FakeRulesSimulations(), Clock()
+    create, _ = _use_cases(store, clock)
+    asyncio.run(create.execute(_request()))
+    store.budget = (Decimal("1"), Decimal("1"))
+
+    with pytest.raises(ActiveRulesSimulationExists) as caught:
+        asyncio.run(create.execute(_request()))
+
+    assert caught.value.simulation_id == FIRST_ID
 
 
 @pytest.mark.parametrize(
@@ -266,6 +321,27 @@ def test_another_users_or_an_unknown_simulation_is_not_found() -> None:
 
     assert asyncio.run(other_get.execute(FIRST_ID)) is None
     assert asyncio.run(get.execute(UUID(int=99))) is None
+
+
+def test_a_simulation_calls_the_gateway_as_one_fast_attempt_until_its_deadline() -> None:
+    simulation = RulesSimulation(
+        id=UUID(int=1),
+        repository_id=VISIBLE_REPOSITORY_ID,
+        mode=RulesSimulationMode.CODE,
+        path="src/app.py",
+        status=RulesSimulationStatus.RUNNING,
+        error_code=None,
+        created_at=datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+        finished_at=None,
+    )
+
+    assert simulation_call_context(simulation, UUID(int=2)) == RunCallContext(
+        run_id=UUID(int=1),
+        workspace_id=UUID(int=2),
+        attempt=1,
+        engine="fast",
+        deadline=datetime(2026, 12, 15, 12, 10, tzinfo=UTC),
+    )
 
 
 def test_the_store_refuses_to_work_without_a_scope() -> None:
@@ -335,6 +411,18 @@ def test_a_second_simulation_is_409_with_the_active_id(client: TestClient) -> No
     assert response.status_code == 409
     assert response.json() == {"detail": "active_simulation_exists", "id": str(FIRST_ID)}
     _validator_for("post", POST_SPEC, "409").validate(response.json())
+
+
+def test_a_paused_daily_budget_is_409_without_an_id(
+    client: TestClient, store: FakeRulesSimulations
+) -> None:
+    store.budget = (Decimal("1"), Decimal("0.51"))
+
+    response = client.post(SIMULATIONS, json=VALID_BODY)
+
+    assert (response.status_code, response.json()) == (409, {"detail": "budget_paused"})
+    _validator_for("post", POST_SPEC, "409").validate(response.json())
+    assert store.rows == {}
 
 
 @pytest.mark.parametrize(

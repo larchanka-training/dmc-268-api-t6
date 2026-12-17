@@ -28,7 +28,8 @@ Stripe sandbox (D2) и моку продавца (D3). Пороги расход
   `Numeric(12, 6)`.
 - `usage_events.cost_usd` пишется после каждого вызова LLM своей короткой
   транзакцией и переживает откат прогона (AGENTS.md, исключение для
-  `SqlAlchemyUsageLedger.record`). `run_id` NOT NULL.
+  `SqlAlchemyUsageLedger.record`). `run_id` NOT NULL (с #311 — NULL у расхода
+  симуляций песочницы, у них `rules_simulation_id`).
 - Лимит стоимости прогона: fast $0.50, deep $3 на все попытки, проверка до каждого
   вызова ([PIPELINE_SPEC §4.5](../PIPELINE_SPEC.md#45-лимиты-вызовов-и-стоимости)).
 - `budget_paused`: Run `skipped` при claim, если остаток дневного бюджета меньше

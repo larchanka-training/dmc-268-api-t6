@@ -121,6 +121,7 @@ from app.modules.reviews.api.dtos import (
     ReviewCommentDto,
     ReviewSummaryDto,
     RulesInputDiagnosticDto,
+    RulesSimulationBudgetPausedDto,
     RulesSimulationConflictDto,
     RulesSimulationCreateDto,
     RulesSimulationDto,
@@ -193,6 +194,7 @@ from app.modules.reviews.application.rules_simulation import (
     CreateRulesSimulation,
     GetRulesSimulation,
     RulesSimulation,
+    RulesSimulationBudgetPaused,
     RulesSimulationRejected,
     RulesSimulationRequest,
 )
@@ -1357,7 +1359,10 @@ async def get_repository_rules_status(
     responses={
         401: {"description": "Unauthorized"},
         404: {"description": "Repository not found"},
-        409: {"model": RulesSimulationConflictDto, "description": "A simulation is active"},
+        409: {
+            "model": RulesSimulationConflictDto | RulesSimulationBudgetPausedDto,
+            "description": "A simulation is active, or the daily budget is paused",
+        },
         422: {"model": RulesSimulationRejectionDto, "description": "Input refused"},
     },
 )
@@ -1383,6 +1388,9 @@ async def create_rules_simulation(
             detail="active_simulation_exists", id=error.simulation_id
         )
         return JSONResponse(conflict.model_dump(mode="json", by_alias=True), status_code=409)
+    except RulesSimulationBudgetPaused:
+        paused = RulesSimulationBudgetPausedDto(detail="budget_paused")
+        return JSONResponse(paused.model_dump(mode="json", by_alias=True), status_code=409)
     if item is None:
         raise HTTPException(status_code=404, detail="repository not found")
     return to_rules_simulation_dto(item)

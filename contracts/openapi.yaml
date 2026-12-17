@@ -946,7 +946,14 @@ paths:
         - `422` `HTTPValidationError` for a malformed body, without the rejected values;
         - `409` `active_simulation_exists` with the `id` of the caller's `queued` or `running`
           simulation: one at a time per user. A simulation not finished 10 minutes after its
-          creation is `failed` with `deadline_exceeded` and no longer counts as active.
+          creation is `failed` with `deadline_exceeded` and no longer counts as active;
+        - `409` `budget_paused`, without an `id`: less than $0.50 is left of the daily budget of
+          the repository's Workspace, the rule that skips a run with the same code. A budget of 0
+          is no limit. An active simulation is named first.
+
+        A simulation spends the daily budget of the repository's Workspace, as a review of a pull
+        request does, and at most $0.50. Simulations can therefore pause the reviews of that
+        Workspace until the next UTC day.
 
         Neither the pasted code nor the rules are quoted in a response, a log or an error:
         a diagnostic names a line and a column, never the text there. The body may take up to
@@ -971,11 +978,15 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The caller already has an active simulation.
+          description: >-
+            The caller already has an active simulation, or the daily budget of the Workspace is
+            paused.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RulesSimulationConflict"
+                anyOf:
+                  - $ref: "#/components/schemas/RulesSimulationConflict"
+                  - $ref: "#/components/schemas/RulesSimulationBudgetPaused"
         "413":
           description: The request body exceeds 512 KiB. It is refused while being read.
           content:
@@ -2994,6 +3005,15 @@ components:
           type: string
           format: uuid
       additionalProperties: false
+    RulesSimulationBudgetPaused:
+      type: object
+      description: Less than $0.50 is left of the Workspace's daily budget; there is no `id`.
+      required: [detail]
+      properties:
+        detail:
+          type: string
+          const: budget_paused
+      additionalProperties: false
     RulesSimulationRejection:
       type: object
       description: >-
@@ -3422,6 +3442,9 @@ components:
         spentTodayUsd:
           type: number
           minimum: 0
+          description: >-
+            The spend of the UTC day: runs and rules playground simulations. The costs in `totals`
+            and `series` are of runs only.
         paused:
           type: boolean
       additionalProperties: false

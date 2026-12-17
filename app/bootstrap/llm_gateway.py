@@ -37,7 +37,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.common.domain.run_enums import RunStatus
-from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger
+from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger, UsageSource
 from app.modules.reviews.application.conventions import ConventionsDraft, ConventionsRequest
 from app.modules.reviews.application.llm import (
     EngineName,
@@ -84,7 +84,7 @@ from app.modules.reviews.infrastructure.llm.transport import (
     ChatTransport,
     OpenAICompatibleTransport,
 )
-from app.modules.reviews.infrastructure.llm_call_trace import RunTraceLlmCalls
+from app.modules.reviews.infrastructure.llm_call_trace import RunTraceLlmCalls, UntracedLlmCalls
 from app.modules.reviews.infrastructure.run_lifecycle_store import (
     SqlAlchemyRunLifecycleUnitOfWork,
     SqlAlchemyRunTraceUnitOfWork,
@@ -144,8 +144,36 @@ def build_gateway(
     )
 
 
-async def _standalone_case_checkpoint(context: RunCallContext) -> None:
-    """Database-free eval/manual cases have no persisted Run lifecycle to check."""
+def build_simulation_gateway(
+    settings: LlmSettings,
+    client: httpx.AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    fx_provider: FxQuoteProvider | None = None,
+) -> LlmGateway:
+    """The gateway of rules simulations (#311): the policy of a run without its rows.
+
+    It takes ``simulation_call_context``, and the spend goes to ``usage_events`` under the
+    simulation's id. ``run_actions`` and ``context_manifests`` need a Run, so calls are not
+    traced and manifests not stored. There is no result cache either: a run must never be
+    served an answer about pasted code.
+    """
+    review_output_schema()
+    return LlmGateway(
+        settings,
+        OpenAICompatibleTransport(client),
+        SqlAlchemyUsageLedger(session_factory, source=UsageSource.RULES_SIMULATION),
+        UntracedLlmCalls(),
+        checkpoint=_no_run_checkpoint,
+        fx_provider=fx_provider,
+    )
+
+
+async def _no_run_checkpoint(context: RunCallContext) -> None:
+    """Eval and manual cases and rules simulations have no Run to cancel.
+
+    The gateway checks their deadline before every call, as it does for a run.
+    """
 
 
 @dataclass(frozen=True)
@@ -241,7 +269,7 @@ async def _run_database_free_case[CaseOutput](
             effective,
             ledger,
             trace,
-            checkpoint=_standalone_case_checkpoint,
+            checkpoint=_no_run_checkpoint,
             fx_provider=fx_provider,
         )
         try:
