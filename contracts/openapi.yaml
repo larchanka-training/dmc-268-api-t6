@@ -782,8 +782,8 @@ paths:
       summary: Change review settings of one repository
       description: >-
         For Bitbucket Cloud, waitForCi accepts only never and reviewEvent accepts only
-        COMMENT. The recognized waitForCi values auto/always and reviewEvent value
-        REQUEST_CHANGES return 422 with an HTTPValidationError detail array: the
+        COMMENT. The recognized waitForCi values auto/always and reviewEvent values
+        REQUEST_CHANGES/APPROVE return 422 with an HTTPValidationError detail array: the
         item's loc is [body, waitForCi] or [body, reviewEvent], its type is
         value_error, and its msg is the safe code
         bitbucket_wait_for_ci_unsupported or bitbucket_review_event_unsupported.
@@ -810,7 +810,7 @@ paths:
         "422":
           description: >-
             Request validation failure. Bitbucket Cloud rejects waitForCi auto/always
-            with bitbucket_wait_for_ci_unsupported and reviewEvent REQUEST_CHANGES
+            with bitbucket_wait_for_ci_unsupported and reviewEvent REQUEST_CHANGES or APPROVE
             with bitbucket_review_event_unsupported.
           content:
             application/json:
@@ -1773,8 +1773,14 @@ components:
       enum: [auto, always, never]
     ReviewEvent:
       type: string
-      description: GitHub review event used when publishing a `blocking` review.
-      enum: [COMMENT, REQUEST_CHANGES]
+      description: >-
+        GitHub review event policy (#463): `COMMENT` (default) posts `COMMENT`; `REQUEST_CHANGES`
+        posts `REQUEST_CHANGES` on `blocking` verdicts and `COMMENT` otherwise; `APPROVE` posts
+        `APPROVE` on complete-coverage `clean` verdicts, `REQUEST_CHANGES` on `blocking`, and
+        `COMMENT` on `attention` or incomplete coverage. GitLab stores `APPROVE` and
+        `REQUEST_CHANGES` but publishes standard MR discussions without provider review events;
+        Bitbucket rejects both with `bitbucket_review_event_unsupported`.
+      enum: [COMMENT, REQUEST_CHANGES, APPROVE]
     SeverityThreshold:
       type: string
       description: >-

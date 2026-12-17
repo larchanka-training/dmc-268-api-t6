@@ -57,7 +57,7 @@ class SavedPublicationPlan(BaseModel):
 
     head_sha: str
     idempotency_key: str
-    review_event: Literal["COMMENT", "REQUEST_CHANGES"]
+    review_event: Literal["COMMENT", "REQUEST_CHANGES", "APPROVE"]
     findings_hash: str
     review_body: str
     finding_ids: tuple[UUID, ...]

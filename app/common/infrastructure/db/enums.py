@@ -17,6 +17,7 @@ class WaitForCi(StrEnum):
 class ReviewEvent(StrEnum):
     COMMENT = "comment"
     REQUEST_CHANGES = "request_changes"
+    APPROVE = "approve"
 
 
 class SeverityThreshold(StrEnum):
