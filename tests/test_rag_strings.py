@@ -106,7 +106,7 @@ def test_a_file_without_bare_strings_is_shown_as_it_is() -> None:
 
 
 @pytest.mark.parametrize(
-    ("language", "source", "shown"),
+    ("language", "source", "shown", "markers"),
     [
         pytest.param(
             AstLanguage.PYTHON,
@@ -116,42 +116,48 @@ def test_a_file_without_bare_strings_is_shown_as_it_is() -> None:
             '"""[string removed]"""\nclass A:\n    """[string removed]\n\n"""\n'
             "    def f(self):\n        '[string removed]'\n        r'''[string removed]'''  # c\n"
             '        "[string removed]" "[string removed]"\n        return f"{self}"\n',
+            6,
             id="python",
         ),
         pytest.param(
             AstLanguage.PYTHON,
             b'x = "a"\n"b\\\nc"\ny = 1\n',
             'x = "a"\n"[string removed]\\\n"\ny = 1\n',
+            1,
             id="python-continued-string",
         ),
         pytest.param(
             AstLanguage.TYPESCRIPT,
             b'"use strict";\nfunction f() {\n  `a\n${x}\nb`;\n  return "kept";\n}\n',
             '"[string removed]";\nfunction f() {\n  `[string removed]\n\n`;\n  return "kept";\n}\n',
+            2,
             id="typescript",
         ),
         pytest.param(
             AstLanguage.JAVASCRIPT,
             b'`a ${ (() => { "use strict"; return 1; })() } b`;\n',
             "`[string removed]`;\n",
+            1,
             id="javascript-directive-in-a-template-substitution",
         ),
         pytest.param(
             AstLanguage.PYTHON,
             b'(("doc"))\n((("a" "b")))\n',
             '(("[string removed]"))\n((("[string removed]" "[string removed]")))\n',
+            3,
             id="python-under-parentheses",
         ),
         pytest.param(
             AstLanguage.JAVASCRIPT,
             b"'use strict';\nconst s = 'kept';\n",
             "'[string removed]';\nconst s = 'kept';\n",
+            1,
             id="javascript",
         ),
     ],
 )
 def test_the_hidden_source_has_the_same_lines_and_parses_without_errors(
-    language: AstLanguage, source: bytes, shown: str
+    language: AstLanguage, source: bytes, shown: str, markers: int
 ) -> None:
     facts = extract_facts(language, source)
     text = source.decode("utf-8")
@@ -163,7 +169,7 @@ def test_the_hidden_source_has_the_same_lines_and_parses_without_errors(
     again = extract_facts(language, hidden.encode("utf-8"))
     assert again.has_errors is False
     # Each marker is the whole content of one string that still parses as a bare string.
-    assert len(again.strings) == hidden.count("[string removed]")
+    assert len(again.strings) == markers
 
 
 @pytest.mark.parametrize(

@@ -536,20 +536,15 @@ def test_expression_statements_that_are_not_bare_strings_collect_none(
     assert _facts(language, source).strings == ()
 
 
-def test_facts_survive_the_json_round_trip_with_their_strings() -> None:
-    facts = _facts(AstLanguage.PYTHON, _PY_DOCSTRINGS)
-
-    assert len(facts.strings) == 5
-    assert facts_from_json(facts_to_json(facts)) == facts
-
-
 def test_facts_survive_the_json_round_trip() -> None:
-    for language, source in (
-        (AstLanguage.PYTHON, _PYTHON),
-        (AstLanguage.TYPESCRIPT, _TYPESCRIPT),
-        (AstLanguage.GO, _GO),
+    for language, source, string_count in (
+        (AstLanguage.PYTHON, _PYTHON, 3),
+        (AstLanguage.TYPESCRIPT, _TYPESCRIPT, 0),
+        (AstLanguage.GO, _GO, 0),
+        (AstLanguage.PYTHON, _PY_DOCSTRINGS, 5),
     ):
         facts = _facts(language, source)
+        assert len(facts.strings) == string_count
         assert facts_from_json(facts_to_json(facts)) == facts
         assert facts.profile_version.startswith("tree-sitter=")
 

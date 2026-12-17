@@ -228,17 +228,15 @@ def test_the_version_sets_are_the_literal_ones() -> None:
 
 def test_every_version_set_that_holds_v8_holds_v10() -> None:
     """The seed activates the highest version: v10 must carry every defence v8 has. The sets
-    are the literal ones above, each tied to the code by the test before this one."""
+    checked are the ones of the code, not the literals above."""
     for versions, v8, v10 in (
-        (SNAPSHOT_SET, "v8", "v10"),
-        (RETRIEVED_SET, ("review.system", "v8"), ("review.system", "v10")),
-        (COMMENT_FREE_SET, ("review.system", "v8"), ("review.system", "v10")),
+        (SNAPSHOT_REVIEW_PROMPT_VERSIONS, "v8", "v10"),
+        (RETRIEVED_PROMPT_VERSIONS, ("review.system", "v8"), ("review.system", "v10")),
+        (COMMENT_FREE_PROMPT_VERSIONS, ("review.system", "v8"), ("review.system", "v10")),
+        (PINNED_PROMPT_CHECKSUMS, "review.system:v8", "review.system:v10"),
     ):
         assert v8 in versions
         assert v10 in versions
-    # The one set v8 is not in: v8 does not hide strings, and v10 alone names the marker.
-    assert ("review.system", "v8") not in STRING_FREE_SET
-    assert {("review.system", "v10")} == STRING_FREE_SET
 
 
 def test_the_golden_v10_envelope_shows_strings_and_comments_as_markers() -> None:
