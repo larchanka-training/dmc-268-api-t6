@@ -12,9 +12,14 @@ from app.modules.code_index.domain.rag_index import RagIndex
 
 # The pinned review prompts, as `(key, version)`, that have a retrieved section (M6). A run
 # pinned to another version records a usable index as `not_ready` / `prompt_version`. There
-# is no v6: its A/B drafts (#399) keep the number.
+# is no v6: its A/B drafts (#399) keep the number. v10 keeps v8's section (#498).
 RETRIEVED_PROMPT_VERSIONS: frozenset[tuple[str, str]] = frozenset(
-    {("review.system", "v5"), ("review.system", "v7"), ("review.system", "v8")}
+    {
+        ("review.system", "v5"),
+        ("review.system", "v7"),
+        ("review.system", "v8"),
+        ("review.system", "v10"),
+    }
 )
 
 
@@ -25,9 +30,9 @@ def has_retrieved_section(review_system_key: str, review_system_version: str) ->
 
 # The pinned review prompts, as `(key, version)`, whose retrieved blocks show every comment
 # as a marker (#498): text in a comment of unchanged code never reaches the model. v5 keeps
-# the blocks as they are; v8 (#318) is v7 in fewer tokens.
+# the blocks as they are; v8 (#318) is v7 in fewer tokens, and v10 (#498) keeps its markers.
 COMMENT_FREE_PROMPT_VERSIONS: frozenset[tuple[str, str]] = frozenset(
-    {("review.system", "v7"), ("review.system", "v8")}
+    {("review.system", "v7"), ("review.system", "v8"), ("review.system", "v10")}
 )
 
 
@@ -38,8 +43,9 @@ def hides_retrieved_comments(review_system_key: str, review_system_version: str)
 
 # The pinned review prompts whose retrieved blocks show every bare string, a docstring or a
 # directive, as a marker (#498): text in unchanged code never reaches the model as a string
-# either. No prompt is in it yet; the one that asks for it is registered with its own pin.
-STRING_FREE_PROMPT_VERSIONS: frozenset[tuple[str, str]] = frozenset()
+# either. Only v10 is in it: it is the prompt that names the marker, and an older prompt would
+# meet a marker it was never told about.
+STRING_FREE_PROMPT_VERSIONS: frozenset[tuple[str, str]] = frozenset({("review.system", "v10")})
 
 
 def hides_retrieved_strings(review_system_key: str, review_system_version: str) -> bool:

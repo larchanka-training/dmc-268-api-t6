@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -30,6 +31,7 @@ from app.modules.reviews.infrastructure.llm.gateway import HeuristicTokenCounter
 from app.modules.reviews.infrastructure.llm.settings import KNOWN_MODELS, LlmSettings
 from app.modules.reviews.infrastructure.llm.transport import ChatMessage, ChatRequest
 from review.scripts import eval_live, eval_rag_rehearsal, eval_replay
+from review.scripts.eval_live import REPO_ROOT
 from review.scripts.eval_rag_gate import (
     CaseRun,
     GateInputError,
@@ -248,12 +250,19 @@ def test_a_projection_without_medians_prints_n_a_and_undefined() -> None:
 
 # --- the tiny corpus: projection printed, gate skipped with its own reason ---
 
+# Snapshot literals, as below: the same two cases on review.system v10 (regenerate them with
+# ``--review-prompt v10`` on these two cases when the prompt or the builder changes on purpose).
+V10_TINY_PROJECTION = [
+    "input tokens, arm A (rag_off): total 43014, median 7169.0 over 6 review calls",
+    "input tokens, arm B (rag_on): total 43680, median 7280.0 over 6 review calls",
+    "median B/A: 1.0155 (exact 7280/7169); gate threshold <= 1.30: pass",
+]
+
 ONE_CASE = {"RAG-01": ("spike", "reverse_edge")}
 
 
-@pytest.fixture(scope="module")
-def tiny_run(
-    tmp_path_factory: pytest.TempPathFactory,
+def _rehearse_tiny(
+    tmp_path_factory: pytest.TempPathFactory, extra: tuple[str, ...]
 ) -> tuple[int, str, Path]:
     """One rehearsal of two fixture cases through the CLI, with the network, the key variables
     and the environment's LLM settings made unreachable: (exit code, stdout, captures)."""
@@ -275,8 +284,22 @@ def tiny_run(
         patch.setattr(socket, "getaddrinfo", refuse)
         patch.setattr(LlmSettings, "from_env", refuse)
         with contextlib.redirect_stdout(stdout):
-            code = main(["--root", str(root), "--out", str(out)])
+            code = main(["--root", str(root), "--out", str(out), *extra])
     return code, stdout.getvalue(), out
+
+
+@pytest.fixture(scope="module")
+def tiny_run(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[int, str, Path]:
+    return _rehearse_tiny(tmp_path_factory, ())
+
+
+@pytest.fixture(scope="module")
+def tiny_run_v10(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[int, str, Path]:
+    return _rehearse_tiny(tmp_path_factory, ("--review-prompt", "v10"))
 
 
 def test_a_tiny_corpus_prints_the_projection_and_skips_the_gate(
@@ -303,6 +326,30 @@ def test_a_tiny_corpus_prints_the_projection_and_skips_the_gate(
     assert lines[4] == "median B/A: 1.0109 (exact 10292/10181); gate threshold <= 1.30: pass"
     assert lines[5] == "gate skipped: the corpus needs exactly 10 reverse-edge cases, it has 1"
     assert len(lines) == 6
+
+
+def test_the_v10_rehearsal_sends_v10_and_hides_the_strings_of_arm_b(
+    tiny_run: tuple[int, str, Path], tiny_run_v10: tuple[int, str, Path]
+) -> None:
+    code, text, out = tiny_run_v10
+
+    assert code == 0
+    lines = text.splitlines()
+    assert lines[1] == "cases: 2; runs: 3 per arm"
+    # The v10 prompt is longer than v7's by the one sentence, and arm B hides strings: the
+    # projection is its own, and the default stays v7's (the test above).
+    assert lines[2:5] == V10_TINY_PROJECTION
+    assert lines[2:5] != tiny_run[1].splitlines()[2:5]
+    manifest = json.loads((out / "rag_on-1" / "manifest.json").read_text(encoding="utf-8"))
+    pinned = hashlib.sha256((REPO_ROOT / "review/prompts/review.system.v10.md").read_bytes())
+    assert pinned.hexdigest() in json.dumps(manifest)
+
+
+def test_an_unknown_review_prompt_is_refused_by_the_parser() -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["--review-prompt", "v8"])
+
+    assert caught.value.code == 2
 
 
 def test_the_printed_projection_is_what_the_captures_recorded(

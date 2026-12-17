@@ -2,7 +2,7 @@
 """Offline dress rehearsal of the graph-RAG v1 contribution eval (#146), with a token projection.
 
 Usage: uv run python review/scripts/eval_rag_rehearsal.py [--root test-prs-dataset/rag] \\
-           [--model mistral-small-4] [--out DIR] [--require-gate]
+           [--model mistral-small-4] [--review-prompt v7|v10] [--out DIR] [--require-gate]
 
 One command runs the whole chain of the paid recording without a single paid call: record arm
 A three times (``eval_live --rag-arm none``, runs ``rag_off-1..3``), record arm B three times
@@ -38,10 +38,14 @@ any other refusal of the gate (the runs) stops the command with exit code 2. Wit
 ``--require-gate`` a skipped gate exits 3 (after printing the summary), so a script or CI step
 cannot mistake a skipped gate for a green rehearsal.
 
+``--review-prompt`` picks the review.system version the recordings send: ``v7`` (the default,
+the prompt of the Part 3 recording) or ``v10`` (#498 Part 4: its retrieved blocks hide bare
+strings as well as comments, and it is v8's compressed text). Nothing else of the chain changes.
+
 ``--out DIR`` keeps the six capture directories (``DIR/rag_off-1`` ...) for inspection; without
 it they live in a temporary directory (``TMPDIR`` is honoured) that is removed on exit. The
 exit code is 0 when the chain ran, 3 when the gate was skipped under ``--require-gate``, 1
-when a recording was refused (an invalid corpus, a prompt that is not the pinned v7) and 2 when
+when a recording was refused (an invalid corpus, a prompt that is not the pinned one) and 2 when
 the gate (its loader, or its checks of the runs) refused the captures. The run takes about 1 s
 per case and run (~3 min for 25 cases).
 """
@@ -96,7 +100,13 @@ from review.scripts.eval_rag_gate import (  # noqa: E402
 from review.scripts.eval_replay import RAG_ARM_LABELS  # noqa: E402
 from review.scripts.validate_dataset import DEFAULT_ROOT  # noqa: E402
 
-SYSTEM_V7 = REPO_ROOT / "review" / "prompts" / "review.system.v7.md"
+# The prompts the rehearsal can send: v7, the recorded one of Part 3, and v10, the one of Part 4
+# (#498), whose recording is still to be made.
+SYSTEM_PROMPTS = {
+    version: REPO_ROOT / "review" / "prompts" / f"review.system.{version}.md"
+    for version in ("v7", "v10")
+}
+SYSTEM_V7 = SYSTEM_PROMPTS["v7"]
 DEFAULT_MODEL = "mistral-small-4"
 # An arbitrary fixed moment: the three runs of an arm must differ in bytes (the A/B loader
 # refuses a copied report), so run N is recorded N hours after it.
@@ -194,7 +204,9 @@ class Rehearsal:
     gate_skipped: str | None  # the gate's own refusal
 
 
-async def _record_runs(root: Path, settings: LlmSettings, out: Path) -> list[tuple[str, Path]]:
+async def _record_runs(
+    root: Path, settings: LlmSettings, out: Path, system_prompt: Path
+) -> list[tuple[str, Path]]:
     captures: list[tuple[str, Path]] = []
     moment = FIRST_RECORDED_AT
     for label in (RAG_OFF, RAG_ON):
@@ -203,7 +215,7 @@ async def _record_runs(root: Path, settings: LlmSettings, out: Path) -> list[tup
             await record_live(
                 root,
                 settings,
-                system_prompt=SYSTEM_V7,
+                system_prompt=system_prompt,
                 backend_rules=BACKEND_RULES,
                 frontend_rules=FRONTEND_RULES,
                 transport=RehearsalTransport(),
@@ -218,10 +230,12 @@ async def _record_runs(root: Path, settings: LlmSettings, out: Path) -> list[tup
     return captures
 
 
-def rehearse(root: Path, out: Path, settings: LlmSettings) -> Rehearsal:
+def rehearse(
+    root: Path, out: Path, settings: LlmSettings, system_prompt: Path = SYSTEM_V7
+) -> Rehearsal:
     """Record A x3, record B x3, replay and gate; raises what the recorder or the loader refuse."""
     out.mkdir(parents=True, exist_ok=True)
-    captures = asyncio.run(_record_runs(root, settings, out))
+    captures = asyncio.run(_record_runs(root, settings, out, system_prompt))
     # Outside the event loop: the replay runs its own.
     corpus, runs, warnings = load_inputs(root, captures)
     # Only the gate's refusal of the CORPUS is a skip (the tiny fixtures, a corpus still being
@@ -286,6 +300,12 @@ def main(argv: list[str] | None = None) -> int:
         help="catalog model whose window and chars_per_token the fit and the estimate use",
     )
     parser.add_argument(
+        "--review-prompt",
+        choices=sorted(SYSTEM_PROMPTS, key=lambda version: int(version[1:])),
+        default="v7",
+        help="review.system version the six recordings send (default: v7, the recorded one)",
+    )
+    parser.add_argument(
         "--out", type=Path, metavar="DIR", help="keep the six capture directories here"
     )
     parser.add_argument(
@@ -295,12 +315,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     settings = rehearsal_settings(args.model)
+    system_prompt = SYSTEM_PROMPTS[args.review_prompt]
     try:
         if args.out is not None:
-            result = rehearse(args.root, args.out, settings)
+            result = rehearse(args.root, args.out, settings, system_prompt)
         else:
             with tempfile.TemporaryDirectory(prefix="eval-rag-rehearsal-") as scratch:
-                result = rehearse(args.root, Path(scratch), settings)
+                result = rehearse(args.root, Path(scratch), settings, system_prompt)
     except GateInputError as exc:
         print(f"eval_rag_rehearsal: {exc}", file=sys.stderr)
         return 2
