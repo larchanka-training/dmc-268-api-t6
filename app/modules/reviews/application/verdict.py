@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import UUID, uuid5
 
 type Verdict = Literal["blocking", "attention", "clean"]
-type ReviewEvent = Literal["COMMENT", "REQUEST_CHANGES"]
+type ReviewEvent = Literal["COMMENT", "REQUEST_CHANGES", "APPROVE"]
 type SeverityThresholdValue = Literal["all", "warning", "critical"]
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
@@ -67,9 +67,18 @@ def coverage_verdict(severities: Iterable[str], coverage_status: str | None) -> 
 
 
 def review_event(repository_review_event: str, run_verdict: Verdict | None) -> str:
-    """``REQUEST_CHANGES`` only for a blocking verdict of an opted-in repository."""
-    if repository_review_event.upper() == "REQUEST_CHANGES" and run_verdict == "blocking":
+    """Select GitHub review event from repository setting and verified verdict (#463).
+
+    - ``COMMENT``: always ``COMMENT``.
+    - ``REQUEST_CHANGES``: ``REQUEST_CHANGES`` on ``blocking``, else ``COMMENT``.
+    - ``APPROVE``: ``APPROVE`` on ``clean`` (complete coverage), ``REQUEST_CHANGES`` on
+      ``blocking``, else ``COMMENT`` (``attention`` or incomplete/null verdict).
+    """
+    setting = repository_review_event.upper()
+    if setting in {"REQUEST_CHANGES", "APPROVE"} and run_verdict == "blocking":
         return "REQUEST_CHANGES"
+    if setting == "APPROVE" and run_verdict == "clean":
+        return "APPROVE"
     return "COMMENT"
 
 

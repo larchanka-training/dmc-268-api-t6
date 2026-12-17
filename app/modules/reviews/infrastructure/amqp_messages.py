@@ -84,7 +84,7 @@ class ReviewPublishMessage(_Message):
     run_id: UUID
     head_sha: str
     findings_hash: str
-    review_event: Literal["COMMENT", "REQUEST_CHANGES"]
+    review_event: Literal["COMMENT", "REQUEST_CHANGES", "APPROVE"]
 
     @classmethod
     def from_pointer(cls, pointer: ReviewPublishPointer) -> ReviewPublishMessage:
