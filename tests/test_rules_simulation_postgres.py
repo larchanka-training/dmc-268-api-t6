@@ -434,6 +434,17 @@ def test_the_spend_of_simulations_pauses_the_reviews_of_the_workspace(
     run_scenario(portal_env, scenario)
 
 
+def test_an_unseen_repository_has_no_daily_budget(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        async with factory() as session:
+            store = SqlAlchemyRulesSimulationStore(session, _ALICE)
+            assert await store.daily_budget(REPO_B, now=datetime.now(UTC)) is None
+            seen = await store.daily_budget(REPO_A, now=datetime.now(UTC))
+            assert seen == (Decimal(0), Decimal(0))
+
+    run_scenario(portal_env, scenario)
+
+
 @pytest.mark.parametrize(
     ("simulation", "day", "accepted"),
     [("0.30", 0, True), ("0.31", 0, False), ("0.31", 1, True)],

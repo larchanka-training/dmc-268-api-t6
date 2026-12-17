@@ -200,6 +200,23 @@ def test_a_repository_the_caller_cannot_see_creates_nothing() -> None:
     assert store.rows == {}
 
 
+class _RevokedAfterTheCheck(FakeRulesSimulations):
+    """The caller loses the repository right after it was found visible."""
+
+    async def repository_visible(self, repository_id: UUID) -> bool:
+        seen = await super().repository_visible(repository_id)
+        self.visible = frozenset()
+        return seen
+
+
+def test_a_repository_revoked_before_the_budget_is_read_creates_nothing() -> None:
+    store, clock = _RevokedAfterTheCheck(), Clock()
+    create, _ = _use_cases(store, clock)
+
+    assert asyncio.run(create.execute(_request())) is None
+    assert store.rows == {}
+
+
 def test_a_refused_input_never_opens_a_transaction() -> None:
     store, clock = FakeRulesSimulations(), Clock()
     create, _ = _use_cases(store, clock)

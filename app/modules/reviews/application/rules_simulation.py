@@ -168,8 +168,13 @@ class RulesSimulationStore(Protocol):
 
     async def repository_visible(self, repository_id: UUID) -> bool: ...
 
-    async def daily_budget(self, repository_id: UUID, *, now: datetime) -> tuple[Decimal, Decimal]:
-        """The daily budget of the repository's Workspace and its spend of the UTC day, in USD."""
+    async def daily_budget(
+        self, repository_id: UUID, *, now: datetime
+    ) -> tuple[Decimal, Decimal] | None:
+        """The daily budget of the repository's Workspace and its spend of the UTC day, in USD.
+
+        ``None`` when the caller does not see the repository, or no longer does.
+        """
         ...
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
@@ -223,6 +228,8 @@ class CreateRulesSimulation:
                 if active is not None:
                     raise ActiveRulesSimulationExists(active)
                 budget = await uow.simulations.daily_budget(request.repository_id, now=now)
+                if budget is None:
+                    return None
                 if daily_budget_paused(*budget):
                     raise RulesSimulationBudgetPaused
                 created = await uow.simulations.create(self._new_id(), request, created_at=now)
