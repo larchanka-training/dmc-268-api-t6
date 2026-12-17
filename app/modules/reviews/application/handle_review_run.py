@@ -30,6 +30,12 @@ from app.modules.reviews.application.conventions import (
     RepositorySnapshot,
     RepositoryTreeInput,
 )
+from app.modules.reviews.application.daily_budget import (
+    FAST_RUN_COST_LIMIT as FAST_RUN_COST_LIMIT,
+)
+from app.modules.reviews.application.daily_budget import (
+    daily_budget_paused,
+)
 from app.modules.reviews.application.execute_review import ReviewModel, ReviewReply
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.llm import EngineName
@@ -62,8 +68,6 @@ _LOGGER = logging.getLogger(__name__)
 _PIPELINE_CANCEL_WAIT = 5.0
 
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "skipped"})
-# §5.3: a Run does not start when the day's remainder is below the fast run limit.
-FAST_RUN_COST_LIMIT = Decimal("0.50")
 
 
 class DeliveryOutcome(StrEnum):
@@ -463,11 +467,7 @@ class HandleReviewRun:
             return "skipped", "repo_disabled"
         if not matches:
             return "skipped", "rule_not_matched"
-        # daily_budget_usd = 0 means that no daily limit is configured.
-        if (
-            snapshot.daily_budget_usd > 0
-            and snapshot.daily_budget_usd - snapshot.spent_today_usd < FAST_RUN_COST_LIMIT
-        ):
+        if daily_budget_paused(snapshot.daily_budget_usd, snapshot.spent_today_usd):
             return "skipped", "budget_paused"
         return None
 

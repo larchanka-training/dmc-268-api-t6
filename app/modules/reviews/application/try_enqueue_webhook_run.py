@@ -280,8 +280,8 @@ class TryEnqueueWebhookRun:
                 )
             ):
                 return EnqueueResult(EnqueueStatus.STALE, reason=STATE_CHANGED_REASON)
-            message = await _insert_webhook_run(
-                uow.runs, candidate, self._now(), triggered_by=triggered_by
+            message = await uow.runs.insert_webhook_run(
+                candidate, self._now(), triggered_by=triggered_by
             )
             if isinstance(message, ActiveRunBlocker):
                 status = (
@@ -327,16 +327,6 @@ class TryEnqueueWebhookRun:
             await uow.runs.mark_published(message.run_id, self._now())
             await uow.commit()
         return True
-
-
-async def _insert_webhook_run(
-    store: WebhookRunStore,
-    candidate: RunInsertCandidate,
-    now: datetime,
-    *,
-    triggered_by: str | None | UnsetType,
-) -> PendingRunMessage | DuplicateReason | ActiveRunBlocker:
-    return await store.insert_webhook_run(candidate, now, triggered_by=triggered_by)
 
 
 def _consistent_identity(

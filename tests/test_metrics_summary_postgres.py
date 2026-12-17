@@ -747,6 +747,256 @@ def test_metrics_summary_filters_repo_and_pauses_on_the_worker_rule(portal_env: 
     )
 
 
+def test_metrics_summary_buckets_utc_days_and_spend_under_non_utc_session_timezone(
+    portal_env: Env,
+) -> None:
+    # 2026-10-27T23:30:00Z is 2026-10-28T08:30:00+09 in Asia/Tokyo, so a session-local
+    # timezone would misbucket the late-UTC run/spend into 2026-10-28 unless SQL uses UTC.
+    async def exercise() -> None:
+        engine = portal_env.engine()
+
+        @event.listens_for(engine.sync_engine, "begin")
+        def set_tokyo_timezone(conn: object) -> None:
+            conn.execute(text("SET TIME ZONE 'Asia/Tokyo'"))  # type: ignore[attr-defined]
+
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        scope = AuthScope(42, (WS_A,))
+        late_utc_run = UUID("00000000-0000-4000-8000-000000003301")
+        early_utc_run = UUID("00000000-0000-4000-8000-000000003302")
+        try:
+            async with factory.begin() as session:
+                assert await session.scalar(text("SHOW TIME ZONE")) == "Asia/Tokyo"
+                await session.execute(
+                    text(
+                        "UPDATE workspaces SET name = 'alpha', daily_budget_usd = 1 WHERE id = :id"
+                    ),
+                    {"id": WS_A},
+                )
+                await session.execute(
+                    text(
+                        "UPDATE runs SET created_at = '2020-01-01T00:00:00Z', "
+                        "finished_at = '2020-01-01T00:00:00Z'"
+                    )
+                )
+                await copy_seeded_run(
+                    session,
+                    late_utc_run,
+                    PR_OPEN,
+                    "succeeded",
+                    datetime(2026, 10, 27, 23, 30, tzinfo=UTC),
+                    datetime(2026, 10, 27, 23, 35, tzinfo=UTC),
+                    f"utc-late-{uuid4().hex}",
+                )
+                await copy_seeded_run(
+                    session,
+                    early_utc_run,
+                    PR_NEW,
+                    "succeeded",
+                    datetime(2026, 10, 28, 0, 30, tzinfo=UTC),
+                    datetime(2026, 10, 28, 0, 40, tzinfo=UTC),
+                    f"utc-early-{uuid4().hex}",
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO usage_events (id, run_id, workspace_id, provider, model, "
+                        "operation, tokens_in, tokens_out, cost_usd, created_at) VALUES "
+                        "(:a, :late, :ws, 'openai', 'gpt', 'review', 10, 1, 0.250, "
+                        "'2026-10-27T23:59:59Z'), "
+                        "(:b, :early, :ws, 'openai', 'gpt', 'review', 20, 2, 0.500000, "
+                        "'2026-10-28T00:00:00Z')"
+                    ),
+                    {
+                        "a": uuid4(),
+                        "b": uuid4(),
+                        "late": late_utc_run,
+                        "early": early_utc_run,
+                        "ws": WS_A,
+                    },
+                )
+
+            use_case = GetMetricsSummary(SqlAlchemyMetricsSummary(factory, scope), now=lambda: _NOW)
+            summary = await use_case.execute(scope, range="7d", repo=None)
+            assert [day.day.isoformat() for day in summary.series] == [
+                "2026-10-21",
+                "2026-10-22",
+                "2026-10-23",
+                "2026-10-24",
+                "2026-10-25",
+                "2026-10-26",
+                "2026-10-27",
+                "2026-10-28",
+            ]
+            by_day = {day.day.isoformat(): day for day in summary.series}
+            assert by_day["2026-10-27"].run_count == 1
+            assert by_day["2026-10-27"].cost_usd == Decimal("0.250")
+            assert by_day["2026-10-28"].run_count == 1
+            assert by_day["2026-10-28"].cost_usd == Decimal("0.500000")
+            # Remaining is exactly $0.50 -> paused must remain False.
+            assert summary.workspaces[0].spent_today_usd == Decimal("0.500000")
+            assert summary.workspaces[0].paused is False
+
+            # Crossing below $0.50 remaining flips paused to True.
+            async with factory.begin() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO usage_events (id, run_id, workspace_id, provider, model, "
+                        "operation, tokens_in, tokens_out, cost_usd, created_at) VALUES "
+                        "(:c, :early, :ws, 'openai', 'gpt', 'review', 1, 1, 0.000001, "
+                        "'2026-10-28T00:01:00Z')"
+                    ),
+                    {"c": uuid4(), "early": early_utc_run, "ws": WS_A},
+                )
+            tripped = await use_case.execute(scope, range="7d", repo=None)
+            assert tripped.workspaces[0].spent_today_usd == Decimal("0.500001")
+            assert tripped.workspaces[0].paused is True
+        finally:
+            event.remove(engine.sync_engine, "begin", set_tokyo_timezone)
+            await engine.dispose()
+
+    asyncio.run(
+        exercise(),
+        loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
+    )
+
+
+def test_metrics_summary_workspace_grants_deleted_status_and_terminal_ordering(
+    portal_env: Env,
+) -> None:
+    async def exercise() -> None:
+        engine = portal_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        ws_deleted = UUID("00000000-0000-4000-8000-000000003310")
+        ungranted = UUID("00000000-0000-4000-8000-000000003311")
+        tie_time = datetime(2026, 10, 27, 15, tzinfo=UTC)
+        tie_low = UUID("00000000-0000-4000-8000-000000003321")
+        tie_high = UUID("00000000-0000-4000-8000-000000003322")
+        no_finish = UUID("00000000-0000-4000-8000-000000003323")
+        in_flight = UUID("00000000-0000-4000-8000-000000003324")
+        try:
+            async with factory.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE workspaces SET name = 'alpha', daily_budget_usd = 2 WHERE id = :id"
+                    ),
+                    {"id": WS_A},
+                )
+                await session.execute(
+                    text(
+                        "UPDATE workspaces SET name = 'beta', daily_budget_usd = 3 WHERE id = :id"
+                    ),
+                    {"id": WS_B},
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO workspaces (id, name, daily_budget_usd, status) VALUES "
+                        "(:del, 'gamma', 5, 'deleted'), "
+                        "(:ung, 'delta', 5, 'active')"
+                    ),
+                    {"del": ws_deleted, "ung": ungranted},
+                )
+                # Grant WS_B and ws_deleted to user 42, leave `ungranted` without a grant.
+                await session.execute(
+                    text(
+                        "INSERT INTO github_user_workspace_access "
+                        "(github_user_id, workspace_id) VALUES (42, :b), (42, :del) "
+                        "ON CONFLICT DO NOTHING"
+                    ),
+                    {"b": WS_B, "del": ws_deleted},
+                )
+                await session.execute(
+                    text(
+                        "UPDATE runs SET created_at = '2020-01-01T00:00:00Z', "
+                        "finished_at = '2020-01-01T00:00:00Z'"
+                    )
+                )
+                # Same finished_at tie on PR_OPEN: tie_high (id > tie_low) has clean result;
+                # newer in_flight running attempt and null-finished_at succeeded row must not win.
+                await copy_seeded_run(
+                    session,
+                    tie_low,
+                    PR_OPEN,
+                    "succeeded",
+                    datetime(2026, 10, 27, 14, tzinfo=UTC),
+                    tie_time,
+                    f"tie-low-{uuid4().hex}",
+                )
+                await _finding(session, tie_low, "critical", "security", published=True)
+                await copy_seeded_run(
+                    session,
+                    tie_high,
+                    PR_OPEN,
+                    "succeeded",
+                    datetime(2026, 10, 27, 13, tzinfo=UTC),
+                    tie_time,
+                    f"tie-high-{uuid4().hex}",
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO run_actions (id, run_id, index, tool, request, response, "
+                        "started_at, duration_ms) VALUES (:id, :run, 0, 'review.postprocess', "
+                        "'{}'::jsonb, CAST(:body AS jsonb), :at, 1)"
+                    ),
+                    {
+                        "id": uuid4(),
+                        "run": tie_high,
+                        "body": clean_review_result(HEAD),
+                        "at": tie_time,
+                    },
+                )
+                await copy_seeded_run(
+                    session,
+                    no_finish,
+                    PR_OPEN,
+                    "succeeded",
+                    datetime(2026, 10, 27, 16, tzinfo=UTC),
+                    tie_time,
+                    f"no-finish-{uuid4().hex}",
+                )
+                await copy_seeded_run(
+                    session,
+                    in_flight,
+                    PR_OPEN,
+                    "running",
+                    datetime(2026, 10, 27, 17, tzinfo=UTC),
+                    tie_time,
+                    f"in-flight-{uuid4().hex}",
+                )
+                await session.execute(
+                    text("UPDATE runs SET finished_at = NULL WHERE id IN (:nf, :inf)"),
+                    {"nf": no_finish, "inf": in_flight},
+                )
+
+            # Scope includes granted WS_A, WS_B, deleted ws_deleted, and ungranted workspace.
+            scope = AuthScope(42, (WS_A, WS_B, ws_deleted, ungranted))
+            use_case = GetMetricsSummary(SqlAlchemyMetricsSummary(factory, scope), now=lambda: _NOW)
+            filtered = await use_case.execute(scope, range="7d", repo="octo/a")
+            # Active granted workspaces appear regardless of `repo`; deleted & ungranted do not.
+            assert [item.name for item in filtered.workspaces] == ["alpha", "beta"]
+            assert filtered.totals.pulls_by_verdict.clean == 1
+            assert filtered.totals.pulls_by_verdict.blocking == 0
+            assert filtered.totals.pulls_by_verdict.no_verdict == 0
+
+            # Isolate a succeeded run lacking finished_at: duration safely remains 0.0.
+            async with factory.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE runs SET created_at = '2020-01-01T00:00:00Z' "
+                        "WHERE id IN (:a, :b, :c)"
+                    ),
+                    {"a": tie_low, "b": tie_high, "c": in_flight},
+                )
+            null_finished_only = await use_case.execute(scope, range="7d", repo="octo/a")
+            assert null_finished_only.totals.runs_by_status.succeeded == 1
+            assert null_finished_only.totals.succeeded_average_duration_seconds == 0.0
+        finally:
+            await engine.dispose()
+
+    asyncio.run(
+        exercise(),
+        loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
+    )
+
+
 async def _finding(
     session: object,
     run_id: UUID,

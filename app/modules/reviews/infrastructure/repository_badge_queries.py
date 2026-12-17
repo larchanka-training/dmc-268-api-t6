@@ -14,8 +14,10 @@ from app.modules.repositories.application.repository_visibility import VISIBILIT
 from app.modules.repositories.infrastructure.models import ProviderInstallation, Repository
 from app.modules.reviews.application.repository_badge import BadgeRun
 from app.modules.reviews.infrastructure.models import CodeChange, Finding, Run
-from app.modules.reviews.infrastructure.run_repository import SqlAlchemyRunRepository
-from app.modules.reviews.infrastructure.saved_review_results import load_review_results
+from app.modules.reviews.infrastructure.saved_review_results import (
+    load_review_results,
+    summary_only_projection,
+)
 
 
 @dataclass(frozen=True)
@@ -101,7 +103,7 @@ class SqlAlchemyRepositoryBadgeQueries:
                 select(
                     Run.id,
                     Run.head_sha,
-                    SqlAlchemyRunRepository._summary_only_projection().label("summary_only"),
+                    summary_only_projection(),
                 )
                 .join(CodeChange, CodeChange.id == Run.code_change_id)
                 .where(*conditions)

@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Literal, Protocol
 
 from app.modules.auth.application.scope import AuthScope
-from app.modules.reviews.application.handle_review_run import FAST_RUN_COST_LIMIT
+from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.list_pulls import run_verdict
 from app.modules.reviews.application.saved_review_result import SavedReviewResult
 from app.modules.reviews.application.verdict import SEVERITIES
@@ -243,10 +243,7 @@ def _workspace(item: WorkspaceSpend) -> WorkspaceDailyBudget:
         name=item.name,
         daily_budget_usd=item.daily_budget_usd,
         spent_today_usd=item.spent_today_usd,
-        paused=(
-            item.daily_budget_usd > 0
-            and item.daily_budget_usd - item.spent_today_usd < FAST_RUN_COST_LIMIT
-        ),
+        paused=daily_budget_paused(item.daily_budget_usd, item.spent_today_usd),
     )
 
 
