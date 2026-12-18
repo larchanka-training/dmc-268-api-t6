@@ -77,7 +77,7 @@ def _gate(record: str) -> dict[str, Any]:
         ("v10", ("conditions", "hallucination", "status"), "undefined"),
         ("v10", ("oracle", "present"), False),
         ("v10", ("oracle", "runs_covered"), 0),
-        ("v10", ("warnings",), []),
+        ("v10", ("warnings",), STATIC_DRIFT_WARNINGS),
         ("v10", ("arms", "rag_off", "recall_mean", "exact"), "1/6"),
         ("v10", ("arms", "rag_on", "recall_mean", "exact"), "13/30"),
     ],
