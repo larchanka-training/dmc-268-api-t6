@@ -1121,7 +1121,8 @@ For the compressed prompt of #318, measured on 2026-11-10 in arm `none`: v7 303,
 in a review. It shares [the case schema](schema/case.schema.json) but not the main
 corpus, its 24 cases, their `responses/` or the main `--final` distribution: the main
 `--final` rejects any case with policy-arm fields. `rules/` has no recorded capture yet.
-The graph-RAG sub-corpus (#146) is `rag/`, described in [rag/README.md](rag/README.md).
+The graph-RAG sub-corpus (#146) is `rag/`, described in [rag/README.md](rag/README.md); its
+live captures (#498 Part 4, prompt v10) are read in [the v10 report](../docs/test-plan/RAG_V10_INJECTION_REPORT.md).
 
 ```text
 rules/cases/RUL-05/
