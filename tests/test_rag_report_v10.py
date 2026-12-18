@@ -22,7 +22,7 @@ import pytest
 
 from review.scripts.eval_live import rag_prompt_evidence
 from review.scripts.eval_rag_context import build_arm_input
-from tests.rag_report_support import carries, ratio, table
+from tests.rag_report_support import carries, ratio, static_drift_warnings, table
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
@@ -132,7 +132,7 @@ def test_the_provenance_is_that_of_the_capture_manifests() -> None:
     assert first["static_digest"].endswith("a0e09a8e190f")
     assert f"`{first['run_metadata']['rag_index_digest']}`" in _parameter("Индекс RAG")
     assert f"`{first['model_id']}`" in _parameter("Модель")
-    assert _gate()["warnings"] == []
+    assert _gate()["warnings"] == static_drift_warnings(RUNS)  # four static inputs (report §1)
     for kind, count in _gate()["corpus"]["kinds"].items():
         assert f"{count} {kind}" in _parameter("Корпус"), kind
     assert f"{_gate()['corpus']['case_count']} кейсов" in _parameter("Корпус")
