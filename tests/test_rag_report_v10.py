@@ -140,6 +140,26 @@ def test_the_provenance_is_that_of_the_capture_manifests() -> None:
     assert SHA in README.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("label", "fragment"),
+    [
+        ("Статика", "`app/modules/reviews/application/review_context.py`"),
+        ("Статика", "`review_context_stage.py`, `run_failures.py` и `vcs_diff.py`"),
+        ("Статика", "четыре статических входа"),
+        ("Статика", "(`01e0cb84`, #661;"),
+        ("Статика", "шесть предупреждений"),
+        ("Статика", "все шесть записей проходят с кодом 0"),
+        ("Код", "до ребейза на main `138efdda`"),
+        ("Код", "в смёрженной истории этого SHA нет"),
+        ("Код", "`app/` отличается 29 файлами коммитов main (#661, #662, #664, #669)"),
+    ],
+)
+def test_the_provenance_rows_name_the_moved_static_inputs_and_the_rebase(
+    label: str, fragment: str
+) -> None:
+    assert fragment in _parameter(label)
+
+
 def test_each_run_row_carries_its_id_time_cost_and_digest() -> None:
     runs = _runs(_gate())
     rows = {row[0]: row for row in _table("| Прогон | Плечо (`rag_arm`) | Run id |")}
