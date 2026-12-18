@@ -101,7 +101,7 @@ from review.scripts.eval_replay import RAG_ARM_LABELS  # noqa: E402
 from review.scripts.validate_dataset import DEFAULT_ROOT  # noqa: E402
 
 # The prompts the rehearsal can send: v7, the recorded one of Part 3, and v10, the one of Part 4
-# (#498), whose recording is still to be made.
+# (#498), whose recording is in test-prs-dataset/rag/responses/.
 SYSTEM_PROMPTS = {
     version: REPO_ROOT / "review" / "prompts" / f"review.system.{version}.md"
     for version in ("v7", "v10")
