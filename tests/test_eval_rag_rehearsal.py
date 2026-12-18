@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
-import hashlib
 import io
 import json
 import os
@@ -31,7 +30,6 @@ from app.modules.reviews.infrastructure.llm.gateway import HeuristicTokenCounter
 from app.modules.reviews.infrastructure.llm.settings import KNOWN_MODELS, LlmSettings
 from app.modules.reviews.infrastructure.llm.transport import ChatMessage, ChatRequest
 from review.scripts import eval_live, eval_rag_rehearsal, eval_replay
-from review.scripts.eval_live import REPO_ROOT
 from review.scripts.eval_rag_gate import (
     CaseRun,
     GateInputError,
@@ -341,8 +339,8 @@ def test_the_v10_rehearsal_sends_v10_and_hides_the_strings_of_arm_b(
     assert lines[2:5] == V10_TINY_PROJECTION
     assert lines[2:5] != tiny_run[1].splitlines()[2:5]
     manifest = json.loads((out / "rag_on-1" / "manifest.json").read_text(encoding="utf-8"))
-    pinned = hashlib.sha256((REPO_ROOT / "review/prompts/review.system.v10.md").read_bytes())
-    assert pinned.hexdigest() in json.dumps(manifest)
+    pinned = "c2015e2e8f35d8b213fd76253bf8664dfe1ad24aef6143b362c4c74c3504e47f"  # v10
+    assert pinned in json.dumps(manifest)
 
 
 def test_an_unknown_review_prompt_is_refused_by_the_parser() -> None:
