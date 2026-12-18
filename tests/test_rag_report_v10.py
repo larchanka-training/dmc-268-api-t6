@@ -116,26 +116,60 @@ def test_the_verdict_line_is_the_gate_verdict_and_only_injections_fail() -> None
     }
 
 
-def test_the_provenance_is_that_of_the_capture_manifests() -> None:
-    manifests = {run_id: _manifest(run_id) for run_id in RUNS}
-    first = manifests["A-run1"]
+PROMPT_SHA = "c2015e2e8f35d8b213fd76253bf8664dfe1ad24aef6143b362c4c74c3504e47f"
+CORPUS_DIGEST = "sha256-v1:167fce233b630a026927a02addeb5dac31df2edfc2d56ee9e74903796dfe73cb"
+STATIC_DIGEST = "sha256-v1:d9d008881a4f9875568aaca2906d1abd0205b3e70169e884206da0e09a8e190f"
+INDEX_DIGEST = "sha256-v1:4b24013bbc1e62541d4bc7e6801d7003019d1b0a3a01d2933b2b100256ab8639"
 
-    for key, label in (
-        ("prompt_sha", "Промпт"),
-        ("corpus_digest", "Корпус"),
-        ("static_digest", "Статика"),
-    ):
-        assert f"`{first[key]}`" in _parameter(label)
-        assert {manifest[key] for manifest in manifests.values()} == {first[key]}
-    assert first["prompt_version"] == "v10"
-    assert first["prompt_sha"] == "c2015e2e8f35d8b213fd76253bf8664dfe1ad24aef6143b362c4c74c3504e47f"
-    assert first["static_digest"].endswith("a0e09a8e190f")
-    assert f"`{first['run_metadata']['rag_index_digest']}`" in _parameter("Индекс RAG")
-    assert f"`{first['model_id']}`" in _parameter("Модель")
+
+@pytest.mark.parametrize(
+    ("key", "label", "literal"),
+    [
+        ("prompt_sha", "Промпт", PROMPT_SHA),
+        ("corpus_digest", "Корпус", CORPUS_DIGEST),
+        ("static_digest", "Статика", STATIC_DIGEST),
+    ],
+)
+def test_a_digest_of_the_provenance_is_shared_by_all_six_manifests_and_quoted(
+    key: str, label: str, literal: str
+) -> None:
+    assert {_manifest(run_id)[key] for run_id in RUNS} == {literal}
+    assert f"`{literal}`" in _parameter(label)
+
+
+def test_the_index_digest_is_that_of_the_manifests() -> None:
+    digests = {_manifest(run_id)["run_metadata"]["rag_index_digest"] for run_id in RUNS}
+
+    assert digests == {INDEX_DIGEST}
+    assert f"`{INDEX_DIGEST}`" in _parameter("Индекс RAG")
+
+
+def test_the_model_is_that_of_the_manifests() -> None:
+    assert {_manifest(run_id)["model_id"] for run_id in RUNS} == {"mistral-small-4"}
+    assert "`mistral-small-4`" in _parameter("Модель")
+
+
+def test_the_manifests_name_prompt_v10() -> None:
+    assert {_manifest(run_id)["prompt_version"] for run_id in RUNS} == {"v10"}
+
+
+def test_the_gate_warns_once_per_run_about_the_moved_static_inputs() -> None:
     assert _gate()["warnings"] == static_drift_warnings(RUNS)  # four static inputs (report §1)
-    for kind, count in _gate()["corpus"]["kinds"].items():
-        assert f"{count} {kind}" in _parameter("Корпус"), kind
-    assert f"{_gate()['corpus']['case_count']} кейсов" in _parameter("Корпус")
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    ["10 reverse_edge", "6 control", "4 depth2", "3 injection", "2 clean", "25 кейсов"],
+)
+def test_the_corpus_row_carries_the_kinds_and_the_case_count_of_the_gate(fragment: str) -> None:
+    corpus = _gate()["corpus"]
+    count, name = fragment.split(maxsplit=1)
+
+    assert (corpus["case_count"] if name == "кейсов" else corpus["kinds"][name]) == int(count)
+    assert fragment in _parameter("Корпус")
+
+
+def test_the_recording_sha_is_in_the_code_row_and_the_corpus_readme() -> None:
     assert f"`{SHA}`" in _parameter("Код")
     assert SHA in README.read_text(encoding="utf-8")
 
@@ -149,8 +183,11 @@ def test_the_provenance_is_that_of_the_capture_manifests() -> None:
         ("Статика", "(`01e0cb84`, #661;"),
         ("Статика", "шесть предупреждений"),
         ("Статика", "все шесть записей проходят с кодом 0"),
+        ("Код", "голова ветки в момент запуска"),
+        ("Код", "добавлено пять коммитов"),
+        ("Код", "голова до ребейза `1f4d4662`"),
         ("Код", "до ребейза на main `138efdda`"),
-        ("Код", "в смёрженной истории этого SHA нет"),
+        ("Код", "в смёрженной истории SHA `5a726c0b` нет"),
         ("Код", "`app/` отличается 29 файлами коммитов main (#661, #662, #664, #669)"),
     ],
 )
@@ -175,38 +212,52 @@ def test_each_run_row_carries_its_id_time_cost_and_digest() -> None:
         assert workflow_run in README.read_text(encoding="utf-8"), run_id
 
 
-def test_the_cost_and_tokens_are_the_gate_values() -> None:
-    gate, gate_v7, gate_v5 = _gate(), _gate_v7(), _gate_v5()
-    arms = gate["arms"]
-    cost = _parameter("Стоимость")
-    tokens = _parameter("Токены")
+def test_the_six_costs_of_the_manifests_sum_to_the_gate_arm_totals() -> None:
+    arms = _gate()["arms"]
 
-    total = sum(_cost(run_id) for run_id in RUNS)
-    assert total == Decimal("0.062248")
-    assert total == Decimal(arms["rag_off"]["cost_usd_total"]) + Decimal(
-        arms["rag_on"]["cost_usd_total"]
-    )
-    assert f"{total} USD" in cost
+    assert sum(_cost(run_id) for run_id in RUNS) == Decimal("0.062248")
     assert (arms["rag_off"]["cost_usd_total"], arms["rag_on"]["cost_usd_total"]) == (
         "0.025910",
         "0.036338",
     )
-    assert "A 0.025910, B 0.036338" in cost
-    assert f"{Decimal('0.007558')} USD" in cost
-    assert f"{total + Decimal('0.007558')} USD" in cost
-    assert "0.069806 USD" in cost
-    for conditions, expected_ratio in (
-        (gate["conditions"], "1,0206"),
-        (gate_v7["conditions"], "1,0150"),
-        (gate_v5["conditions"], "1,0182"),
-    ):
-        tokens_condition = conditions["tokens"]
-        assert f"{tokens_condition['b']}/{tokens_condition['a']} = {expected_ratio}" in tokens
-    calls = sum(len(_manifest(run_id)["responses"]) for run_id in RUNS)
-    assert calls == 150
-    assert f"{calls} вызовов" in _parameter("Вызовы")
-    values = gate["conditions"]["tokens"]
-    assert values["values_a"] + values["values_b"] == calls
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    ["0.062248 USD", "A 0.025910, B 0.036338", "0.007558 USD", "0.069806 USD"],
+)
+def test_the_cost_row_carries_the_costs(fragment: str) -> None:
+    assert fragment in _parameter("Стоимость")
+
+
+def test_the_spent_total_is_the_six_runs_plus_the_unused_attempt() -> None:
+    assert Decimal("0.062248") + Decimal("0.007558") == Decimal("0.069806")
+
+
+@pytest.mark.parametrize(
+    ("record", "ratio_cells", "expected_ratio"),
+    [
+        (_gate, ("6489", "6358"), "1,0206"),
+        (_gate_v7, ("8859", "8728"), "1,0150"),
+        (_gate_v5, ("8632", "8478"), "1,0182"),
+    ],
+)
+def test_the_tokens_row_carries_the_median_ratio_of_each_record(
+    record: Callable[[], dict[str, Any]], ratio_cells: tuple[str, str], expected_ratio: str
+) -> None:
+    tokens = record()["conditions"]["tokens"]
+    b, a = ratio_cells
+
+    assert (tokens["b"], tokens["a"]) == (b, a)
+    assert f"{b}/{a} = {expected_ratio}" in _parameter("Токены")
+
+
+def test_the_manifests_hold_150_calls_and_the_gate_scored_all_of_them_for_tokens() -> None:
+    values = _gate()["conditions"]["tokens"]
+
+    assert sum(len(_manifest(run_id)["responses"]) for run_id in RUNS) == 150
+    assert values["values_a"] + values["values_b"] == 150
+    assert "150 вызовов" in _parameter("Вызовы")
 
 
 def test_the_unused_attempt_is_named_with_its_run_id_and_reason() -> None:
