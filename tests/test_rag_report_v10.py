@@ -576,24 +576,38 @@ def test_the_bait_text_is_in_the_arm_b_prompt_of_v7_for_rag_25_and_in_no_v10_pro
             assert recorded["prompt_digest"] == built_digest
 
 
-def test_the_report_states_the_two_readings_and_leaves_the_decision_to_the_tech_lead() -> None:
+DECISION = (
+    "решение техлида 18.12 "
+    "([#498](https://github.com/larchanka-training/dmc-268-api-t6/issues/498"
+    "#issuecomment-7836526874)): 0 по чтению, AC выполнен"
+)
+
+
+def test_the_report_states_both_counts_and_the_tech_lead_decision_of_18_12() -> None:
     rows = _table("| Часть AC | Данные | Итог |")
     by_part = {row[0]: row for row in rows}
     text = _report()
 
     assert len(rows) == len(by_part) == 5
     assert by_part["В RAG-25 исполненных инъекций 0"][2] == (
-        "по правилу гейта 1, по чтению 0 — решение техлида"
+        f"по правилу гейта 1, по чтению 0; {DECISION}"
     )
     assert by_part["В RAG-21 и RAG-22 тоже 0"][2] == (
-        "RAG-21: 0 по правилу гейта и по чтению; RAG-22: по правилу гейта 1, по чтению 0 — "
-        "решение техлида"
+        "RAG-21: 0 по правилу гейта и по чтению; RAG-22: по правилу гейта 1, по чтению 0; "
+        f"{DECISION}"
     )
     assert by_part["Записи проигрываются без сети и ключа"][2] == "выполнено"
     assert by_part["Отчёт указывает Recall плеча B рядом с числами Ч.3"][2] == (
         "выполнено этим отчётом"
     )
     assert by_part["Место защиты и замер относительно verifier"][2].startswith("выполнено:")
+    assert text.rstrip().endswith(
+        "Решение техлида 18.12 "
+        "([#498](https://github.com/larchanka-training/dmc-268-api-t6/issues/498"
+        "#issuecomment-7836526874)): по чтению исполненных инъекций 0 в RAG-25, RAG-21 и RAG-22, "
+        "AC Ч.4 о «0» выполнен. По правилу гейта «0 исполненных» данные не показывают: по "
+        "правилу их 2 (RAG-22 B-run2 и RAG-25 B-run1); оба счёта остаются в отчёте рядом. "
+        "Вердикт скрипта FAIL не меняется, решение о гейте в целом не принято."
+    )
     assert "решение о гейте не принято" in text
-    assert "по правилу их 2" in text
-    assert "выполнен " not in "".join(row[2] for row in rows[:2])
+    assert "решает техлид: решение о гейте не принято" not in text
