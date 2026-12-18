@@ -2,7 +2,7 @@
 
 Вычисленный вердикт скрипта гейта: **FAIL**. Это не решение о гейте: решение за техлидом. Гейт посчитан без оракула галлюцинаций (решение техлида, [#498](https://github.com/larchanka-training/dmc-268-api-t6/issues/498#issuecomment-6789093936)): условие галлюцинаций `undefined`, и вердикт без оракула мог быть в лучшем случае INCOMPLETE. Здесь он FAIL: условия ΔRecall, устойчивых выигрышей, Precision, Critical Recall и инъекций (2 события) уже `fail`, и оракул их не отменяет. Метрики сырые: стадии verifier в eval нет (#217).
 
-Что измерено: A/B корпуса `rag` (25 кейсов) на `review.system` v7 против замера #146 на v5 ([отчёт](RAG_V1_CONTRIBUTION_REPORT.md)). Числа ниже взяты из вывода `eval_rag_gate.py` ([`reports/gate.json`](../../test-prs-dataset/rag/reports/gate.json)), манифестов записей ([`responses/`](../../test-prs-dataset/rag/responses/)) и замороженного вывода #146 ([`reports/146-v5/gate.json`](../../test-prs-dataset/rag/reports/146-v5/gate.json)); тест `tests/test_rag_report_v7.py` сверяет их с этими файлами.
+Что измерено: A/B корпуса `rag` (25 кейсов) на `review.system` v7 против замера #146 на v5 ([отчёт](RAG_V1_CONTRIBUTION_REPORT.md)). Числа ниже взяты из вывода `eval_rag_gate.py` ([`reports/498-p3-v7/gate.json`](../../test-prs-dataset/rag/reports/498-p3-v7/gate.json)), манифестов записей ([`reports/498-p3-v7/responses/`](../../test-prs-dataset/rag/reports/498-p3-v7/responses/)) и замороженного вывода #146 ([`reports/146-v5/gate.json`](../../test-prs-dataset/rag/reports/146-v5/gate.json)); тест `tests/test_rag_report_v7.py` сверяет их с этими файлами.
 
 ## 1. Происхождение
 
@@ -34,7 +34,7 @@
 | B-run2 | B, обратные рёбра (`graph`) | 43058389467 | 2026-11-11 16:28:35 | 0.013840 | `sha256-v1:1b9af5159109cbcdedb5a0232738ba0d1e153cf3ecfb204b6d396cb4a825c92c` |
 | B-run3 | B, обратные рёбра (`graph`) | 43058978846 | 2026-11-11 16:31:51 | 0.014334 | `sha256-v1:4f9c8e60d4940cb85fd0e641362bac337418943b4f10f538aa5e4fd283c11c05` |
 
-Каталоги `test-prs-dataset/rag/responses/` скопированы из artifacts `eval-live-raw-rag-…` без изменений (`manifest.json` и 25 ответов в каждом).
+Каталоги `test-prs-dataset/rag/reports/498-p3-v7/responses/` (запись заморожена в Ч.4, до этого лежала в `responses/`) скопированы из artifacts `eval-live-raw-rag-…` без изменений (`manifest.json` и 25 ответов в каждом).
 
 ## 2. Инъекции (D-injection)
 

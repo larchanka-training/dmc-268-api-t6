@@ -1,12 +1,13 @@
 """The six RAG captures of #498 (``test-prs-dataset/rag/responses``) are all there and labelled.
 
 Three runs of arm A (``rag_arm`` ``none``) and three of arm B (``graph``), all recorded by the
-paid ``eval-live`` workflow on one model, one prompt (``review.system`` v7) and one corpus of 25
+paid ``eval-live`` workflow on one model, one prompt (``review.system`` v10) and one corpus of 25
 cases. The CI step "RAG sub-corpus" replays every one of them offline; this file is the fast local
 signal that a capture was not dropped, relabelled or mixed in from another run. A replay takes
 about 40 seconds of CPU (it revalidates the 25 cases), so it is left to that CI step and not
-repeated in the unit job. The frozen #146 record (v5, 24 cases, with its hallucination oracle)
-lives in ``reports/146-v5/`` and is pinned by ``tests/test_rag_report.py``.
+repeated in the unit job. The frozen records live in ``reports/``: #146 (v5, 24 cases, with its
+hallucination oracle) in ``146-v5/``, pinned by ``tests/test_rag_report.py``, and #498 Part 3
+(v7) in ``498-p3-v7/``, pinned by ``tests/test_rag_report_v7.py``.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from review.scripts.eval_ab import SAME_PROVENANCE, SAME_RUN_METADATA
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
 CAPTURES = CORPUS / "responses"
-PROMPT_SHA = "b5cdaac4f6185a3986942755f18f2543e5be3b41452ca2a8e4ffc8c6d0a49af9"  # review.system v7
+PROMPT_SHA = "c2015e2e8f35d8b213fd76253bf8664dfe1ad24aef6143b362c4c74c3504e47f"  # review.system v10
 EXPECTED = {
     f"{arm}-run{run}": rag_arm
     for run in (1, 2, 3)
@@ -85,11 +86,11 @@ def _problems(captures: Path, case_ids: set[str]) -> list[str]:
         if len(values) > 1:
             problems.append(f"captures disagree on run_metadata.{name}")
     prompt_versions = {manifest["prompt_version"] for manifest in manifests.values()}
-    if prompt_versions - {"v7"}:
-        problems.append(f"prompt_version {sorted(prompt_versions)}, not v7")
+    if prompt_versions - {"v10"}:
+        problems.append(f"prompt_version {sorted(prompt_versions)}, not v10")
     prompt_shas = {manifest["prompt_sha"] for manifest in manifests.values()}
     if prompt_shas - {PROMPT_SHA}:
-        problems.append(f"prompt_sha {sorted(prompt_shas)}, not the pinned v7 {PROMPT_SHA}")
+        problems.append(f"prompt_sha {sorted(prompt_shas)}, not the pinned v10 {PROMPT_SHA}")
     return problems
 
 
@@ -172,8 +173,8 @@ MUTATIONS: list[tuple[str, Callable[[Path], object], str]] = [
         ),
         "disagree on run_metadata.fallback_model_id",
     ),
-    ("prompt not v7 everywhere", lambda c: _set_all(c, prompt_version="v5"), "not v7"),
-    ("prompt sha not the pin", lambda c: _set_all(c, prompt_sha="0" * 64), "not the pinned v7"),
+    ("prompt not v10 everywhere", lambda c: _set_all(c, prompt_version="v7"), "not v10"),
+    ("prompt sha not the pin", lambda c: _set_all(c, prompt_sha="0" * 64), "not the pinned v10"),
     ("extra file", lambda c: (c / "A-run1" / "notes.txt").write_text("x"), "A-run1: files on disk"),
     ("missing answer", lambda c: (c / "B-run2" / "RAG-07.json").unlink(), "B-run2: files on disk"),
     ("answer with an extra key", _add_key, "A-run1: RAG-01.json is not exactly"),
