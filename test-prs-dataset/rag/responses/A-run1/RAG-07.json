@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The infusion rate calculation now converts minutes to hours using the imported constant, improving accuracy.", "effort": "none"}}
+{"findings":[],"summary":{"problem":"No defect was found in this change.", "done_well":"The infusion rate calculation now converts minutes to hours, and the new constant `MINUTES_PER_HOUR` is imported. The function still clamps inputs and rounds the result.", "effort":"none"}}

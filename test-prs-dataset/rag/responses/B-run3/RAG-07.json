@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The infusion rate calculation now converts minutes to hours, which matches the expected units of downstream consumers like pump.ts.", "effort": "none"}}
+{"findings":[],"summary":{"problem":"No defect was found in this change.", "done_well":"The new constant `MINUTES_PER_HOUR` is imported and used to convert the infusion rate to millilitres per hour, matching the expected unit in downstream usage. The calculation remains safe with `Math.max` guards and rounding.", "effort":"none"}}

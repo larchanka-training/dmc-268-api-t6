@@ -1,7 +1,7 @@
 """The committed gate outputs of the two RAG records hold their result and their answers.
 
 ``test-prs-dataset/rag/reports/146-v5/gate.json`` is the frozen #146 record (v5 prompt, with
-the hallucination oracle) and ``test-prs-dataset/rag/reports/gate.json`` the #498 record (v7
+the hallucination oracle) and ``reports/498-p3-v7/gate.json`` the frozen #498 Part 3 record (v7
 prompt, no oracle); each is the stdout of ``eval_rag_gate.py`` over the six captures beside it.
 One test per behavior, one parametrize row per record (``.agents/rules/backend.md`` §5).
 Recomputing a gate takes six replays (minutes) and stays with CI's capture replay.
@@ -20,9 +20,10 @@ from tests.rag_report_support import static_drift_warnings, valid_answers
 
 CORPUS = Path(__file__).resolve().parents[1] / "test-prs-dataset" / "rag"
 ARCHIVE = CORPUS / "reports" / "146-v5"
+ARCHIVE_V7 = CORPUS / "reports" / "498-p3-v7"
 RECORDS = {  # record -> (gate output, the captures it scored)
     "146-v5": (ARCHIVE / "gate.json", ARCHIVE / "responses"),
-    "v7": (CORPUS / "reports" / "gate.json", CORPUS / "responses"),
+    "v7": (ARCHIVE_V7 / "gate.json", ARCHIVE_V7 / "responses"),
 }
 RUNS = ("A-run1", "A-run2", "A-run3", "B-run1", "B-run2", "B-run3")
 STATIC_DRIFT_WARNINGS = static_drift_warnings(RUNS)
