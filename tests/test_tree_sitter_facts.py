@@ -403,13 +403,148 @@ def test_comments_are_located_by_line_and_byte_column(
     assert [(c.start_line, c.start_column, c.end_line, c.end_column) for c in spans] == comments
 
 
+_PY_DOCSTRINGS = (
+    b'"""Module."""\n'
+    b"class A:\n"
+    b"    'Class.'\n"
+    b"    def f(self):\n"
+    b'        r"""Function."""\n'
+    b'        "second"\n'
+    b"        def inner():\n"
+    b"            '''Nested.'''\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "strings"),
+    [
+        # Every bare string of the tree: module, class, function, a second one, a nested function.
+        (
+            AstLanguage.PYTHON,
+            _PY_DOCSTRINGS,
+            [(1, 0, 1, 13), (3, 4, 3, 12), (5, 8, 5, 24), (6, 8, 6, 16), (8, 12, 8, 25)],
+        ),
+        # Prefixes are part of the span; an f-string statement is a bare string too.
+        (
+            AstLanguage.PYTHON,
+            b'r"a"\nb"b"\nf"{x}"\nrb"c"\nu"d"\n',
+            [(1, 0, 1, 4), (2, 0, 2, 4), (3, 0, 3, 6), (4, 0, 4, 5), (5, 0, 5, 4)],
+        ),
+        # Each part of a bare concatenation, also one in parentheses, is a span.
+        (
+            AstLanguage.PYTHON,
+            b'"a" "b"\n("c"\n "d")\n("e")\n',
+            [(1, 0, 1, 3), (1, 4, 1, 7), (2, 1, 2, 4), (3, 1, 3, 4), (4, 1, 4, 4)],
+        ),
+        # Under any depth of parentheses, concatenated parts too.
+        (
+            AstLanguage.PYTHON,
+            b'(("a"))\n((("b" "c")))\n( ("d")  # t\n)\n',
+            [(1, 2, 1, 5), (2, 3, 2, 6), (2, 7, 2, 10), (3, 3, 3, 6)],
+        ),
+        (
+            AstLanguage.TYPESCRIPT,
+            b'(("a"));\n(((`b`)));\n',
+            [(1, 2, 1, 5), (2, 3, 2, 6)],
+        ),
+        (
+            AstLanguage.JAVASCRIPT,
+            b'((("use strict")));\n',
+            [(1, 3, 1, 15)],
+        ),
+        # A bare string holds bare strings: a directive in a function in a template substitution.
+        (
+            AstLanguage.JAVASCRIPT,
+            b'`a ${ (() => { "use strict"; return 1; })() } b`;\n',
+            [(1, 0, 1, 48), (1, 15, 1, 27)],
+        ),
+        # A multi-line string ends on its last line; columns count UTF-8 bytes.
+        (AstLanguage.PYTHON, b'x = 1; """\xc3\xa9\n  doc"""  # t\n', [(1, 7, 2, 8)]),
+        # Not bare: an import, an assignment, a dict key and value, an argument, an f-string in
+        # code, a decorator argument, a default value, a return value, an annotated value.
+        (
+            AstLanguage.PYTHON,
+            b"import os\n"
+            b"from m import n\n"
+            b'x = "a"\n'
+            b'y = {"k": "v"}\n'
+            b'print("arg", f"{x}")\n'
+            b'@d("deco")\n'
+            b'def f(a="default"):\n'
+            b'    return "r"\n'
+            b'z: str = "t"\n'
+            b'w = ("p" "q")\n',
+            [],
+        ),
+        (AstLanguage.TYPESCRIPT, b'"use strict";\n', [(1, 0, 1, 12)]),
+        (
+            AstLanguage.TYPESCRIPT,
+            b"'a';\nfunction f() {\n  `tpl ${x}`;\n  (\"p\");\n}\n",
+            [(1, 0, 1, 3), (3, 2, 3, 12), (4, 3, 4, 6)],
+        ),
+        (AstLanguage.TSX, b"'use strict';\nconst e = <div>{'x'}</div>;\n", [(1, 0, 1, 12)]),
+        (
+            AstLanguage.JAVASCRIPT,
+            b"'use strict';\nclass A {\n  m() {\n    `multi\nline`;\n  }\n}\n",
+            [(1, 0, 1, 12), (4, 4, 5, 5)],
+        ),
+        (
+            AstLanguage.JAVASCRIPT,
+            b'import a, {"b" as c} from "m";\nconst o = {"k": "v"};\nf("x", `y`);\n'
+            b'const s = `t`;\nexport {c as "d"};\n',
+            [],
+        ),
+        (
+            AstLanguage.TYPESCRIPT,
+            b'import {"b" as c} from "m";\nconst o = {"k": "v"};\nf("x", `y`);\nlet s = `t`;\n',
+            [],
+        ),
+        # Go has no bare string expression.
+        (AstLanguage.GO, b'package p\n\n// doc\nvar s = "x"\n', []),
+    ],
+)
+def test_bare_string_statements_are_located_by_line_and_byte_column(
+    language: AstLanguage, source: bytes, strings: list[tuple[int, int, int, int]]
+) -> None:
+    spans = _facts(language, source).strings
+
+    assert [(s.start_line, s.start_column, s.end_line, s.end_column) for s in spans] == strings
+
+
+@pytest.mark.parametrize(
+    ("language", "source"),
+    [
+        # Expression statements that are not bare strings stay as they are, by design: the
+        # statement does something with the string, and the string is code.
+        (AstLanguage.PYTHON, b'"""bait""".strip()\n'),
+        (AstLanguage.PYTHON, b'"""bait""" % ()\n'),
+        (AstLanguage.PYTHON, b'"a" + "b"\n'),
+        (AstLanguage.PYTHON, b'"a", "b"\n'),
+        (AstLanguage.PYTHON, b'("a", "b")\n'),
+        (AstLanguage.PYTHON, b'"""bait""" if x else ""\n'),
+        (AstLanguage.TYPESCRIPT, b'"bait".trim();\n'),
+        (AstLanguage.TYPESCRIPT, b'"a" + "b";\n'),
+        (AstLanguage.TYPESCRIPT, b'"a", "b";\n'),
+        (AstLanguage.TYPESCRIPT, b'("a", "b");\n'),
+        (AstLanguage.JAVASCRIPT, b'x ? "bait" : "";\n'),
+        (AstLanguage.JAVASCRIPT, b"`bait ${x}`.length;\n"),
+    ],
+)
+def test_expression_statements_that_are_not_bare_strings_collect_none(
+    language: AstLanguage, source: bytes
+) -> None:
+    assert _facts(language, source).strings == ()
+
+
 def test_facts_survive_the_json_round_trip() -> None:
-    for language, source in (
-        (AstLanguage.PYTHON, _PYTHON),
-        (AstLanguage.TYPESCRIPT, _TYPESCRIPT),
-        (AstLanguage.GO, _GO),
+    for language, source, string_count in (
+        (AstLanguage.PYTHON, _PYTHON, 3),
+        (AstLanguage.TYPESCRIPT, _TYPESCRIPT, 0),
+        (AstLanguage.GO, _GO, 0),
+        (AstLanguage.PYTHON, _PY_DOCSTRINGS, 5),
     ):
         facts = _facts(language, source)
+        assert len(facts.strings) == string_count
         assert facts_from_json(facts_to_json(facts)) == facts
         assert facts.profile_version.startswith("tree-sitter=")
 

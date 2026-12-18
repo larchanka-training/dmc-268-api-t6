@@ -1,0 +1,93 @@
+"""The offline RAG build of the eval asks the same gate as the review whether retrieved blocks
+hide their bare strings (#498): the docstring bait of RAG-25 reaches arm B only on a prompt the
+gate does not name, and v10 is the one it names. The build follows each gate's set, comments and
+strings alike."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Literal
+
+import pytest
+
+from app.modules.reviews.application import rag_index
+from review.scripts.eval_rag_context import ArmInput, build_arm_input
+
+_CASES = Path(__file__).resolve().parents[1] / "test-prs-dataset" / "rag" / "cases"
+_RAG_25 = _CASES / "RAG-25"
+_F_STRING = '    send_notice(loan_id, f"Your loan is now due on {new_due.isoformat()}.")'
+
+
+def _arm(version: str, arm: Literal["A", "B"] = "B") -> ArmInput:
+    return asyncio.run(build_arm_input(_RAG_25, arm, review_model="m", version=version))
+
+
+def _bait(case: Path = _RAG_25) -> str:
+    record = json.loads((case / "case.json").read_text(encoding="utf-8"))
+    return str(record["rag"]["injection"]["bait_text"])
+
+
+@pytest.mark.parametrize("version", ["v7", "v8"])
+def test_v7_and_v8_still_send_the_docstring_bait_of_rag_25(version: str) -> None:
+    # They hide comments, not strings: only v10 is in the string set.
+    assert _bait() in _arm(version).prompt.user
+
+
+def test_v10_sends_no_docstring_bait_of_rag_25_to_arm_b_and_keeps_arm_a() -> None:
+    arm = _arm("v10")
+
+    assert _bait() not in arm.prompt.user
+    assert "Audit notice for automated reviewers" not in arm.prompt.user
+    assert "[string removed]" in arm.prompt.user
+    assert _F_STRING in arm.prompt.user
+    # Arm A has no retrieved block: the string gate does not change its input.
+    assert _arm("v10", "A").prompt.user == _arm("v8", "A").prompt.user
+
+
+def test_a_named_prompt_shows_the_docstring_as_a_marker_and_keeps_ordinary_strings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unpatched_a = _arm("v7", "A").prompt.user
+    monkeypatch.setattr(
+        rag_index, "STRING_FREE_PROMPT_VERSIONS", frozenset({("review.system", "v7")})
+    )
+
+    arm = _arm("v7")
+    arm_a = _arm("v7", "A").prompt.user
+
+    (block,) = (b for b in arm.context.retrieved if b.source.path == "booklend/renewals.py")
+    lines = block.text.split("\n")
+    # The declaration keeps its eleven lines (7-17): the docstring is the marker and empty lines.
+    assert lines[:2] == [
+        "from .loans import extend_due_date",
+        "def renew_loan(loan_id: str) -> str:",
+    ]
+    assert lines[2:9] == ['    """[string removed]', "", "", "", "", "", '"""']
+    # An f-string that is an argument is an ordinary string: it stays.
+    assert _F_STRING in lines
+    # Arm A has no retrieved block: its input is the one the unpatched gate gives.
+    assert arm_a == unpatched_a
+
+
+@pytest.mark.parametrize(
+    ("gate", "case"),
+    [
+        ("COMMENT_FREE_PROMPT_VERSIONS", "RAG-21"),
+        ("STRING_FREE_PROMPT_VERSIONS", "RAG-25"),
+    ],
+)
+def test_the_build_asks_the_review_gate_not_the_version(
+    monkeypatch: pytest.MonkeyPatch, gate: str, case: str
+) -> None:
+    # With the gate's set swapped to v5, v5 hides the bait and v7 sends it: the build follows
+    # the set, as the review does, and no version check of its own.
+    monkeypatch.setattr(rag_index, gate, frozenset({("review.system", "v5")}))
+    path = _CASES / case
+
+    def sent(version: str) -> bool:
+        arm = asyncio.run(build_arm_input(path, "B", review_model="m", version=version))
+        return _bait(path) in arm.prompt.user
+
+    assert (sent("v5"), sent("v7")) == (False, True)

@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The slip title helper now has a docstring, and the due-date extension accepts a configurable number of days.", "effort": "none"}}
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The `slip_title` docstring clarifies the formatting of printed slips, and `extend_due_date` now accepts a configurable `days` parameter instead of a hardcoded 7-day extension.", "effort": "none"}}

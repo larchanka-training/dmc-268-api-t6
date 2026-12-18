@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new constant MIN_RETENTION_DAYS is used to enforce a minimum retention period, improving safety and clarity.", "effort": "none"}}
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The new constant and validation ensure uploads are never purged below the minimum retention period, and the function signature and docstring remain unchanged.", "effort": "none"}}

@@ -90,7 +90,7 @@ flowchart TD
 
 **Staging run logs** — ручной workflow `staging-run-logs.yml` (#395, AC4), только чтение: `workflow_dispatch` с `main`, обязательный `run_id` (UUID прогона), права `contents: read`, без Environment и без lock `staging-deploy`. Нужен, пока у команды нет SSH на курсовой VPS: по SSH (цель — копия шага **Resolve prod target**, как у **Prod webhook outcome**) читает логи контейнеров `api`, `worker` и `webhook-worker` проекта `dmc-268-api-staging` за 168 часов и показывает в job summary по каждому сервису число JSON-строк и не-JSON строк в окне, число строк с этим `run_id` (в том числе `0`) и первые 5 таких строк (длинная строка сокращается через `[...]` внутри длинных значений, поле `run_id` остаётся целым). Строка считается найденной, только если это JSON-запись с полем `"run_id": "<id>"` ([MONITORING.md](MONITORING.md#json-логи)); любая другая строка, например access-лог `api` с query-строкой, не печатается, а только считается. У `api` на обычном прогоне строк с `run_id` может не быть: поле есть лишь у записей внутри публикации в очередь. Сервис без контейнера отмечен в summary, а проект без всех трёх даёт ошибку, как и сбой `docker logs`. Пустой результат — у прогона не было таких записей, либо контейнер пересоздан более поздним выкатом (его лог пропал). Ничего на хосте не меняет.
 
-**Live corpus evaluation** — ручной платный workflow `eval-live.yml` (`workflow_dispatch`, `contents: read`), не job `ci-cd.yml` и не required check: ключ — organization secret `AI_DMC268_T6` ([SECRETS.md](SECRETS.md)), группа concurrency `eval-live-eurouter` без отмены идущего прогона. Входы: `model`, `export_raw_responses`, `corpus` (`main`, `rules`, `rag`), `rag_arm` (`none` по умолчанию, `graph`), `policy_arm`, `review_prompt`. Для `corpus=rag` ([TEST_PLAN §3.5.1](TEST_PLAN.md#351-запись-replay-и-гейт-146)) шаг `Validate corpus` требует `policy_arm=none`, `review_prompt` с секцией retrieved (`v5`, `v7` или `v8`; #498, #318) и `rag_arm` `none` или `graph` и до платных шагов запускает `validate_dataset.py --final --profile rag`; `rag_arm=graph` при `main` и `rules` отказывает. Артефакты: `eval-live-<corpus>-<arm>-<run id>-<attempt>` и при `export_raw_responses` `eval-live-raw-…`; `<arm>` — `policy_arm`, для `rag` — `<policy_arm>-<rag_arm>` (`none-none` — плечо A, `none-graph` — B).
+**Live corpus evaluation** — ручной платный workflow `eval-live.yml` (`workflow_dispatch`, `contents: read`), не job `ci-cd.yml` и не required check: ключ — organization secret `AI_DMC268_T6` ([SECRETS.md](SECRETS.md)), группа concurrency `eval-live-eurouter` без отмены идущего прогона. Входы: `model`, `export_raw_responses`, `corpus` (`main`, `rules`, `rag`), `rag_arm` (`none` по умолчанию, `graph`), `policy_arm`, `review_prompt`. Для `corpus=rag` ([TEST_PLAN §3.5.1](TEST_PLAN.md#351-запись-replay-и-гейт-146)) шаг `Validate corpus` требует `policy_arm=none`, `review_prompt` с секцией retrieved (`v5`, `v7`, `v8` или `v10`; #498, #318) и `rag_arm` `none` или `graph` и до платных шагов запускает `validate_dataset.py --final --profile rag`; `rag_arm=graph` при `main` и `rules` отказывает. Артефакты: `eval-live-<corpus>-<arm>-<run id>-<attempt>` и при `export_raw_responses` `eval-live-raw-…`; `<arm>` — `policy_arm`, для `rag` — `<policy_arm>-<rag_arm>` (`none-none` — плечо A, `none-graph` — B).
 
 ---
 
@@ -773,7 +773,7 @@ Checker печатает ровно один контролируемый verdic
 вывод или код безопасно отклоняется без печати сырых сообщений.
 
 Нижняя граница F1. Seed промптов любого образа оставляет активной старшую версию из БД,
-поэтому откат после F2 не снимает активность `review.system:v4` (с #350 — v5, с #498 — v7, с #318 — v8). Образ
+поэтому откат после F2 не снимает активность `review.system:v4` (с #350 — v5, с #498 — v7, с #318 — v8, с #498 Ч.4 — v10). Образ
 старше F1 (#328) не знает snapshot-пути и провёл бы runs с закреплённым v4 или v5 по
 legacy-пути с валидатором v1. Допуск по ревизии отклоняет такой образ, пока БД на
 `20261025_0040` или выше: эту ревизию образ не знает.
@@ -785,6 +785,12 @@ legacy-пути с валидатором v1. Допуск по ревизии �
 Нижняя граница #318. Образ старше неё не знает `review.system` v8 и так же провёл бы runs
 с закреплённым v8 по legacy-пути с валидатором v1. Допуск по ревизии такой откат не
 отклоняет: миграции у #318 нет.
+
+Нижняя граница #498 Ч.4. Образ старше неё не знает `review.system` v10 и провёл бы runs с
+закреплённым v10 по legacy-пути с валидатором v1. Допуск по ревизии такой откат не
+отклоняет: миграции у Ч.4 нет. Форма кэша фактов AST в Redis меняется с `f2` на `f3`: образ
+Ч.4 не читает записи прежней формы, поэтому после выката кэш фактов (TTL 7 суток)
+наполняется заново.
 
 После успешного `up --wait` скрипт сразу сохраняет current/previous по manual/auto правилам,
 затем получает только имена env из работающих `api`, `worker` и

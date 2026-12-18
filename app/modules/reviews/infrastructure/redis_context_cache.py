@@ -24,9 +24,10 @@ from app.modules.reviews.infrastructure.tree_sitter_facts import profile_version
 
 _LOGGER = logging.getLogger(__name__)
 AST_TTL_SECONDS = 7 * 24 * 3600
-# The JSON form of the cached facts. Form 2 adds the comment spans (#498): an entry of
-# form 1 is never read, and the index profile (``QUERY_VERSION``) stays as it is.
-_FACTS_FORM = "f2"
+# The JSON form of the cached facts. Form 2 adds the comment spans and form 3 the bare
+# strings (#498): an entry of an older form is never read, and the index profile
+# (``QUERY_VERSION``) stays as it is.
+_FACTS_FORM = "f3"
 TREE_TTL_SECONDS = 3600
 
 
