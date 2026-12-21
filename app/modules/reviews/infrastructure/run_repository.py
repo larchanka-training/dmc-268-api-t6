@@ -105,7 +105,6 @@ from app.modules.reviews.infrastructure.models import (
     CodeChange,
     CodeChangeDiff,
     ContextManifest,
-    ContextPayload,
     FinalReviewResult,
     Finding,
     PromptVersion,
@@ -120,9 +119,11 @@ from app.modules.reviews.infrastructure.run_action_records import insert_run_act
 from app.modules.reviews.infrastructure.run_notifications import notify_run_state
 from app.modules.reviews.infrastructure.run_origin import active_origin_condition, origin_active
 from app.modules.reviews.infrastructure.run_origin_locks import lock_run_origin_row
-from app.modules.reviews.infrastructure.saved_review_results import load_review_results
+from app.modules.reviews.infrastructure.saved_review_results import (
+    load_review_results,
+    summary_only_projection,
+)
 from app.modules.reviews.infrastructure.severity_threshold import severity_threshold_value
-from app.modules.reviews.infrastructure.summary_only_stop import summary_only_stop_conditions
 from app.modules.workspaces.infrastructure.repository_access import repository_access_predicate
 
 
@@ -216,7 +217,7 @@ class SqlAlchemyRunRepository:
             .scalar_subquery()
         )
         tokens_in, tokens_out, cost_usd = self._usage_totals()
-        summary_only = self._summary_only_projection()
+        summary_only = summary_only_projection()
         policy_diagnostic = self._policy_diagnostic_projection()
         statement = (
             select(
@@ -273,7 +274,7 @@ class SqlAlchemyRunRepository:
             .scalar_subquery()
         )
         tokens_in, tokens_out, cost_usd = self._usage_totals()
-        summary_only = self._summary_only_projection()
+        summary_only = summary_only_projection()
         policy_diagnostic = self._policy_diagnostic_projection()
         statement = (
             select(
@@ -701,25 +702,6 @@ class SqlAlchemyRunRepository:
             total(UsageEvent.tokens_out),
             total(UsageEvent.cost_usd),
         )
-
-    @staticmethod
-    def _summary_only_projection() -> ColumnElement[bool]:
-        # A marked row, or the stage stop when every visible file stayed unmarked.
-        marked = (
-            select(func.bool_or(CodeChangeDiff.summary_only))
-            .select_from(CodeChangeDiff)
-            .where(CodeChangeDiff.run_id == Run.id)
-            .scalar_subquery()
-        )
-        stopped = (
-            select(ContextPayload.run_id)
-            .where(
-                ContextPayload.run_id == Run.id,
-                *summary_only_stop_conditions(ContextPayload.summary),
-            )
-            .exists()
-        )
-        return or_(func.coalesce(marked, False), stopped).label("summary_only")
 
     @staticmethod
     def _policy_diagnostic_projection() -> ColumnElement[Any]:

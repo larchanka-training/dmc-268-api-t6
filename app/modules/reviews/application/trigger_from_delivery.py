@@ -162,30 +162,13 @@ class TriggerFromDelivery:
         *,
         triggered_by: str | None | UnsetType = UNSET,
     ) -> RunTriggerOutcome:
-        result = await _execute(
-            self._enqueuer,
+        result = await self._enqueuer.execute(
             code_change_id,
             head_sha,
-            installation_external_id,
+            expected_installation_external_id=installation_external_id,
             triggered_by=triggered_by,
         )
         return RunTriggerOutcome(
             describe_enqueue(code_change_id, head_sha, result),
             retry_required=result.status == EnqueueStatus.DEFERRED,
         )
-
-
-async def _execute(
-    enqueuer: WebhookRunEnqueuer,
-    code_change_id: UUID,
-    head_sha: str,
-    installation_external_id: int,
-    *,
-    triggered_by: str | None | UnsetType,
-) -> EnqueueResult:
-    return await enqueuer.execute(
-        code_change_id,
-        head_sha,
-        expected_installation_external_id=installation_external_id,
-        triggered_by=triggered_by,
-    )
