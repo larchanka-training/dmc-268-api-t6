@@ -748,6 +748,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "422": { $ref: "#/components/responses/BitbucketValidationFailed" }
         "429": { $ref: "#/components/responses/BitbucketRateLimited" }
         "502": { $ref: "#/components/responses/BitbucketProviderFailure" }
@@ -796,6 +797,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/BitbucketConflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "422": { $ref: "#/components/responses/BitbucketValidationFailed" }
         "429": { $ref: "#/components/responses/BitbucketRateLimited" }
         "502": { $ref: "#/components/responses/BitbucketProviderFailure" }

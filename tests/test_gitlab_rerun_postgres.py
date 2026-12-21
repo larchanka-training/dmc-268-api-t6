@@ -501,15 +501,29 @@ def test_rerun_authority_precedes_configuration_but_valid_origin_retains_422(
     asyncio.run(scenario())
 
 
-def test_scoped_portal_cannot_read_or_rerun_gitlab_even_with_matching_github_grants(
+def test_scoped_portal_cannot_read_or_rerun_gitlab_without_workspace_access(
     authority_database: tuple[str, str, UUID],
 ) -> None:
+    """Matching GitHub repository grants alone (or foreign workspace access) do not expose GitLab.
+
+    Same-workspace users WITH ``github_user_workspace_access`` can access active GitLab
+    repositories and runs since portal self-service (#375), matching ``bitbucket_access``.
+    """
+
     async def scenario() -> None:
         async with rig(authority_database) as fixture:
+            other_workspace = uuid4()
             target = await fixture.seed()
             change = await seed_change(fixture, target.repository_id)
             old = await seed_run(fixture, target, change, state="succeeded")
             async with fixture.sessions.begin() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO workspaces (id, name, daily_budget_usd) "
+                        "VALUES (:id, 'other', 7)"
+                    ),
+                    {"id": other_workspace},
+                )
                 await session.execute(
                     text("INSERT INTO github_user_profiles (id,login) VALUES (42,'fixture')")
                 )
@@ -518,7 +532,7 @@ def test_scoped_portal_cannot_read_or_rerun_gitlab_even_with_matching_github_gra
                         "INSERT INTO github_user_workspace_access (github_user_id,workspace_id) "
                         "VALUES (42,:workspace)"
                     ),
-                    {"workspace": fixture.workspace},
+                    {"workspace": other_workspace},
                 )
                 await session.execute(
                     text(
@@ -527,18 +541,25 @@ def test_scoped_portal_cannot_read_or_rerun_gitlab_even_with_matching_github_gra
                     ),
                     {"origin": target.origin_provider_installation_id},
                 )
-            scope = AuthScope(42, (fixture.workspace,))
-            reader = SqlAlchemyRunRepository(fixture.sessions, scope)
-            publisher = Publisher()
-            use_case = RerunRun(
-                lambda: SqlAlchemyRerunUnitOfWork(fixture.sessions, scope),
-                reader,
-                publisher,
-                now=lambda: NOW,
-            )
-            assert await reader.get_run(old) is None
-            assert await use_case.execute(old) is None
-            assert publisher.messages == []
+            for scope in (
+                AuthScope(42, (fixture.workspace,)),
+                AuthScope(42, (other_workspace,)),
+            ):
+                reader = SqlAlchemyRunRepository(fixture.sessions, scope)
+                publisher = Publisher()
+
+                def _uow(selected: AuthScope = scope) -> SqlAlchemyRerunUnitOfWork:
+                    return SqlAlchemyRerunUnitOfWork(fixture.sessions, selected)
+
+                use_case = RerunRun(
+                    _uow,
+                    reader,
+                    publisher,
+                    now=lambda: NOW,
+                )
+                assert await reader.get_run(old) is None
+                assert await use_case.execute(old) is None
+                assert publisher.messages == []
             async with fixture.sessions() as session:
                 assert await session.scalar(text("SELECT count(*) FROM runs")) == 1
 
