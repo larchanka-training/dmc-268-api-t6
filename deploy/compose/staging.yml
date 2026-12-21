@@ -9,6 +9,7 @@ services:
     env_file:
       - api.env
       - bitbucket.env
+      - gitlab.env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-app}
       POSTGRES_HOST: postgres

@@ -18,6 +18,10 @@ from app.modules.integrations.gitlab.application.manage_connection import (
     GitLabOriginPolicy,
     validate_project_snapshot,
 )
+from app.modules.integrations.gitlab.application.portal_connections import (
+    DiscoveredGitLabProject,
+    DiscoveredGitLabProjectPage,
+)
 from app.modules.repositories.application.installation_repositories import RepositorySnapshot
 from app.modules.repositories.application.sync_installation_repositories import (
     RepositoryOnboardingInput,
@@ -84,7 +88,58 @@ class GitLabProjectDetails:
         weights = {name: int(share * scale) for name, share in shares.items()}
         return RepositoryOnboardingInput(snapshot, weights)
 
+    async def list_projects(
+        self, *, origin: str, token: str, page: int = 1, per_page: int = 100
+    ) -> DiscoveredGitLabProjectPage:
+        if type(page) is not int or not 1 <= page <= 10000:
+            raise GitLabManagementError("invalid_page")
+        if type(per_page) is not int or not 1 <= per_page <= 100:
+            raise GitLabManagementError("invalid_page")
+        await self.authenticate(origin=origin, token=token)
+        raw_items, next_page = await self._get_list(
+            origin,
+            token,
+            f"/projects?membership=true&archived=false&simple=true&per_page={per_page}&page={page}",
+            "invalid_project",
+        )
+        projects: list[DiscoveredGitLabProject] = []
+        for item in raw_items:
+            parsed = _parse_discovered_project(item)
+            if parsed is not None:
+                projects.append(parsed)
+        return DiscoveredGitLabProjectPage(tuple(projects), next_page)
+
     async def _get(self, origin: str, token: str, path: str, invalid_code: str) -> dict[str, Any]:
+        body, _ = await self._request_json(origin, token, path, invalid_code, max_bytes=1048576)
+        if not isinstance(body, dict):
+            raise GitLabManagementError(invalid_code)
+        return body
+
+    async def _get_list(
+        self, origin: str, token: str, path: str, invalid_code: str
+    ) -> tuple[list[Any], int | None]:
+        body, headers = await self._request_json(
+            origin, token, path, invalid_code, max_bytes=2097152
+        )
+        if not isinstance(body, list):
+            raise GitLabManagementError(invalid_code)
+        next_header = headers.get("x-next-page", "").strip()
+        next_page: int | None = None
+        if next_header.isdigit():
+            candidate = int(next_header)
+            if 1 <= candidate <= 10000:
+                next_page = candidate
+        return body, next_page
+
+    async def _request_json(
+        self,
+        origin: str,
+        token: str,
+        path: str,
+        invalid_code: str,
+        *,
+        max_bytes: int,
+    ) -> tuple[Any, httpx.Headers]:
         self._origins.validate(origin)
         if (
             not isinstance(token, str)
@@ -101,19 +156,48 @@ class GitLabProjectDetails:
             ) as response:
                 if response.status_code in (401, 403):
                     raise GitLabManagementError("invalid_token")
+                if response.status_code == 429:
+                    raise GitLabManagementError("provider_rate_limited")
                 if response.status_code != 200:
                     raise GitLabManagementError("project_access_failed")
+                headers = response.headers
                 body = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):
-                    if len(body) + len(chunk) > 1048576:
+                    if len(body) + len(chunk) > max_bytes:
                         raise GitLabManagementError(invalid_code)
                     body.extend(chunk)
         except httpx.HTTPError:
             raise GitLabManagementError("project_access_failed") from None
         try:
-            value = json.loads(body, parse_float=Decimal)
-            if not isinstance(value, dict):
-                raise ValueError
-            return value
+            return json.loads(body, parse_float=Decimal), headers
         except (ValueError, UnicodeError):
             raise GitLabManagementError(invalid_code) from None
+
+
+def _parse_discovered_project(item: Any) -> DiscoveredGitLabProject | None:
+    if not isinstance(item, dict):
+        return None
+    project_id = item.get("id")
+    path = item.get("path_with_namespace")
+    web_url = item.get("web_url")
+    default_branch = item.get("default_branch")
+    visibility = item.get("visibility")
+    if (
+        type(project_id) is not int
+        or not 0 < project_id <= 9223372036854775807
+        or not isinstance(path, str)
+        or not path
+        or not isinstance(web_url, str)
+        or not web_url
+        or (default_branch is not None and not isinstance(default_branch, str))
+    ):
+        return None
+    return DiscoveredGitLabProject(
+        id=project_id,
+        path_with_namespace=path,
+        default_branch=default_branch,
+        web_url=web_url,
+        is_private=visibility != "public",
+        archived=bool(item.get("archived", False)),
+        empty_repo=bool(item.get("empty_repo", False)),
+    )

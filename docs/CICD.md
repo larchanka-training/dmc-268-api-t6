@@ -278,9 +278,10 @@ Keyring — protected Environment secret `GITLAB_CREDENTIAL_KEYS`; variables —
 `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` и
 `GITLAB_WEBHOOK_INTAKE_ENABLED`. JSON в GitHub UI вводится raw, без shell quote wrappers.
 
-`gitlab.env` (0600) получает только core/private config и подключается к обоим workers
-и `gitlab-admin` под profile `gitlab-operator`. API получает только admission flag в
-`api.env`, без keyring/PAT. В обычном `compose up` operator не стартует; его entrypoint
+`gitlab.env` (0600) получает core/private config и подключается к `api` (для
+self-service подключения из портала, #375 — как `bitbucket.env`), обоим workers
+и `gitlab-admin` под profile `gitlab-operator`. Admission flag идёт отдельно в
+`api.env`. В обычном `compose up` operator не стартует; его entrypoint
 `python -m app.gitlab_admin` принимает subcommand, DB и `gitlab.env`, без ports,
 GitHub/LLM credentials и broker/cache. Он не создаёт подключения при deploy.
 Compose run команды используют текущие project, `.env`, `compose.yml` и edge/ports

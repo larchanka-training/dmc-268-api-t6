@@ -9,7 +9,7 @@
 # container environment.
 # One file per set of recipients (docs/SECRETS.md); a container reads only the files of its role.
 APP_ENV_FILE_NAME="app.env"  # GitHub App credentials: worker and webhook-worker
-GITLAB_ENV_FILE_NAME="gitlab.env"  # both workers and trusted operator only
+GITLAB_ENV_FILE_NAME="gitlab.env"  # api, both workers and trusted operator
 BITBUCKET_ENV_FILE_NAME="bitbucket.env"  # shared encryption keyring: api and both workers
 API_ENV_FILE_NAME="api.env"  # api only: webhook signature and user authorization
 WORKER_ENV_FILE_NAME="worker.env"  # worker only: LLM gateway and portal links

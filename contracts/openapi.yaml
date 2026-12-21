@@ -723,6 +723,104 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/BitbucketValidationFailed" }
         "503": { $ref: "#/components/responses/BitbucketUnavailable" }
+  /api/workspaces/{workspace_id}/gitlab/discovery:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: discoverGitlabProjects
+      tags: [gitlab]
+      summary: Discover accessible GitLab projects without saving a token
+      x-service: portal-api
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GitLabDiscoveryRequest" }
+      responses:
+        "200":
+          description: One page of accessible projects.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitLabDiscoveryResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/BitbucketValidationFailed" }
+        "429": { $ref: "#/components/responses/BitbucketRateLimited" }
+        "502": { $ref: "#/components/responses/BitbucketProviderFailure" }
+        "503": { $ref: "#/components/responses/BitbucketUnavailable" }
+  /api/workspaces/{workspace_id}/gitlab/connections:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listGitlabConnections
+      tags: [gitlab]
+      summary: List active GitLab connections in one portal workspace
+      x-service: portal-api
+      responses:
+        "200":
+          description: Active GitLab connections; webhook secrets and tokens are omitted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitLabConnectionList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/BitbucketUnavailable" }
+    post:
+      operationId: connectGitlabProject
+      tags: [gitlab]
+      summary: Connect one accessible GitLab project to the portal workspace
+      description: >-
+        Creates the connection, binds the project with default rules, and activates intake.
+        Returns the webhook URL and one-time webhook secret for manual hook setup.
+        All GitLab API calls execute outside database transactions.
+      x-service: portal-api
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GitLabConnectRequest" }
+      responses:
+        "201":
+          description: Connected project and one-time webhook setup.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitLabConnectResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/BitbucketConflict" }
+        "422": { $ref: "#/components/responses/BitbucketValidationFailed" }
+        "429": { $ref: "#/components/responses/BitbucketRateLimited" }
+        "502": { $ref: "#/components/responses/BitbucketProviderFailure" }
+        "503": { $ref: "#/components/responses/BitbucketUnavailable" }
+  /api/workspaces/{workspace_id}/gitlab/connections/{installation_id}:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: installation_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: disconnectGitlabProject
+      tags: [gitlab]
+      summary: Revoke one GitLab connection inside the portal workspace
+      x-service: portal-api
+      responses:
+        "204":
+          description: Connection revoked and active runs cancelled.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/BitbucketUnavailable" }
   /api/workspaces/{workspace_id}/bitbucket/connections/{installation_id}/repositories/{repository_id}/webhook-secret:
     parameters:
       - name: workspace_id
@@ -2540,6 +2638,96 @@ components:
           type: array
           items: { $ref: "#/components/schemas/BitbucketConnectionItem" }
         nextCursor: { type: [string, "null"] }
+      additionalProperties: false
+    GitLabDiscoveryRequest:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, minLength: 1, maxLength: 4096, pattern: '^[!-~]+(?![\s\S])', writeOnly: true }
+        page: { type: integer, minimum: 1, maximum: 10000, default: 1 }
+      additionalProperties: false
+    GitLabDiscoveredProject:
+      type: object
+      required: [id, pathWithNamespace, defaultBranch, webUrl, isPrivate, archived, emptyRepo]
+      properties:
+        id: { type: integer, minimum: 1 }
+        pathWithNamespace: { type: string, minLength: 1 }
+        defaultBranch: { type: [string, "null"] }
+        webUrl: { type: string, minLength: 1 }
+        isPrivate: { type: boolean }
+        archived: { type: boolean }
+        emptyRepo: { type: boolean }
+      additionalProperties: false
+    GitLabDiscoveryResponse:
+      type: object
+      required: [repositories, nextPage]
+      properties:
+        repositories:
+          type: array
+          items: { $ref: "#/components/schemas/GitLabDiscoveredProject" }
+        nextPage: { type: [integer, "null"] }
+      additionalProperties: false
+    GitLabConnectRequest:
+      type: object
+      required: [token, projectId]
+      properties:
+        token: { type: string, minLength: 1, maxLength: 4096, pattern: '^[!-~]+(?![\s\S])', writeOnly: true }
+        projectId: { type: integer, minimum: 1, maximum: 9223372036854775807 }
+      additionalProperties: false
+    GitLabWebhookSetup:
+      type: object
+      required: [url, events, secret]
+      properties:
+        url: { type: string, minLength: 1 }
+        events:
+          type: array
+          items: { type: string, enum: ["Merge Request Hook"] }
+        secret: { type: string, minLength: 1, description: One-time GitLab webhook secret. }
+      additionalProperties: false
+    GitLabConnectResponse:
+      type: object
+      required: [id, repositoryId, projectId, instanceOrigin, status, intakeEnabled, webhook]
+      properties:
+        id: { type: string, format: uuid }
+        repositoryId: { type: string, format: uuid }
+        projectId: { type: integer, minimum: 1 }
+        instanceOrigin: { type: string, minLength: 1 }
+        status: { type: string, enum: [awaiting_webhook, active] }
+        intakeEnabled: { type: boolean }
+        webhook: { $ref: "#/components/schemas/GitLabWebhookSetup" }
+      additionalProperties: false
+    GitLabConnectionRepositoryItem:
+      type: object
+      required: [id, projectId, fullName, webUrl, defaultBranch, enabled, available]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: integer, minimum: 1 }
+        fullName: { type: string, minLength: 1 }
+        webUrl: { type: string, minLength: 1 }
+        defaultBranch: { type: string, minLength: 1 }
+        enabled: { type: boolean }
+        available: { type: boolean }
+      additionalProperties: false
+    GitLabConnectionItem:
+      type: object
+      required: [id, instanceOrigin, status, intakeEnabled, webhookUrl, repositories]
+      properties:
+        id: { type: string, format: uuid }
+        instanceOrigin: { type: string, minLength: 1 }
+        status: { type: string, enum: [awaiting_webhook, active] }
+        intakeEnabled: { type: boolean }
+        webhookUrl: { type: string, minLength: 1 }
+        repositories:
+          type: array
+          items: { $ref: "#/components/schemas/GitLabConnectionRepositoryItem" }
+      additionalProperties: false
+    GitLabConnectionList:
+      type: object
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          items: { $ref: "#/components/schemas/GitLabConnectionItem" }
       additionalProperties: false
     BitbucketCredentialRotateRequest:
       type: object
