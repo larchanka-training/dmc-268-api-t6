@@ -50,6 +50,7 @@ from app.modules.integrations.gitlab.infrastructure.current_merge_request import
     HttpGitLabCurrentMergeRequestProvider,
 )
 from app.modules.integrations.gitlab.infrastructure.project_details import GitLabProjectDetails
+from app.modules.integrations.gitlab.infrastructure.project_hooks import GitLabProjectHooks
 from app.modules.integrations.gitlab.infrastructure.request_credentials import (
     SqlAlchemyGitLabTargetReader,
 )
@@ -273,6 +274,7 @@ async def get_gitlab_portal_connections(
             rule_sets=rule_sets,
             webhook_base_url=webhook_base,
             secret_factory=generate_webhook_secret,
+            hooks=GitLabProjectHooks(client, origin_policy=settings.origin_policy),
         )
 
 

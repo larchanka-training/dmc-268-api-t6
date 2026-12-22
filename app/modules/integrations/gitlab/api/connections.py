@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ConfigDict, Field, field_validator
 
 from app.bootstrap.gitlab import get_gitlab_portal_connections, get_gitlab_workspace_scope
@@ -68,7 +68,13 @@ class GitLabConnectRequest(_GitLabTokenRequest):
 class GitLabWebhookSetup(ApiDto):
     url: str = Field(min_length=1)
     events: list[Literal["Merge Request Hook"]]
-    secret: str = Field(min_length=1)
+    secret: str | None = None
+    auto_created: bool = False
+
+
+class GitLabDisconnectResponse(ApiDto):
+    webhook_removed: bool
+    manual_webhook_cleanup_required: bool
 
 
 class GitLabConnectResponse(ApiDto):
@@ -234,23 +240,27 @@ async def connect_gitlab_project(
             url=result.webhook_url,
             events=["Merge Request Hook"],
             secret=result.webhook_secret,
+            auto_created=result.webhook_auto_created,
         ),
     )
 
 
-@router.delete("/connections/{installation_id}", status_code=204)
+@router.delete("/connections/{installation_id}", response_model=GitLabDisconnectResponse)
 async def disconnect_gitlab_project(
     workspace_id: UUID,
     installation_id: UUID,
     scope: Annotated[AuthScope, Depends(get_gitlab_workspace_scope)],
     manager: Annotated[ManageGitLabPortalConnections, Depends(get_gitlab_portal_connections)],
-) -> Response:
+) -> GitLabDisconnectResponse:
     try:
-        await manager.disconnect(
+        result = await manager.disconnect(
             scope=scope,
             workspace_id=workspace_id,
             installation_id=installation_id,
         )
     except GitLabManagementError as error:
         _raise_management(error)
-    return Response(status_code=204)
+    return GitLabDisconnectResponse(
+        webhook_removed=result.webhook_removed,
+        manual_webhook_cleanup_required=result.manual_webhook_cleanup_required,
+    )

@@ -24,6 +24,7 @@ from app.modules.integrations.gitlab.application.manage_connection import (
     GitLabManagementError,
 )
 from app.modules.integrations.gitlab.application.portal_connections import (
+    GitLabWebhookHookTarget,
     PortalConnectionItem,
     PortalRepositorySummary,
 )
@@ -418,6 +419,7 @@ class SqlAlchemyGitLabConnectionStore:
             connection.intake_enabled = False
             connection.token_ciphertext = None
             connection.credential_key_id = None
+            connection.webhook_hook_id = None
             updated.append(
                 replace(
                     snapshot,
@@ -537,6 +539,57 @@ class SqlAlchemyGitLabConnectionStore:
             statement = statement.with_for_update()
         result: UUID | None = await self._session.scalar(statement)
         return result
+
+    async def set_webhook_hook_id(self, installation_id: UUID, hook_id: int) -> bool:
+        connection = await self._session.scalar(
+            select(GitLabConnection)
+            .where(
+                GitLabConnection.provider_installation_id == installation_id,
+                GitLabConnection.revoked_at.is_(None),
+            )
+            .with_for_update()
+        )
+        if connection is None:
+            return False
+        connection.webhook_hook_id = hook_id
+        await self._session.flush()
+        return True
+
+    async def webhook_hook_target(self, installation_id: UUID) -> GitLabWebhookHookTarget | None:
+        row = (
+            await self._session.execute(
+                select(
+                    GitLabConnection.instance_origin,
+                    GitLabConnection.webhook_hook_id,
+                    GitLabConnection.credential_key_id,
+                    GitLabConnection.token_ciphertext,
+                    GitLabProjectBinding.project_external_id,
+                )
+                .join(
+                    GitLabProjectBinding,
+                    GitLabProjectBinding.provider_installation_id
+                    == GitLabConnection.provider_installation_id,
+                )
+                .where(
+                    GitLabConnection.provider_installation_id == installation_id,
+                    GitLabConnection.revoked_at.is_(None),
+                    GitLabConnection.webhook_hook_id.is_not(None),
+                )
+                .order_by(GitLabProjectBinding.project_external_id)
+                .limit(1)
+            )
+        ).first()
+        if row is None:
+            return None
+        origin, hook_id, key_id, ciphertext, project_id = row
+        if hook_id is None or key_id is None or ciphertext is None:
+            return None
+        return GitLabWebhookHookTarget(
+            instance_origin=origin,
+            project_id=project_id,
+            hook_id=hook_id,
+            credential=CredentialEnvelope(key_id, ciphertext),
+        )
 
     async def list_workspace_connections(
         self, workspace_id: UUID

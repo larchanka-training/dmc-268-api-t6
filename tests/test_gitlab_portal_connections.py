@@ -34,6 +34,7 @@ from app.modules.integrations.gitlab.application.portal_connections import (
     DEFAULT_GITLAB_ORIGIN,
     DiscoveredGitLabProject,
     DiscoveredGitLabProjectPage,
+    GitLabWebhookHookTarget,
     ManageGitLabPortalConnections,
     PortalConnectionItem,
     PortalRepositorySummary,
@@ -131,6 +132,7 @@ class _FakeStore:
         self.repos_by_id: dict[UUID, PortalRepositorySummary] = {}
         self.commits = 0
         self.revoked_ids: list[UUID] = []
+        self.hook_ids: dict[UUID, int] = {}
 
     async def workspace_exists(self, workspace_id: UUID, *, lock: bool = False) -> bool:
         return workspace_id in self.workspaces
@@ -259,6 +261,32 @@ class _FakeStore:
     ) -> UUID | None:
         snap = self.connections_by_id.get(installation_id)
         return None if snap is None else snap.workspace_id
+
+    async def set_webhook_hook_id(self, installation_id: UUID, hook_id: int) -> bool:
+        snap = self.connections_by_id.get(installation_id)
+        if snap is None or snap.revoked:
+            return False
+        self.hook_ids[installation_id] = hook_id
+        return True
+
+    async def webhook_hook_target(self, installation_id: UUID) -> GitLabWebhookHookTarget | None:
+        snap = self.connections_by_id.get(installation_id)
+        hook_id = self.hook_ids.get(installation_id)
+        if (
+            snap is None
+            or snap.revoked
+            or hook_id is None
+            or snap.credential is None
+            or not snap.bindings
+        ):
+            return None
+        project_id, _ = snap.bindings[0]
+        return GitLabWebhookHookTarget(
+            instance_origin=snap.instance_origin,
+            project_id=project_id,
+            hook_id=hook_id,
+            credential=snap.credential,
+        )
 
     async def list_workspace_connections(
         self, workspace_id: UUID
@@ -417,6 +445,7 @@ def test_connect_list_and_disconnect_lifecycle() -> None:
             "url": f"https://api.example.test/webhooks/gitlab/{inst_id}",
             "events": ["Merge Request Hook"],
             "secret": SECRET_CANARY,
+            "autoCreated": False,
         }
         assert TOKEN_CANARY not in created.text
 
@@ -431,7 +460,11 @@ def test_connect_list_and_disconnect_lifecycle() -> None:
         assert active.json()["connections"][0]["status"] == "active"
 
         deleted = client.delete(f"/api/workspaces/{WORKSPACE_A}/gitlab/connections/{inst_id}")
-        assert deleted.status_code == 204
+        assert deleted.status_code == 200
+        assert deleted.json() == {
+            "webhookRemoved": False,
+            "manualWebhookCleanupRequired": False,
+        }
         assert store.connections_by_id[inst_id].revoked is True
 
         listed_after = client.get(f"/api/workspaces/{WORKSPACE_A}/gitlab/connections")

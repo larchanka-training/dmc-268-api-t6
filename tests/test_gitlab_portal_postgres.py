@@ -27,6 +27,7 @@ from app.modules.integrations.gitlab.application.manage_connection import (
 from app.modules.integrations.gitlab.application.portal_connections import (
     DEFAULT_GITLAB_ORIGIN,
     DiscoveredGitLabProjectPage,
+    GitLabProjectHookManager,
     ManageGitLabPortalConnections,
 )
 from app.modules.integrations.gitlab.infrastructure.connection_store import (
@@ -126,8 +127,30 @@ def portal_pg() -> Iterator[tuple[str, str, UUID, UUID]]:
         engine.dispose()
 
 
+class _StubHooks:
+    def __init__(self, *, hook_id: int | None = None, delete_ok: bool = True) -> None:
+        self.hook_id = hook_id
+        self.delete_ok = delete_ok
+        self.created: list[int] = []
+        self.deleted: list[tuple[int, int]] = []
+
+    async def create_project_hook(
+        self, *, origin: str, token: str, project_id: int, url: str, secret: str
+    ) -> int | None:
+        self.created.append(project_id)
+        return self.hook_id
+
+    async def delete_project_hook(
+        self, *, origin: str, token: str, project_id: int, hook_id: int
+    ) -> bool:
+        self.deleted.append((project_id, hook_id))
+        return self.delete_ok
+
+
 def _make_service(
     session_factory: async_sessionmaker[AsyncSession],
+    *,
+    hooks: GitLabProjectHookManager | None = None,
 ) -> ManageGitLabPortalConnections:
     codec = CredentialCipherAdapter(CredentialCipher(active_key_id="k1", keys={"k1": b"k" * 32}))
     rules = load_default_rule_sets(Path(__file__).resolve().parents[1] / "review" / "rules")
@@ -141,6 +164,7 @@ def _make_service(
         rule_sets=rules,
         webhook_base_url="https://api.example.test",
         secret_factory=generate_webhook_secret,
+        hooks=hooks,
     )
 
 
@@ -300,5 +324,56 @@ async def test_portal_connect_status_isolation_revoke_and_reconnect(
         )
         assert reconnected.installation_id != conn_a.installation_id
         assert reconnected.status == "awaiting_webhook"
+    finally:
+        await async_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_gitlab_hook_id_persisted_and_cleared_in_postgres(
+    portal_pg: tuple[str, str, UUID, UUID],
+) -> None:
+    database_url, schema, ws_a, _ = portal_pg
+    async_engine = create_async_engine(
+        database_url,
+        hide_parameters=True,
+        connect_args={"options": f"-csearch_path={schema}"},
+    )
+    sessions = async_sessionmaker(async_engine, expire_on_commit=False)
+    try:
+        hooks = _StubHooks(hook_id=555, delete_ok=False)
+        service = _make_service(sessions, hooks=hooks)
+        scope_a = AuthScope(user_id=1, workspace_ids=(ws_a,))
+
+        conn = await service.connect(scope=scope_a, workspace_id=ws_a, token=_TOKEN, project_id=303)
+        assert conn.webhook_auto_created is True
+        assert conn.webhook_secret is None
+        async with sessions() as session:
+            stored_hook_id = await session.scalar(
+                text(
+                    "SELECT webhook_hook_id FROM gitlab_connections "
+                    "WHERE provider_installation_id = :id"
+                ),
+                {"id": str(conn.installation_id)},
+            )
+            assert stored_hook_id == 555
+
+        result = await service.disconnect(
+            scope=scope_a, workspace_id=ws_a, installation_id=conn.installation_id
+        )
+        assert result.webhook_removed is False
+        assert result.manual_webhook_cleanup_required is True
+        assert hooks.deleted == [(303, 555)]
+        async with sessions() as session:
+            cleared_hook_id, revoked_at = (
+                await session.execute(
+                    text(
+                        "SELECT webhook_hook_id, revoked_at FROM gitlab_connections "
+                        "WHERE provider_installation_id = :id"
+                    ),
+                    {"id": str(conn.installation_id)},
+                )
+            ).one()
+            assert cleared_hook_id is None
+            assert revoked_at is not None
     finally:
         await async_engine.dispose()
