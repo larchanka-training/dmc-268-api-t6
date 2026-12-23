@@ -725,7 +725,9 @@ def _outcome_lines(
     return [
         record.getMessage()
         for record in caplog.records
-        if record.name == _DELIVERY_LOGGER and delivery_id in record.getMessage()
+        if record.name == _DELIVERY_LOGGER
+        and record.getMessage().startswith("GitHub webhook delivery ")
+        and delivery_id in record.getMessage()
     ]
 
 
