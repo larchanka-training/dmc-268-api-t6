@@ -186,7 +186,7 @@ PUBLISH_MUTATIONS = [
     ),
     pytest.param(
         "review.publish.v1",
-        (lambda d: _set(d, "review_event", "APPROVE")),
+        (lambda d: _set(d, "review_event", "MERGE")),
         id="review.publish.v1-bad-review-event",
     ),
     pytest.param(
