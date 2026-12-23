@@ -91,6 +91,12 @@ class ReconcileRuns:
                         error_message="lease expired after the last attempt",
                         now=now,
                     )
+                    if changed:
+                        _LOGGER.warning(
+                            "Run %s expired lease after max attempts; marked failed",
+                            run_id,
+                            extra={"run_id": str(run_id), "error_type": "lease_expired"},
+                        )
                 message = await uow.runs.run_message(run_id) if changed else None
                 await uow.commit()
             # T13 also republishes, so that RunGuard closes the check-run.

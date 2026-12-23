@@ -573,3 +573,8 @@ Prometheus хранит данные 65 дней или 6 GB, что насту�
 
 - `SlaAvailabilityAtRisk` / `SlaAvailabilityBreached`: открыть строку `SLA (prod, calendar month UTC)` и график `Public names: probe` на `prod`; найти, когда имя падало (провалы `Deploy prod` и плановое обслуживание тоже в счёте). Решение о заморозке некритичных выкатов prod до первого числа принимает техлид. Критический алерт сам не снимается до смены месяца.
 - `SlaReviewTimeAtRisk`: смотреть `Phase duration p95` и очереди (§2): где вырос p95 — в очереди (`ReviewQueueBacklog`, `ReviewQueueWithoutConsumer`), в LLM (`LlmLatencyHigh`) или в публикации.
+
+### Остаточные to-do по цепочке `delivery_id` и check-run (#468 Ч.3)
+
+- **Повторное закрытие check-run при сбое публикации `lease_expired`:** `ReconcileRuns` переводит просроченный прогон (`attempt >= MAX_ATTEMPTS`) в `failed` (`lease_expired`) с предупреждением в лог и один раз переотправляет сообщение, чтобы `RunGuard` закрыл check-run как `neutral`. Если эта разовая публикация в очередь не удалась, `stale_queued` больше не выберет `failed`-прогон, и check-run может остаться `in_progress` — отдельный повтор/сверка терминальных GitHub-прогонов вынесены в to-do.
+- **Корреляция `delivery_id` ↔ `run_id` для GitLab/Bitbucket:** для GitHub строка приёма (`webhook receipt <id> status=pending|duplicate`) и строка проекции (`webhook delivery <id> event=... status=... detail=... run=<id>`) связаны по `delivery_id`; для отдельных ошибок публикации внутри `TryEnqueueWebhookRun` и воркеров GitLab/Bitbucket `delivery_id` пока не пробрасывается — при необходимости добавить без изменения контракта `JsonFormatter`.
