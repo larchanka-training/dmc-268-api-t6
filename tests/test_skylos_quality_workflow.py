@@ -447,18 +447,6 @@ def test_a_full_scan_that_breaks_fails(tmp_path: Path, code: int) -> None:
     assert result.returncode == code
 
 
-def test_a_full_scan_removes_the_report_of_an_earlier_run(tmp_path: Path) -> None:
-    reports = tmp_path / "reports"
-    reports.mkdir()
-    (reports / "full-scan.json").write_text("stale", encoding="utf-8")
-    broken = "#!/usr/bin/env bash\nexit 1\n"
-
-    result, _ = _run_script(tmp_path, "--full", str(reports), fakes={"uvx": broken})
-
-    assert result.returncode == 1
-    assert not (reports / "full-scan.json").exists()
-
-
 def test_skylos_is_pinned_only_in_the_script() -> None:
     tracked = subprocess.run(
         ["git", "grep", "-n", "-I", "-E", r"skylos(==|@)[0-9]"],

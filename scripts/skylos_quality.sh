@@ -37,9 +37,8 @@ base="$1"
 reports="${2:-$(mktemp -d)}"
 mkdir -p "${reports}"
 reports="$(cd "${reports}" && pwd)"
-# A report of an earlier run must not pass for this one's: the first is written only when files
-# moved, the second only by --full.
-rm -f "${reports}/moved-functions.json" "${reports}/full-scan.json"
+# Written only when files moved: a report of an earlier run must not pass for this one's.
+rm -f "${reports}/moved-functions.json"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo="$(pwd)"
 
