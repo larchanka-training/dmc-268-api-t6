@@ -225,7 +225,14 @@ review-worker при старте с `RuntimeError`, в тексте котор�
 29.10, #375). **Компромисс безопасности:** keyring с правом расшифровки доступен internet-facing
 `api` (и скрыт от логов); это тот же осознанный компромисс, что у `bitbucket.env` (раздел
 «Bitbucket Cloud (#333)» ниже), в отличие от GitHub App PEM (`app.env`), который остаётся только
-у workers.
+у workers. При подключении API также пытается автоматически создать
+project webhook (`POST /projects/:id/hooks` с `token`, `merge_requests_events=true`,
+`push_events=false`, `enable_ssl_verification=true`): при успехе сохраняется `webhook_hook_id`,
+а `webhook.secret` в ответе не возвращается (`autoCreated: true`). При нехватке прав, `429`
+или ошибке hooks API возвращается одноразовый `webhook.secret` для ручной настройки
+(`autoCreated: false`). При отключении через портал сохранённый hook удаляется; ошибка удаления не
+блокирует отзыв, а в ответе выставляется `manualWebhookCleanupRequired: true`. Отзыв через CLI
+`gitlab_admin` также обнуляет `webhook_hook_id`, не удаляя hook в GitLab — его нужно убрать вручную.
 
 | Переменная | Кто читает | Контракт |
 |---|---|---|

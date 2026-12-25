@@ -781,7 +781,10 @@ paths:
       summary: Connect one accessible GitLab project to the portal workspace
       description: >-
         Creates the connection, binds the project with default rules, and activates intake.
-        Returns the webhook URL and one-time webhook secret for manual hook setup.
+        When the token can create project webhooks (Maintainer/Owner), the service creates the
+        project hook automatically, stores `hook_id`, and returns `webhook.autoCreated=true` with
+        `webhook.secret=null`. Otherwise (including HTTP 403/429 or hook API errors) it falls back
+        cleanly to manual setup with `webhook.autoCreated=false` and the one-time `webhook.secret`.
         All GitLab API calls execute outside database transactions.
       x-service: portal-api
       requestBody:
@@ -820,8 +823,11 @@ paths:
       summary: Revoke one GitLab connection inside the portal workspace
       x-service: portal-api
       responses:
-        "204":
-          description: Connection revoked and active runs cancelled.
+        "200":
+          description: Connection revoked and active runs cancelled, with auto-hook cleanup status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitLabDisconnectResponse" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/BitbucketUnavailable" }
@@ -2681,13 +2687,26 @@ components:
       additionalProperties: false
     GitLabWebhookSetup:
       type: object
-      required: [url, events, secret]
+      required: [url, events, secret, autoCreated]
       properties:
         url: { type: string, minLength: 1 }
         events:
           type: array
           items: { type: string, enum: ["Merge Request Hook"] }
-        secret: { type: string, minLength: 1, description: One-time GitLab webhook secret. }
+        secret:
+          type: [string, "null"]
+          minLength: 1
+          description: One-time GitLab webhook secret; null when the hook was created automatically.
+        autoCreated:
+          type: boolean
+          description: True when the service created the GitLab project hook automatically.
+      additionalProperties: false
+    GitLabDisconnectResponse:
+      type: object
+      required: [webhookRemoved, manualWebhookCleanupRequired]
+      properties:
+        webhookRemoved: { type: boolean }
+        manualWebhookCleanupRequired: { type: boolean }
       additionalProperties: false
     GitLabConnectResponse:
       type: object

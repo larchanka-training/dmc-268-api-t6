@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from app.common.application.unit_of_work import UnitOfWork
 from app.modules.auth.application.scope import AuthScope
 from app.modules.integrations.gitlab.application.manage_connection import (
+    CredentialEnvelope,
     GitLabConnectionLifecycle,
     GitLabCredentialCodec,
     GitLabManagementError,
@@ -66,6 +67,20 @@ class PortalConnectionItem:
 
 
 @dataclass(frozen=True)
+class GitLabWebhookHookTarget:
+    instance_origin: str
+    project_id: int
+    hook_id: int
+    credential: CredentialEnvelope = field(repr=False)
+
+
+@dataclass(frozen=True)
+class PortalDisconnectResult:
+    webhook_removed: bool
+    manual_webhook_cleanup_required: bool
+
+
+@dataclass(frozen=True)
 class PortalConnectResult:
     installation_id: UUID
     repository_id: UUID
@@ -74,8 +89,19 @@ class PortalConnectResult:
     intake_enabled: bool
     status: ConnectionStatus
     webhook_url: str
-    webhook_secret: str = field(repr=False)
+    webhook_secret: str | None = field(repr=False)
+    webhook_auto_created: bool = False
     webhook_events: tuple[str, ...] = GITLAB_WEBHOOK_EVENTS
+
+
+class GitLabProjectHookManager(Protocol):
+    async def create_project_hook(
+        self, *, origin: str, token: str, project_id: int, url: str, secret: str
+    ) -> int | None: ...
+
+    async def delete_project_hook(
+        self, *, origin: str, token: str, project_id: int, hook_id: int
+    ) -> bool: ...
 
 
 class GitLabDiscoveryAccess(GitLabProjectAccess, Protocol):
@@ -94,6 +120,12 @@ class GitLabPortalStore(Protocol):
     async def connection_workspace_id(
         self, installation_id: UUID, *, lock: bool = False
     ) -> UUID | None: ...
+
+    async def set_webhook_hook_id(self, installation_id: UUID, hook_id: int) -> bool: ...
+
+    async def webhook_hook_target(
+        self, installation_id: UUID
+    ) -> GitLabWebhookHookTarget | None: ...
 
 
 class GitLabPortalUnitOfWork(UnitOfWork, Protocol):
@@ -119,9 +151,12 @@ class ManageGitLabPortalConnections:
         rule_sets: Mapping[str, DefaultRuleSet],
         webhook_base_url: str,
         secret_factory: Callable[[], str],
+        hooks: GitLabProjectHookManager | None = None,
     ) -> None:
         self._portal_uow_factory = portal_uow_factory
+        self._codec = codec
         self._projects = projects
+        self._hooks = hooks
         self._origins = origin_policy
         self._webhook_base_url = webhook_base_url.rstrip("/")
         self._secret_factory = secret_factory
@@ -197,6 +232,47 @@ class ManageGitLabPortalConnections:
         except Exception:
             await self._cleanup_partial_connection(installation_id)
             raise
+        webhook_url = self.webhook_url(activated.installation_id)
+        auto_created = False
+        if self._hooks is not None:
+            hook_id = await self._hooks.create_project_hook(
+                origin=origin,
+                token=token,
+                project_id=project_id,
+                url=webhook_url,
+                secret=webhook_secret,
+            )
+            if hook_id is not None:
+                try:
+                    stored = await self._record_hook_id(activated.installation_id, hook_id)
+                except Exception as error:
+                    _LOGGER.warning(
+                        "GitLab webhook hook ID persistence failed",
+                        extra={
+                            "installation_id": str(activated.installation_id),
+                            "hook_id": hook_id,
+                            "error_type": type(error).__name__,
+                        },
+                    )
+                    stored = False
+                if stored:
+                    auto_created = True
+                else:
+                    removed = await self._hooks.delete_project_hook(
+                        origin=origin,
+                        token=token,
+                        project_id=project_id,
+                        hook_id=hook_id,
+                    )
+                    if not removed:
+                        _LOGGER.warning(
+                            "GitLab compensating project hook delete failed",
+                            extra={
+                                "installation_id": str(activated.installation_id),
+                                "project_id": project_id,
+                                "hook_id": hook_id,
+                            },
+                        )
         return PortalConnectResult(
             installation_id=activated.installation_id,
             repository_id=binding.repository_id,
@@ -204,8 +280,9 @@ class ManageGitLabPortalConnections:
             instance_origin=activated.instance_origin,
             intake_enabled=activated.intake_enabled,
             status="awaiting_webhook",
-            webhook_url=self.webhook_url(activated.installation_id),
-            webhook_secret=webhook_secret,
+            webhook_url=webhook_url,
+            webhook_secret=None if auto_created else webhook_secret,
+            webhook_auto_created=auto_created,
         )
 
     async def disconnect(
@@ -214,17 +291,51 @@ class ManageGitLabPortalConnections:
         scope: AuthScope,
         workspace_id: UUID,
         installation_id: UUID,
-    ) -> None:
+    ) -> PortalDisconnectResult:
         _require_workspace_scope(scope, workspace_id)
+        hook_target: GitLabWebhookHookTarget | None = None
         async with self._portal_uow_factory() as uow:
             if not await uow.connections.workspace_exists(workspace_id, lock=True):
                 raise GitLabManagementError("workspace_not_found")
             owner_workspace_id = await uow.connections.connection_workspace_id(
                 installation_id, lock=True
             )
+            if owner_workspace_id == workspace_id and self._hooks is not None:
+                hook_target = await uow.connections.webhook_hook_target(installation_id)
         if owner_workspace_id != workspace_id:
             raise GitLabManagementError("connection_not_found")
+        webhook_removed = False
+        manual_cleanup_required = False
+        if hook_target is not None and self._hooks is not None:
+            try:
+                token = self._codec.decrypt(
+                    hook_target.credential,
+                    installation_id=installation_id,
+                    workspace_id=workspace_id,
+                    instance_origin=hook_target.instance_origin,
+                )
+            except GitLabManagementError:
+                manual_cleanup_required = True
+            else:
+                webhook_removed = await self._hooks.delete_project_hook(
+                    origin=hook_target.instance_origin,
+                    token=token,
+                    project_id=hook_target.project_id,
+                    hook_id=hook_target.hook_id,
+                )
+                manual_cleanup_required = not webhook_removed
         await self._lifecycle.revoke_installation(installation_id=installation_id)
+        return PortalDisconnectResult(
+            webhook_removed=webhook_removed,
+            manual_webhook_cleanup_required=manual_cleanup_required,
+        )
+
+    async def _record_hook_id(self, installation_id: UUID, hook_id: int) -> bool:
+        async with self._portal_uow_factory() as uow:
+            stored = await uow.connections.set_webhook_hook_id(installation_id, hook_id)
+            if stored:
+                await uow.commit()
+            return stored
 
     async def _cleanup_partial_connection(self, installation_id: UUID) -> None:
         try:
