@@ -7,10 +7,13 @@ from dataclasses import dataclass, field
 from typing import Protocol
 from uuid import UUID
 
-from app.modules.reviews.application.run_failures import MAX_ATTEMPTS
-from app.modules.reviews.application.verdict import severity_count_phrase
+from app.modules.reviews.application.run_failures import (
+    CONTEXT_DEGRADATION_BASE_TEXTS,
+    MAX_ATTEMPTS,
+)
+from app.modules.reviews.application.verdict import ReviewEvent, Verdict, severity_count_phrase
 
-# Plan D-5. The size line is only ``diff_too_large``; the other two reasons never use it.
+# PIPELINE_SPEC §7. The size line is only ``diff_too_large``; the other reasons never use it.
 SUMMARY_ONLY_LINES = {
     "diff_too_large": "Построчное AI-ревью не выполнено: превышен лимит diff",
     "diff_inventory_incomplete": (
@@ -18,6 +21,11 @@ SUMMARY_ONLY_LINES = {
     ),
     "no_reviewable_files": "Построчное AI-ревью не выполнено: нет проверяемых файлов",
 }
+_FALLBACK_SUMMARY_ONLY_LINE = "Построчное AI-ревью не выполнено"
+
+_TITLE_KEYWORD_ACTION_HINT = (
+    "Чтобы запустить ревью, уберите его из заголовка или перезапустите ревью в портале."
+)
 
 # Author-facing texts of the §6 error_code catalog.
 _ERROR_TEXTS = {
@@ -31,7 +39,6 @@ _ERROR_TEXTS = {
     "deadline_exceeded": "Прогон не уложился в лимит времени.",
     "diff_fetch_failed": "Не удалось получить дифф из GitHub.",
     "bitbucket_fetch_failed": "Не удалось получить данные ревью из Bitbucket.",
-    "bitbucket_request_budget_exceeded": "Лимит запросов к Bitbucket для ревью исчерпан.",
     "bitbucket_invalid_response": "Bitbucket вернул некорректные данные для ревью.",
     "commit_messages_fetch_failed": "Не удалось получить сообщения коммитов PR из GitHub.",
     "bitbucket_commit_messages_fetch_failed": (
@@ -40,11 +47,19 @@ _ERROR_TEXTS = {
     "github_forbidden": "У GitHub App нет доступа к репозиторию или PR.",
     "bitbucket_source_unavailable": "Нет доступа к исходному fork-репозиторию Bitbucket.",
     "bitbucket_review_limit_exceeded": "PR Bitbucket превышает лимит файлов для ревью.",
-    "bitbucket_response_budget_exceeded": "Исчерпан бюджет ответов Bitbucket для одного прогона.",
     "bitbucket_engine_unsupported": "Выбранный движок ревью не поддерживается Bitbucket.",
+    **CONTEXT_DEGRADATION_BASE_TEXTS,
     "github_publish_failed": "GitHub не принял ревью.",
     "pr_base_changed": (
         "Целевая ветка PR изменилась после запуска ревью. Перезапустите ревью из UI."
+    ),
+    "too_many_files": (
+        "В PR слишком много изменённых файлов (лимит 3 000 для GitHub, "
+        "200 для Bitbucket и GitLab). Разбейте PR на меньшие части."
+    ),
+    "pr_diff_too_large": (
+        "Суммарный размер диффа PR превышает допустимый предел "
+        "(порог >100 000 строк или >20 MiB патча). Разбейте PR на меньшие части."
     ),
     "lease_expired": "Обработка прервалась 3 раза подряд.",
     "internal_error": "Внутренняя ошибка сервиса.",
@@ -52,6 +67,10 @@ _ERROR_TEXTS = {
     "cancelled_by_user": "Прогон отменён из UI.",
     "pr_closed": "PR закрыт.",
     "rule_not_matched": "Целевая ветка PR не подходит под фильтр веток репозитория.",
+    "title_keyword_matched": (
+        "В заголовке PR найдено стоп-слово из настроек репозитория, ревью пропущено. "
+        f"{_TITLE_KEYWORD_ACTION_HINT}"
+    ),
     "all_changes_ignored": "Все изменения исключены из AI-ревью.",
     "no_changes": "В PR нет изменённых файлов. Ревью не выполнялось.",
     "policy_document_too_large": (
@@ -86,6 +105,10 @@ _ERROR_TEXTS = {
     "policy_snapshot_integrity_error": "Снимок правил прогона повреждён или противоречив.",
     "policy_context_violation": "В контекст модели попал запрещённый источник.",
     "budget_paused": "Дневной бюджет исчерпан, ревью на паузе.",
+    "rate_limited": (
+        "Превышен лимит частоты запусков ревью. "
+        "Требуется новый пуш в PR или ручной перезапуск из UI."
+    ),
     "verification_context_overflow": "Обязательные данные проверки не помещаются в контекст.",
     "verification_invalid_output": "Проверяющий вернул ответ не по контракту.",
     "verification_unavailable": "Проверяющий временно недоступен.",
@@ -100,6 +123,11 @@ def failure_reason(error_code: str | None, detail: str | None = None) -> str:
     An unknown code is shown as is. Shared by the check-run and the rules status of a
     repository (#150), so that both say the same thing about one policy error.
     """
+    if error_code == "title_keyword_matched" and detail:
+        return (
+            f"В заголовке PR найдено слово `{detail}` из настроек репозитория, ревью пропущено. "
+            f"{_TITLE_KEYWORD_ACTION_HINT}"
+        )
     reason = _ERROR_TEXTS.get(error_code or "", error_code or "")
     return f"{reason} Where: {detail}." if detail else reason
 
@@ -132,7 +160,7 @@ class CheckRunReport:
     error_code: str | None = None
     # Where a policy failure is: document, line and position, limit and actual value.
     error_detail: str | None = None
-    verdict: str | None = None
+    verdict: Verdict | None = None
     severity_counts: dict[str, int] = field(default_factory=dict)
     inline_count: int = 0
     body_count: int = 0
@@ -145,6 +173,8 @@ class CheckRunReport:
     provider: str = "github"
     coverage_status: str | None = None
     saved_summary: dict[str, str] | None = None
+    # The event this Run's review was posted with (``review.publish``); None never fails.
+    review_event: ReviewEvent | None = None
 
 
 type RunProviderCheckpoint = Callable[[], Awaitable[None]]
@@ -162,7 +192,7 @@ def summary_only_line(reason: str | None) -> str:
     """Check-run line for a summary-only reason. An unnamed flag is the size limit."""
     if reason is None:
         return SUMMARY_ONLY_LINES["diff_too_large"]
-    return SUMMARY_ONLY_LINES.get(reason, SUMMARY_ONLY_LINES["diff_too_large"])
+    return SUMMARY_ONLY_LINES.get(reason, _FALLBACK_SUMMARY_ONLY_LINE)
 
 
 def summary_only_reason_of(summary: object) -> str | None:
@@ -176,13 +206,22 @@ def summary_only_reason_of(summary: object) -> str | None:
 def is_summary_only_stop(summary: object) -> bool:
     """The stage stop, not a builder payload that still continues to the model.
 
-    Both record ``status == summary_only``. The builder always stores
-    ``reviewable_lines``; the stop payload does not. A legacy technical skip
-    keeps the model path, so that payload must not publish ``summaryOnly``.
+    Both record ``status == summary_only``; only the stage stop marks
+    ``summary_only_stop: True`` (#627). A legacy technical skip keeps the model
+    path, so that payload must not publish ``summaryOnly``.
     """
     if not isinstance(summary, dict) or summary.get("status") != "summary_only":
         return False
-    return "reviewable_lines" not in summary
+    return summary.get("summary_only_stop") is True
+
+
+def _succeeded_conclusion(verdict: Verdict | None, review_event: ReviewEvent | None) -> str:
+    """§7: ``failure`` only for a blocking verdict whose review requested changes."""
+    if verdict is None:
+        return "neutral"
+    if verdict == "blocking":
+        return "failure" if review_event == "REQUEST_CHANGES" else "neutral"
+    return "success"
 
 
 def check_run_view(report: CheckRunReport) -> CheckRunView:
@@ -222,7 +261,7 @@ def check_run_view(report: CheckRunReport) -> CheckRunView:
         )
         return CheckRunView(
             "completed",
-            "neutral",
+            _succeeded_conclusion(report.verdict, report.review_event),
             f"AI-ревью: {title}",
             f"{counts}\ninline: {report.inline_count}, в теле ревью: {report.body_count}"
             f"{explanation}{below}{link}",

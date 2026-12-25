@@ -562,3 +562,121 @@ def test_gitlab_run_publishes_only_with_an_active_origin(
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.integration
+def test_found_marker_review_records_comment_only_for_matched_inline_finding(
+    publication_env: Env,
+) -> None:
+    async def exercise() -> None:
+        engine = publication_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        first_id = UUID(int=21001)
+        second_id = UUID(int=21002)
+        try:
+            await prepare(factory, "active", "publishing")
+            async with factory.begin() as session:
+                await session.execute(
+                    text("DELETE FROM findings WHERE run_id = :run"), {"run": RUN_ATTEMPTED}
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO findings "
+                        "(id,run_id,file_path,line_start,severity,confidence,category,title,body,"
+                        "published,inline_comment) VALUES "
+                        "(:id1,:run,'a.py',3,'medium',0.8,'correctness','T1','B1',false,true),"
+                        "(:id2,:run,'a.py',7,'medium',0.8,'correctness','T2','B2',false,true)"
+                    ),
+                    {"id1": first_id, "id2": second_id, "run": RUN_ATTEMPTED},
+                )
+            async with factory() as session:
+                context = await SqlAlchemyRunLifecycleStore(session).publish_context(RUN_ATTEMPTED)
+                assert context is not None
+                assert [f.finding_id for f in context.findings] == [first_id, second_id]
+
+            marker = f"<!-- ai-review findings_hash={context.findings_hash} -->"
+
+            def http(request: httpx.Request) -> httpx.Response:
+                path = request.url.path
+                if request.method == "POST" and path.endswith("/access_tokens"):
+                    return httpx.Response(
+                        201, json={"token": "t", "expires_at": "2099-01-01T00:00:00Z"}
+                    )
+                if request.method == "GET" and path.endswith("/pulls/3/reviews"):
+                    return httpx.Response(200, json=[{"id": 55, "body": f"summary\n\n{marker}"}])
+                if request.method == "GET" and path.endswith("/reviews/55/comments"):
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "id": 901,
+                                "path": "a.py",
+                                "line": 3,
+                                "body": "**T1**\n\nB1",
+                            }
+                        ],
+                    )
+                if request.method == "GET" and path.endswith("/pulls/3"):
+                    return httpx.Response(200, json={"head": {"sha": HEAD}})
+                raise AssertionError(f"unexpected {request.method} {path}")
+
+            async with httpx.AsyncClient(
+                base_url="https://api.github.test", transport=httpx.MockTransport(http)
+            ) as client:
+                tokens = GitHubAppInstallationAccessTokenProvider(
+                    client=client,
+                    app_id="42",
+                    private_key="unused",
+                    jwt_encoder=lambda claims, key: "jwt",
+                    cache=DiscardTokenCache(),
+                    now=time.time,
+                )
+                await PublishRunReview(
+                    uow_factory=lambda: SqlAlchemyRunLifecycleUnitOfWork(factory),
+                    reviews=GitHubPullRequestReviewGateway(client=client, token_provider=tokens),
+                    check_runs=None,
+                    trace=Trace(),
+                ).execute(
+                    ReviewPublishPointer(RUN_ATTEMPTED, HEAD, context.findings_hash, "COMMENT")
+                )
+
+            async with factory() as session:
+                run_state = await session.scalar(
+                    text("SELECT state::text FROM runs WHERE id=:id"), {"id": RUN_ATTEMPTED}
+                )
+                comments = (
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT finding_id, github_review_id, github_comment_id "
+                                "FROM comments ORDER BY github_comment_id"
+                            )
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+                findings = (
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT id, inline_comment, published FROM findings "
+                                "WHERE run_id=:run ORDER BY line_start"
+                            ),
+                            {"run": RUN_ATTEMPTED},
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+
+            assert run_state == "succeeded"
+            assert [tuple(row) for row in comments] == [(first_id, 55, 901)]
+            assert [tuple(row) for row in findings] == [
+                (first_id, True, True),
+                (second_id, False, True),
+            ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

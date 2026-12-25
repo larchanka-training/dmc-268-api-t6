@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from app.common.application.branch_patterns import validate_branch_patterns
+from app.common.application.title_keywords import normalize_title_keywords
 from app.modules.code_index.domain.enums import RagIndexStatus
 from app.modules.repositories.application.repository_enums import (
     RepositoryEngine,
@@ -19,7 +20,13 @@ from app.modules.repositories.application.repository_enums import (
     WaitForCi,
 )
 from app.modules.repositories.application.rules_status import RulesDocumentPath
-from app.modules.reviews.api.dtos import ApiDto, UtcDatetime
+from app.modules.reviews.api.dtos import (
+    ApiDto,
+    UtcDatetime,
+)
+from app.modules.reviews.api.dtos import (
+    RulesDiagnosticDto as RulesDiagnosticDto,
+)
 
 
 class RagIndexDto(ApiDto):
@@ -46,11 +53,14 @@ class RepositoryDto(ApiDto):
     max_comments: int
     review_event: ReviewEvent
     branch_filter: list[str]
+    skip_title_keywords: list[str]
     severity_threshold: SeverityThreshold
     # Read-only: ``enabled`` is the stored preference AND this availability (SD §6.9).
     installation_available: bool
     # Like ``enabled``: the stored preference AND ``installation_available`` (#145).
     rag_enabled: bool
+    # The stored preference, off by default. Not masked by the installation (#455).
+    pr_description_badge: bool
     rag_index: RagIndexDto
 
 
@@ -65,14 +75,23 @@ class RepositoryUpdateDto(ApiDto):
     max_comments: int | None = Field(default=None, ge=1, le=10)
     review_event: ReviewEvent | None = None
     branch_filter: list[str] | None = None
+    skip_title_keywords: list[str] | None = None
     severity_threshold: SeverityThreshold | None = None
     rag_enabled: bool | None = None
+    pr_description_badge: bool | None = None
 
     @field_validator("branch_filter")
     @classmethod
     def validate_branch_filter(cls, value: list[str] | None) -> list[str] | None:
         if value is not None:
             validate_branch_patterns(value)
+        return value
+
+    @field_validator("skip_title_keywords")
+    @classmethod
+    def validate_skip_title_keywords(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None:
+            return normalize_title_keywords(value)
         return value
 
     @model_validator(mode="after")
@@ -87,34 +106,6 @@ class RepositoryUpdateDto(ApiDto):
 
 # The UI schema takes a 40 hex commit SHA only.
 CommitSha = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
-
-
-def _is_none(value: object) -> bool:
-    return value is None
-
-
-def _is_not_true(value: object) -> bool:
-    # CONTRACT: only the bool True is shown; False and None are omitted, not sent.
-    return value is not True
-
-
-class RulesDiagnosticDto(ApiDto):
-    """RULES_FORMAT_SPEC §9 in camelCase; ``limit``, ``actual``, ``patternIndex`` and
-    ``excerpt`` are omitted, not null, when the error has none. ``actualIsLowerBound`` is
-    sent only as ``true``, when ``actual`` is only a lower bound (such as the bytes of a blob
-    read that stopped past the cap); an exact ``actual`` goes without it. ``message`` is
-    English; the UI shows its own text for a ``code`` it knows (#341)."""
-
-    code: str
-    message: str
-    line: int | None
-    column: int | None
-    retryable: bool
-    limit: int | None = Field(default=None, exclude_if=_is_none)
-    actual: int | None = Field(default=None, exclude_if=_is_none)
-    actual_is_lower_bound: bool | None = Field(default=None, exclude_if=_is_not_true)
-    pattern_index: int | None = Field(default=None, exclude_if=_is_none)
-    excerpt: str | None = Field(default=None, exclude_if=_is_none)
 
 
 class PresentRulesStatusDto(ApiDto):

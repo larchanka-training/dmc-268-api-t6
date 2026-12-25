@@ -45,7 +45,49 @@ line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "W",
+    "FA",
+    "G",
+    "PIE",
+    "T10",
+    "TID",
+    "PLE",
+    "YTT",
+    "ANN",
+    "D",
+]
+ignore = [
+    # See `.agents/rules/backend.md` §4 for the baseline census at merge-base `8f7d3046`.
+    # Explicit `Any` is pervasive across dynamic payloads/fakes/fixtures; mypy strict omits `disallow_any_explicit`.
+    "ANN401",
+    # Docstring presence rules omitted so tests and small helpers require no ceremony.
+    "D100",
+    "D101",
+    "D102",
+    "D103",
+    "D104",
+    "D105",
+    "D106",
+    "D107",
+    # Legacy docstring formatting backlog (including SYNC-mirrored `.agents/` files owned by ui repo).
+    "D202",
+    "D205",
+    "D209",
+    "D210",
+    "D301",
+    "D403",
+]
+
+[tool.ruff.lint.pydocstyle]
+# Disables conflicting blank-line/first-line rules (D203, D213) and D401 (imperative-mood style).
+convention = "google"
 
 [tool.ruff.format]
 exclude = ["*.md"]
@@ -55,7 +97,7 @@ python_version = "3.13"
 strict = true
 # `mypy .` does not walk `.agents/**` (dot-directory), so the create-issue skill is
 # checked by an explicit command: see `.agents/skills/create-issue/SKILL.md`.
-files = ["app", "tests"]
+files = ["app", "tests", ".github/scripts"]
 # Directories `mypy .` must not walk: the git-ignored report mirror duplicates modules of `app`,
 # and the #146 RAG corpus holds one repository per case, so every case has its own `pkg/`
 # (mypy stops with "Duplicate module named"). With mypy 2.3.1 a command-line `--exclude` does
@@ -76,3 +118,30 @@ pythonpath = ["."]
 markers = [
     "integration: requires an explicitly configured disposable PostgreSQL database",
 ]
+
+# Skylos quality gate (#263): scripts/skylos_quality.sh, CI job `Skylos quality`, docs/CICD.md.
+# Skylos reads this table from the merge base of the diff, so a change applies after its merge.
+[tool.skylos]
+complexity = 10
+max_args = 5
+max_lines = 50
+# Fake test secrets (the .gitleaks.toml allowlist) need no entry, and Skylos has no config
+# allowlist for secrets: its secret scan skips test paths (tests/, test_*.py). A fake secret
+# elsewhere uses the FAKE_..._DO_NOT_USE marker of .gitleaks.toml, or carries
+# `# skylos: ignore[SKY-S101]` with a reason on its own line.
+exclude = [
+    # Teaching Terraform stacks (#264): CI never applies them, findings there are noise.
+    "terraform",
+    # Eval corpus with intended defects; editing it changes the pinned eval inputs.
+    "test-prs-dataset",
+    # SYNC copy of the ui skill: a finding there is fixed in ui first, or the copies drift.
+    ".agents/skills/create-issue",
+]
+
+[tool.skylos.gate]
+max_quality = 0
+max_high = 0
+# Unused helpers are the dead code this gate is for (#263).
+max_dead_code = 0
+# A diff scan lists these function metrics as advice, which max_quality does not count.
+rules = ["SKY-Q301", "SKY-C303", "SKY-C304"]

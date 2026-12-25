@@ -59,7 +59,7 @@
 | V2 finding с непоказанным block/строкой, неверным source или revision; ссылка неверной формы | Синтаксическая ошибка инвалидирует весь ответ; семантически недостоверная evidence отбрасывает кандидата и отражается в coverage. Все строки диапазона должны быть показаны, не только края. |
 | Якорь вне hunk, диапазон через hunks/непоказанную строку, несуществующая строка, deletion-only | General-only лишь для существующего полностью показанного RIGHT диапазона того же файла/revision, затем verifier. Невалидный якорь не становится общим замечанием и не переносится на ближайшую строку. Deletion-only без RIGHT якоря → `left_anchor_unsupported`, partial до v3. |
 | DiffMap: добавление/удаление, rename/copy, zero-length hunk, context/deletion/addition, no-newline marker, binary/missing/truncated patch | Счётчики hunks и обе стороны согласованы с provider refs; marker не расходует строку; пути не угадываются. GitHub payload использует line/side и start_line/start_side, не legacy position. GitLab fixtures проверяют version/base/start/head refs, old/new paths и диапазоны (CONTEXT §9.5); live GitLab diff/LEFT отложены. Публикация discussions — #97, gateway-тесты в `test_gitlab_review_publication.py`. |
-| Два разных дефекта на одном якоре; точный дубль; lint-похожие слова в security finding | Только точный дубль устраняется; lint-filter не скрывает содержательный дефект. Кандидаты после фильтров неизменяемы; verifier не дописывает находки, координаты, severity или suggestion. |
+| Два разных дефекта на одном якоре; точный дубль; lint-похожие слова в security finding | Только точный дубль устраняется; lint-filter не скрывает содержательный дефект. Кандидаты после фильтров неизменяемы; verifier не дописывает находки, координаты, severity или suggestion (на snapshot-пути при неверной атрибуции между проходом 4 и verifier у кандидата снимается только `rule_name` по [RULES_FORMAT_SPEC §8.2](../RULES_FORMAT_SPEC.md#82-rule_name-и-ссылки-на-требования) и CVS §6.2). |
 | Пустой набор после фильтров; непустой набор; supported/contradicted/insufficient | Пустому verifier не нужен, повторный поиск не запускается. Для непустого каждый ID получает ровно одно решение; только supported публикуется. Неверная suggestion не исправляется скрытно. Insufficient отдельно от опровержения и даёт partial. |
 | Лишний/повторный/пропущенный ID, неверная ref/requirement ref в verifier response | Весь ответ невалиден, удобное подмножество решений не принимается. Recovery только в общем бюджете, затем `verification_invalid_output`, без retry run и публикации. |
 | Cache miss `C1 → R1 invalid → R2 repair → V1`; `C1 → C2 repair → R1 → V1 invalid`; cache hit с двумя recovery | До 4 generation-вызовов на попытку, до 12 на run и 3 попыток; downstream verifier slot зарезервирован. Второй сценарий завершается failed без пятого вызова. Потенциальная generation при transport retry также учитывается. |
@@ -88,11 +88,11 @@ Summary-only с нулём вызовов модели — текущий жиз
 verdict null. Сохранённый полный allowed patch ещё
 не доказывает полного входа модели: omitted/prefix-truncated changed patches
 после fit_review_context дают review_input_incomplete/partial и уменьшают fully
-reviewed count, в том числе через обе reflection ветки. Технический unknown_path
-drop также понижает coverage; benign lint/dedupe/severity drops — нет.
-Остальные reflection coordinate drops, evidence_not_shown и verifier
-insufficient_context остаются за lifecycle #107/#130; их общее влияние на coverage
-не объявляется реализованным в #213.
+reviewed count, в том числе через обе reflection ветки. Технические drops
+(`unknown_path`, `line_absent`, `cross_hunk_range`, `anchor_not_visible`,
+`evidence_not_shown`) и verifier `insufficient_context` (вне `summary_only`)
+также понижают coverage без раскрытия путей (канон текста — [PIPELINE_SPEC §2](../PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
+benign lint/dedupe/severity drops — нет.
 
 После #130 F1 worker собирает Reflection Pass. F2 seed активировал
 `review.system:v4` для новых runs; после #350 новые runs закрепляют общий v5.
@@ -103,8 +103,8 @@ Snapshot-путь выбирается по закреплённому v4 или
 фактический fitted context и manifest принятого вызова, legacy — mapping.
 В обоих ответах факт потери changed patch передаётся доверенным внутренним
 carrier, сохраняется после unwrap и обеих веток Reflection Pass; JSON/schema
-ответа модели не расширяются. Остальные технические drops из целевого lifecycle
-#107/#130 не объявляются реализованными этим стыком.
+ответа модели не расширяются. Остальной полный #107/#130 (единый `FinalReviewResult`-DTO
+и общий run-owned `file_omissions`) не объявляется реализованным этим стыком.
 Все поверхности строятся после этого понижения; supported risk сохраняется.
 
 Независимая защита внешнего сравнения исходных файлов с `ReviewReply.context`

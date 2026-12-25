@@ -16,8 +16,11 @@ from sqlalchemy import Connection, create_engine, event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from alembic import command
+from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.infrastructure.pull_request_queries import SqlAlchemyPullRequestQueries
+from app.modules.reviews.infrastructure.run_repository import SqlAlchemyRunRepository
 from app.modules.reviews.infrastructure.saved_review_results import load_review_results
-from tests.portal_postgres import HEAD, RUN_ATTEMPTED, Env
+from tests.portal_postgres import HEAD, REPO_A, RUN_ATTEMPTED, WS_A, Env
 
 pytest_plugins = ("tests.portal_postgres",)
 pytestmark = pytest.mark.integration
@@ -43,7 +46,7 @@ _INDEXES = {
     "ix_context_payloads_summary_only_stop": (
         "context_payloads",
         "(run_id) WHERE (((summary ->> 'status'::text) = 'summary_only'::text) "
-        "AND (NOT (summary ? 'reviewable_lines'::text)))",
+        "AND ((summary -> 'summary_only_stop'::text) = 'true'::jsonb))",
     ),
 }
 
@@ -63,6 +66,14 @@ def test_the_migration_adds_the_dashboard_indexes_and_its_downgrade_drops_them(
 
             config = Config("alembic.ini")
             config.attributes["connection"] = connection
+            command.downgrade(config, "20261213_0073")
+            connection.commit()
+            assert _definitions(connection)["ix_context_payloads_summary_only_stop"] == (
+                "ON context_payloads USING btree (run_id) "
+                "WHERE (((summary ->> 'status'::text) = 'summary_only'::text) "
+                "AND (NOT (summary ? 'reviewable_lines'::text)))"
+            )
+
             command.downgrade(config, "20261109_0066")
             connection.commit()
             assert _definitions(connection)["ix_run_actions_postprocess_run_index"] == (
@@ -128,6 +139,49 @@ def test_saved_review_result_query_can_use_the_partial_index(portal_env: Env) ->
             assert "ix_run_actions_postprocess_run_index" in {
                 node.get("Index Name") for node in nodes
             }, nodes
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_summary_only_stop_queries_can_use_the_partial_index(portal_env: Env) -> None:
+    captured: list[tuple[str, Any]] = []
+
+    def capture(
+        _connection: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any
+    ) -> None:
+        if "context_payloads" in statement and "'true'::jsonb" in statement:
+            captured.append((statement, parameters))
+
+    async def exercise() -> None:
+        engine = portal_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        scope = AuthScope(42, (WS_A,))
+        try:
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                await SqlAlchemyPullRequestQueries(factory, scope=scope).list_pulls(
+                    REPO_A, state="open", cursor=None, limit=20
+                )
+                await SqlAlchemyRunRepository(factory, scope=scope).list_runs(
+                    status=None, repository=None, cursor=None, limit=20
+                )
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
+            assert len(captured) == 2
+            async with engine.connect() as connection:
+                await connection.exec_driver_sql("SET enable_seqscan = off")
+                for statement, parameters in captured:
+                    explained = await connection.exec_driver_sql(
+                        "EXPLAIN (FORMAT JSON) " + statement, parameters
+                    )
+                    nodes = [explained.scalar_one()[0]["Plan"]]
+                    for node in nodes:
+                        nodes.extend(node.get("Plans", []))
+                    assert "ix_context_payloads_summary_only_stop" in {
+                        node.get("Index Name") for node in nodes
+                    }, nodes
         finally:
             await engine.dispose()
 

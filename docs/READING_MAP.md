@@ -2,7 +2,8 @@
 
 Какой раздел открыть под задачу, чтобы не читать спеку целиком. Карта покрывает
 [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) (SD), [PIPELINE_SPEC.md](PIPELINE_SPEC.md) (PIPELINE) и
-[CONTEXT_AND_VERIFICATION_SPEC.md](CONTEXT_AND_VERIFICATION_SPEC.md) (CVS). Правило чтения —
+[CONTEXT_AND_VERIFICATION_SPEC.md](CONTEXT_AND_VERIFICATION_SPEC.md) (CVS), а также
+[INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md) (INC). Правило чтения —
 блок Context discipline в [AGENTS.md](../AGENTS.md).
 
 ## Как читать
@@ -21,6 +22,8 @@
 
 | Задача | Что открыть |
 | --- | --- |
+| Инкрементальный Run: активный прогон, scope дельты, coverage v2 и целостность | [INC §6.4](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#64-судьба-активного-run-при-synchronize-решение-доведение-до-публикации-и-снятие-противоречия-с-t15), [INC §6.5](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#65-определение-базы-разницы-diff-base-selection) |
+| Причины fallback, вердикт и QA инкремента | [INC §6.2](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#62-расширение-модели-данных-run-и-ddl-alembic), [INC §6.8](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#68-формирование-вердикта-check-run-и-агрегация-сохраняющихся-дефектов), [INC §6.9](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#69-сквозная-матрица-сценариев-для-регрессионного-тестирования-qa-qa-inc-01--qa-inc-31) |
 | Как устроен код сейчас: от вебхука до опубликованного ревью | [ARCHITECTURE.md](ARCHITECTURE.md), целевая раскладка — [SD §4](SYSTEM_DESIGN.md#4-c4--уровень-2-контейнеры) |
 | Добавить или изменить `error_code` | [PIPELINE §6](PIPELINE_SPEC.md#6-каталог-error_code), [PIPELINE §5](PIPELINE_SPEC.md#5-сбои-и-деградация) |
 | Новая фаза или `tool` в `run_actions`, правка трейса | [PIPELINE §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions), [SD §6.2](SYSTEM_DESIGN.md#62-прогон-быстрый-путь) |
@@ -31,7 +34,7 @@
 | Очередь: сообщение, consumer, топология | [SD §7](SYSTEM_DESIGN.md#7-очередь-rabbitmq), [PIPELINE §12](PIPELINE_SPEC.md#12-сообщения-очереди) |
 | Вызов GitHub API: токен, rate limit, сбои | [SD §8.3](SYSTEM_DESIGN.md#83-правила-работы-с-api), [PIPELINE §5.2](PIPELINE_SPEC.md#52-сбои-github) |
 | Новый метод порта или новый VCS-провайдер | [SD §8.1](SYSTEM_DESIGN.md#81-порт-vcsprovider-р-11), [CVS §9](CONTEXT_AND_VERIFICATION_SPEC.md#9-карта-diff-и-адаптеры-vcs) |
-| GitLab или Bitbucket | [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), [SD §8.5](SYSTEM_DESIGN.md#85-bitbucket-cloud-333), [CVS §9.5](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-целевой-контракт-отдельная-реализация), [PIPELINE §8.4](PIPELINE_SPEC.md#84-gitlab-mr-intake-169), [Bitbucket Cloud path (#333)](PIPELINE_SPEC.md#bitbucket-cloud-path-333) |
+| GitLab или Bitbucket | [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), [SD §8.5](SYSTEM_DESIGN.md#85-bitbucket-cloud-333), [CVS §9.5](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-профиль-координат-и-payload-97-171), [PIPELINE §8.4](PIPELINE_SPEC.md#84-gitlab-mr-intake-169), [Bitbucket Cloud path (#333)](PIPELINE_SPEC.md#bitbucket-cloud-path-333) |
 | Публикация ревью: идемпотентность, гонки, восстановление | [CVS §10](CONTEXT_AND_VERIFICATION_SPEC.md#10-write-back-неизменяемая-публикация-и-восстановление), [CVS §9.4](CONTEXT_AND_VERIFICATION_SPEC.md#94-github), [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107) |
 | Разрешение устаревших и исправленных review-тредов (VCS Thread Clean-up) | [CVS §10.2](CONTEXT_AND_VERIFICATION_SPEC.md#102-выполнение-и-гонки) |
 | Якорь находки, suggestion, карта diff | [CVS §9.3](CONTEXT_AND_VERIFICATION_SPEC.md#93-якорь-finding-диапазоны-и-suggestion), [CVS §9.2](CONTEXT_AND_VERIFICATION_SPEC.md#92-hunks-и-проход-по-строкам), [PIPELINE §10](PIPELINE_SPEC.md#10-якорь-находки-d6) |
@@ -45,6 +48,7 @@
 | Таблица, поле, миграция | [SD §11](SYSTEM_DESIGN.md#11-данные-согласование-с-erd-роли-6), [CVS §8.3](CONTEXT_AND_VERIFICATION_SPEC.md#83-хранилище-и-миграция) |
 | Вход и сессия | [SD §6.5](SYSTEM_DESIGN.md#65-вход-и-сессия-d4) |
 | GitHub App: установка и переустановка | [SD §6.9](SYSTEM_DESIGN.md#69-подключение-репозиториев-установка-github-app-d10) |
+| Удаление workspace и отвязка App | [ADR 0003](adr/0003-workspace-deletion.md), [SD §6.9](SYSTEM_DESIGN.md#69-подключение-репозиториев-установка-github-app-d10) |
 | Выбор модели LLM, OQ-2, аудит #178 | [SYSTEM_DESIGN_LLM_LOG.md](SYSTEM_DESIGN_LLM_LOG.md) |
 
 ## SYSTEM_DESIGN.md
@@ -59,7 +63,7 @@
 | [6. Потоки данных](SYSTEM_DESIGN.md#6-потоки-данных) | Как сценарий идёт от события до результата; открывать подраздел нужного сценария |
 | ↳ [6.1 Триггер (Р-10): два события в любом порядке](SYSTEM_DESIGN.md#61-триггер-р-10-два-события-в-любом-порядке) | Запуск ревью по двум событиям в любом порядке |
 | ↳ [6.2 Прогон: быстрый путь](SYSTEM_DESIGN.md#62-прогон-быстрый-путь) | Обычный прогон целиком |
-| ↳ [6.3 Схлопывание (Р-2): пуш во время прогона](SYSTEM_DESIGN.md#63-схлопывание-р-2-пуш-во-время-прогона) | Пуш во время активного прогона |
+| ↳ [6.3 Схлопывание и доведение до публикации (Р-2): пуш во время прогона](SYSTEM_DESIGN.md#63-схлопывание-и-доведение-до-публикации-р-2-пуш-во-время-прогона) | Пуш во время активного прогона |
 | ↳ [6.4 Состояния Run](SYSTEM_DESIGN.md#64-состояния-run) | Диаграмма состояний Run; переходы подробно — PIPELINE §1 |
 | ↳ [6.5 Вход и сессия (D4)](SYSTEM_DESIGN.md#65-вход-и-сессия-d4) | Логин и сессия |
 | ↳ [6.6 Чтение в UI и SSE](SYSTEM_DESIGN.md#66-чтение-в-ui-и-sse) | Как UI читает Run, SSE |
@@ -106,7 +110,7 @@
 
 | Раздел | Когда открывать |
 | --- | --- |
-| [1. Состояния и переходы](PIPELINE_SPEC.md#1-состояния-и-переходы) | Новое состояние или переход, происхождение Run |
+| [1. Состояния и переходы](PIPELINE_SPEC.md#1-состояния-и-переходы) | Новое состояние или переход, происхождение Run, очищенный прогон (`dataPurged`) |
 | [2. Фазы внутри running и трейс run_actions](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions) | Фазы и `tool` в `run_actions`, тексты причин; `###` нет — по ориентирам |
 | ↳ ориентир `Что делает` | Таблица фаз: `tool`, состояние, исполнитель, checkpoint |
 | ↳ ориентир `Порядок попытки текущего worker` | Порядок шагов попытки текущего worker |
@@ -180,7 +184,7 @@
 | ↳ [9.2. Hunks и проход по строкам](CONTEXT_AND_VERIFICATION_SPEC.md#92-hunks-и-проход-по-строкам) | Hunks и проход по строкам |
 | ↳ [9.3. Якорь finding, диапазоны и suggestion](CONTEXT_AND_VERIFICATION_SPEC.md#93-якорь-finding-диапазоны-и-suggestion) | Якорь finding, диапазоны, suggestion |
 | ↳ [9.4. GitHub](CONTEXT_AND_VERIFICATION_SPEC.md#94-github) | Публикация на GitHub |
-| ↳ [9.5. GitLab: целевой контракт, отдельная реализация](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-целевой-контракт-отдельная-реализация) | GitLab: целевой контракт |
+| ↳ [9.5. GitLab: профиль координат и payload (#97, #171)](CONTEXT_AND_VERIFICATION_SPEC.md#95-gitlab-профиль-координат-и-payload-97-171) | GitLab: профиль координат и payload; LEFT и receipts (#107) — целевые |
 | [10. Write-back: неизменяемая публикация и восстановление](CONTEXT_AND_VERIFICATION_SPEC.md#10-write-back-неизменяемая-публикация-и-восстановление) | Публикация; открывать подраздел по теме |
 | ↳ [10.1. Payload и идентичность](CONTEXT_AND_VERIFICATION_SPEC.md#101-payload-и-идентичность) | Canonical JSON и идентичность публикации |
 | ↳ [10.2. Выполнение и гонки](CONTEXT_AND_VERIFICATION_SPEC.md#102-выполнение-и-гонки) | Lease публикации, проверки перед POST, гонки, разрешение review-тредов |
@@ -190,11 +194,28 @@
 | [11. Приёмочные сценарии и оценка качества](CONTEXT_AND_VERIFICATION_SPEC.md#11-приёмочные-сценарии-и-оценка-качества) | Приёмочные сценарии и оценка качества |
 | [12. Согласование контрактов и порядок внедрения](CONTEXT_AND_VERIFICATION_SPEC.md#12-согласование-контрактов-и-порядок-внедрения) | Что спека меняет в существующих контрактах, порядок внедрения |
 
+## Инкрементальное ревью и лимиты
+
+[`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md) превышает 80 КБ. Перед чтением выполните `grep -n '^## ' docs/INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`, затем `grep -n '^### ' docs/INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md` и откройте только нужный подраздел:
+
+| Раздел | Содержание |
+| --- | --- |
+| §1 | Область, терминология и инварианты |
+| §2 | Fingerprint и смещения строк |
+| §3 | Подавление дубликатов |
+| §4 | Устаревшие и решённые треды |
+| §5 | QA части 1 |
+| §6.1–§6.3 | Концепция, DDL и переходы Run |
+| §6.4 | Активный Run, закреплённая голова, scope дельты, coverage v2 и ошибка целостности |
+| §6.5 | Выбор и проверка пригодности базы |
+| §6.6–§6.7 | Развилки и вход модели |
+| §6.8–§6.9 | Вердикт, coverage и QA-INC |
+| §7 | Лимиты и квоты |
+
 ## Остальные файлы
 
 - Больше 80 КБ на 07.11.2026, карты нет, сразу `grep -n '^## '`: [CICD.md](CICD.md),
   [SECRETS.md](SECRETS.md), [RULES_FORMAT_SPEC.md](RULES_FORMAT_SPEC.md),
-  [INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md),
   [TEST_PLAN.md](TEST_PLAN.md), [RULES_MD_TEST_REPORT.md](test-plan/RULES_MD_TEST_REPORT.md),
   [ADR 0002](adr/0002-billing-monetization.md).
 - Журнал выбора LLM и аудит #178, вынесенные из SD §15:

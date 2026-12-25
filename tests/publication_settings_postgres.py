@@ -1,4 +1,8 @@
-"""Shared setup for publication settings PostgreSQL tests."""
+"""Shared setup for publication settings PostgreSQL tests.
+
+``_settings`` writes repository A's live publication pair, the one a new run pins at its
+creation; a test changes it between the steps of a run (#387).
+"""
 
 from __future__ import annotations
 
@@ -12,7 +16,7 @@ from app.modules.reviews.application.try_enqueue_webhook_run import (
     RunInsertCandidate,
 )
 from app.modules.reviews.infrastructure.webhook_runs import SqlAlchemyWebhookRunStore
-from tests.portal_postgres import NOW, PR_NEW, RUN_ATTEMPTED
+from tests.portal_postgres import NOW, PR_NEW, REPO_A, RUN_ATTEMPTED
 
 
 async def _ready(factory: async_sessionmaker[AsyncSession]) -> None:
@@ -33,3 +37,14 @@ async def _insert(session: AsyncSession) -> UUID:
     message = await store.insert_webhook_run(candidate, NOW)
     assert isinstance(message, PendingRunMessage)
     return message.run_id
+
+
+async def _settings(factory: async_sessionmaker[AsyncSession], threshold: str, cap: int) -> None:
+    async with factory.begin() as session:
+        await session.execute(
+            text(
+                "UPDATE repositories SET severity_threshold=:threshold, "
+                "max_comments=:cap WHERE id=:repo"
+            ),
+            {"threshold": threshold, "cap": cap, "repo": REPO_A},
+        )

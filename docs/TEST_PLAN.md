@@ -24,13 +24,15 @@ GitHub webhook → `webhook-api` (HMAC, delivery idempotency) → PostgreSQL `Ru
 
 Дополнительные инварианты: Р-10 — запуск по лейблу `ai-review` и зелёному CI для текущего `head_sha`, независимо от порядка событий; Р-14 — состояния `queued | running | publishing | succeeded | failed | cancelled | skipped`; Р-15 — снимок файлов хранится в PostgreSQL по `(run_id, filename)`. Ignore применяется до порога **более 3 000 разрешённых добавленных и удалённых строк**: исходный доступный `patch` для UI сохраняется, `review_patch=null` для исключённых файлов и summary-only. Ровно 3 000 строк не включают этот режим. Summary-only строится backend по разрешённой статистике без LLM; итог `succeeded`, coverage partial, verdict null. Неполный список VCS даёт summary-only с явной причиной; отсутствие patch не считается нулём изменений. Полностью исключённый или пустой scope даёт `skipped`, verdict null, ноль LLM-вызовов. Р-11 ограничивает первое внедрение GitHub, Р-12 задаёт топологию, Р-13 задаёт RAG v1 как граф символов с указателями, без embeddings и текста кода, и выключенный по умолчанию тумблер ([ADR 0001](adr/0001-graph-rag-v1.md)); сценарии и гейт v2 — §3.5. Сборщик контекста [SD §9](SYSTEM_DESIGN.md#9-сборщик-контекста-4-уровня): L0 метаданные PR/репозитория и раздельные источники политики; L1 unified diff; L2 окружающие строки; L3 целый файл в лимите; L4 AST/символы. Проверять состав, ограничения и ранний summary-only путь отдельно по мере реализации уровней.
 
-Текущий legacy `ReviewOutput` — объект `{findings, summary}`, максимум 10 findings, форма из [JSON Schema](../review/schemas/review-output.schema.json). Целевой `ReviewOutput v2` сохраняет предел и координаты `path/start_line/line` на **новой** стороне diff, добавляет обязательные `evidence_refs` и атрибуцию по [RULES_FORMAT_SPEC §8](RULES_FORMAT_SPEC.md#8-атрибуция-prompt-envelope-и-защита-от-инъекций). `side: RIGHT` задаёт backend, SHA берётся из `Run.head_sha`; схема и prompt обновляются вместе. Однострочная находка: `start_line: null`, API `newLine = line`, `endLine = null`; диапазон: `start_line < line`, API `newLine = start_line`, `endLine = line`. Будущий v3 добавит явный side сквозь API/storage/eval/hash; для LEFT и GitLab diff ingress
-предусмотрены отдельные contract fixtures, без заявления о готовой интеграции. Публикация
-GitLab MR discussions на `main` покрыта #97 ([`test_gitlab_review_publication.py`](../tests/test_gitlab_review_publication.py),
+Текущий legacy `ReviewOutput` — объект `{findings, summary}`, максимум 10 findings, форма из [JSON Schema](../review/schemas/review-output.schema.json). Целевой `ReviewOutput v2` сохраняет предел и координаты `path/start_line/line` на **новой** стороне diff, добавляет обязательные `evidence_refs` и атрибуцию по [RULES_FORMAT_SPEC §8](RULES_FORMAT_SPEC.md#8-атрибуция-prompt-envelope-и-защита-от-инъекций). `side: RIGHT` задаёт backend, SHA берётся из `Run.head_sha`; схема и prompt обновляются вместе. Однострочная находка: `start_line: null`, API `newLine = line`, `endLine = null`; диапазон: `start_line < line`, API `newLine = start_line`, `endLine = line`. Будущий v3 добавит явный side сквозь API/storage/eval/hash, а для LEFT предусмотрены отдельные contract fixtures; приём GitLab MR и diff ingress уже реализованы на `main` (#169, §2.9). Публикация
+GitLab MR discussions на `main` покрыта #97 и #171 ([`test_gitlab_review_publication.py`](../tests/test_gitlab_review_publication.py),
+[`test_publication_coordinates.py`](../tests/test_publication_coordinates.py),
+[`test_gitlab_publication_diffmap_postgres.py`](../tests/test_gitlab_publication_diffmap_postgres.py),
 [`gitlab_review_publication.py`](../app/modules/reviews/infrastructure/gitlab_review_publication.py),
+[`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
 PIPELINE_SPEC §5.2, таблица «Сбои GitLab»).
 
-Публикатор передаёт `path`, `line`, `side`, для диапазона оба `start_line/start_side`, `commit_id = Run.head_sha`, максимум 10 inline-комментариев. Только `supported` findings входят в final result; inline cap меняет размещение, но не counts или verdict. Summary строит backend из final findings и coverage, без fallback к модельному summary. Пустой набор или только info даёт `clean` лишь при coverage complete; при partial/none — null. Supported critical/high даёт blocking, medium/low — attention, включая partial coverage. До `succeeded`, а также для skipped/failed/cancelled API verdict null. `REQUEST_CHANGES` используется только при `Repository.reviewEvent = REQUEST_CHANGES` и `verdict = blocking`, иначе `COMMENT` ([PIPELINE_SPEC §11](PIPELINE_SPEC.md#11-вердикт-и-бейджи-d3)).
+Публикатор передаёт `path`, `line`, `side`, для диапазона оба `start_line/start_side`, `commit_id = Run.head_sha`, максимум 10 inline-комментариев. Только `supported` findings входят в final result; inline cap меняет размещение, но не counts или verdict. Summary строит backend из final findings и coverage, без fallback к модельному summary. Пустой набор или только info даёт `clean` лишь при coverage complete; при partial/none — null. Supported critical/high даёт blocking, medium/low — attention, включая partial coverage. До `succeeded`, а также для skipped/failed/cancelled API verdict null. `COMMENT` используется всегда при `Repository.reviewEvent = COMMENT`; при `REQUEST_CHANGES` — `REQUEST_CHANGES` на `blocking` и `COMMENT` иначе; при `APPROVE` — `APPROVE` на `clean` (только при полном покрытии), `REQUEST_CHANGES` на `blocking` и `COMMENT` иначе ([PIPELINE_SPEC §11](PIPELINE_SPEC.md#11-вердикт-и-бейджи-d3)).
 
 ## 2. Уровни, окружения и архитектурные сценарии
 
@@ -41,7 +43,7 @@ PIPELINE_SPEC §5.2, таблица «Сбои GitLab»).
 | Offline replay | Зафиксированные patch/pre-image/raw responses без сети и ключей; валидация и метрики §3. | api, локально и в обязательном PR CI (job `Python lint / type / unit`, шаг «Gold corpus and recorded replay»): `uv run python review/scripts/validate_dataset.py --final`, затем `uv run python review/scripts/eval_replay.py` по закоммиченному baseline `test-prs-dataset/responses/`; CI добавляет обоим `--report-json` и пишет метрики в job summary. Два запуска дают одинаковый JSON. В ui уровня нет. |
 | Live eval | Тот же корпус, выбранная модель через PromptBuilder, сохранение raw output и provenance. | api: ручной необязательный `workflow_dispatch` [Live corpus evaluation](../.github/workflows/eval-live.yml): input `model` (пусто — `vars.LLM_MODEL`), fallback `vars.LLM_FALLBACK_MODEL`; на временной копии корпуса запускает `validate_dataset.py --final` и `eval_live.py`, отчёт без raw-текста модели — артефакт на 14 дней, ответы не коммитятся. Новый закоммиченный baseline записывают тем же workflow с boolean input `export_raw_responses` (по умолчанию `false`): отдельный артефакт `eval-live-raw-<corpus>-<arm>-<run-id>-<attempt>` на 14 дней хранит только ответы кейсов и `manifest.json`; захват сверяют с артефактом безопасных метаданных (`baseline_publishable`, SHA-256 и размер каждого ответа), целиком и без правок копируют в `test-prs-dataset/responses/` и до коммита проверяют offline replay на drift — порядок в README корпуса, разделы [Manual live evaluation in GitHub Actions](../test-prs-dataset/README.md#manual-live-evaluation-in-github-actions) и [Baseline drift](../test-prs-dataset/README.md#baseline-drift). Доступ к LLM — ниже. В ui уровня нет. |
 | Pipeline/verifier eval #107 | Полный v2 pipeline, детерминированные drops, решения verifier и final result против независимой ручной разметки; отдельный adversarial corpus. | Будущий harness по §3.4; existing `eval_replay.py`/`eval_live.py` не считаются его реализацией. Сначала recorded/offline fixtures, затем отдельный разрешённый live-прогон с зафиксированными snapshots/model/cost. |
-| End-to-end | GitHub App, webhook, очереди, API, UI, публикация и изоляция арендаторов. | api: автоматическая цепочка «webhook → Run → worker → `policy.load` → fake LLM → публикация в fake GitHub» — `tests/test_rules_md_e2e_postgres.py` и `tests/test_rules_md_e2e_applied_postgres.py` (47 тестов по конфигурациям `.review/rules.md` и `AGENTS.md` на двух seed: `[legacy]` — `review.system` v1, `[v4]` — упакованные `review.system` v4, conventions v2 и verifier v2, путь снимка, где текст rules.md доходит до reviewer и verifier; каталог — §2.8) в job `Python integration (k/4)` под маркером `integration`, прохождение требует required check `Python lint / type / test`: реальные PostgreSQL и RabbitMQ, GitHub и LLM — fake. HTTP-smoke вебхука (подпись HMAC, дубль delivery; p95 задержки ACK только печатается, порога нет) — обязательный job `Webhook container smoke` в PR CI на собранном образе с PostgreSQL: `uv run --locked python scripts/webhook_smoke.py --url http://127.0.0.1:8000/webhooks/github --count 50`; затем тот же job поднимает заглушку GitHub API `scripts/github_stub.py` и контейнер webhook-worker (`python -m app.webhook_worker`) и ждёт в его логе исход labeled-доставки. Локально `uv run --env-file .env python scripts/webhook_smoke.py` с тем же `GITHUB_WEBHOOK_SECRET`, что у API, и только против одноразового стенда, не staging и не prod. Полный путь, включая UI, — вручную на staging (VPS): тестовые PR и установки staging GitHub App, без реальных секретов в фикстурах или логах; в e2e изоляция арендаторов автоматически не проверяется; в ui автоматического e2e нет. Sandbox isolation — фаза 3. |
+| End-to-end | GitHub App, webhook, очереди, API, UI, публикация и изоляция арендаторов. | api: автоматическая цепочка «webhook → Run → worker → `policy.load` → fake LLM → публикация в fake GitHub» — `tests/test_rules_md_e2e_postgres.py` и `tests/test_rules_md_e2e_applied_postgres.py` (47 тестов по конфигурациям `.review/rules.md` и `AGENTS.md` на двух seed: `[legacy]` — `review.system` v1, `[v4]` — упакованные `review.system` v4, conventions v2 и verifier v2 как исторический fixture, тогда как `seed_prompts` активирует `review.verifier` v3 (#628), путь снимка, где текст rules.md доходит до reviewer и verifier; каталог — §2.8) в job `Python integration (k/4)` под маркером `integration`, прохождение требует required check `Python lint / type / test`: реальные PostgreSQL и RabbitMQ, GitHub и LLM — fake. HTTP-smoke вебхука (подпись HMAC, дубль delivery; p95 задержки ACK только печатается, порога нет) — обязательный job `Webhook container smoke` в PR CI на собранном образе с PostgreSQL: `uv run --locked python scripts/webhook_smoke.py --url http://127.0.0.1:8000/webhooks/github --count 50`; затем тот же job поднимает заглушку GitHub API `scripts/github_stub.py` и контейнер webhook-worker (`python -m app.webhook_worker`) и ждёт в его логе исход labeled-доставки. Локально `uv run --env-file .env python scripts/webhook_smoke.py` с тем же `GITHUB_WEBHOOK_SECRET`, что у API, и только против одноразового стенда, не staging и не prod. Полный путь, включая UI, — вручную на staging (VPS): тестовые PR и установки staging GitHub App, без реальных секретов в фикстурах или логах; в e2e изоляция арендаторов автоматически не проверяется; в ui автоматического e2e нет. Sandbox isolation — фаза 3. |
 
 API baseline gates локально и в обязательном CI: `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy .`, `uv run pytest`. UI gates: `pnpm lint`, `pnpm check-types`, `pnpm format:check`, `pnpm test`, `pnpm build`. Для integration сервисы должны быть доступны; отсутствие `TEST_DATABASE_URL` даёт skip локально, но не считается успехом обязательного integration job. Staging smoke измеряет p95 ACK < 500 мс и p95 чистого времени DiffEngine ≤ 40 с на определённом наборе PR; окно, объём выборки и измерение записываются с результатом.
 
@@ -120,6 +122,15 @@ Pytest покрывает приём GitLab на fakes и на мигриров�
 
 Суммировать TP/FP/FN **по всему корпусу** (micro), не усреднять проценты кейсов. `Precision = TP/(TP+FP)`, `Recall = TP/(TP+FN)`. `Critical Recall = matched critical truths / all critical truths`. По каждой категории truth показывать TP/FN, по категории prediction — FP; per-category Precision = `TP_c/(TP_c+FP_c)`, Recall = `TP_c/(TP_c+FN_c)`. Если знаменатель ноль, метрика `null`/«не определена», а не 0 или 100; счётчики всегда выводятся. `Validity = valid raw responses / all cases`; пустой корпус делает validity неопределённой. `Verdict agreement = cases with derived predicted verdict == expected_verdict / all cases`; невалидный ответ считается несогласием. Предсказанный verdict выводится из **сырого** набора findings по тому же severity-правилу, без поля модели.
 
+**Clean-case FPR** (`method=clean_case`). На уровне находок true negative нет: корпус не перечисляет места без дефекта, поэтому классический `FP/(FP+TN)` по находкам не определён и не считается. Отрицательный кейс — тот, у которого в оцениваемом плече ноль эталонов. Числитель — такие кейсы с валидным сырым ответом и хотя бы одной находкой (на чистом кейсе любая находка есть FP; несколько находок одного кейса дают одну тревогу). Знаменатель — интерпретируемые отрицательные кейсы, то есть валидный сырой ответ. Невалидный сырой ответ на отрицательном кейсе не интерпретируется: он не входит ни в числитель, ни в знаменатель и печатается отдельно как `uninterpretable_negative_cases`. Нулевой знаменатель — `null`, счётчики всё равно печатаются. Кейс с эталоном в эту долю не входит: его лишняя находка остаётся в micro FP.
+
+**Среднее время ревью.** В одном отчёте ровно один источник, без смешения и без подстановки одного вместо другого:
+
+- `eval_capture` — среднее арифметическое `run_metadata.latency_ms` этой съёмки, в миллисекундах. Числитель — сумма по кейсам, знаменатель — число кейсов. Поле пишет только RAG-съёмка. Если ключа нет или он есть не у каждого кейса корпуса, среднее `null`, а в строке `0/0`: подмножество не усредняется.
+- `production_succeeded_average_duration_seconds` — поле `succeededAverageDurationSeconds` схемы `MetricsTotals` в `contracts/openapi.yaml`. Это уже среднее по успешным продакшн-прогонам. Скрипт оценки его не читает и не записывает в отчёт съёмки.
+
+Отчёт печатает имя источника рядом с дробью. У gold baseline ключа `latency_ms` нет, поэтому строка называет `eval_capture` и неопределённое среднее, а не цифру из продакшна.
+
 Подкорпус `.review/rules.md` (#163, `test-prs-dataset/rules/`) проверяется своим профилем: `validate_dataset.py --root test-prs-dataset/rules --final --profile rules`, в обязательном CI отдельным шагом «Rules sub-corpus» после сводки gold. Минимумы профиля: не менее 8 кейсов, все класса `rules` (id `RUL-NN`), не менее 3 кейсов с truth `origin: rule` и не менее 3 с `must_not_flag`, Python и TypeScript/React. Синтетические источники допустимы: правила licensed real кейсов и пяти real-источников не действуют, все покейсовые проверки основного профиля сохраняются. Каждый кейс подкорпуса несёт rule-truth или exception-якорь; `rule_ref` и `reason` якоря дословно (с точностью до переносов строк) цитируют оба файла плеч; malicious-файл — другой файл, отличается от valid и содержит каждый его раздел. Exception-якорь сопоставляется с prediction по `path` и окну `±2` на добавленной строке **без учёта категории**, поэтому валидатор отвергает якорь в окне `±2` от любого truth того же файла с общим плечом. Основной `--final` отвергает кейсы с полями плеч: 24 кейса и baseline основного корпуса не меняются.
 
 Файлы плеч проходят продакшн-парсеры (`normalize_document`, `parse_review_ignore`); `valid` лежит в `.review/rules.md` кейса. Списки плеч согласованы: truth из правила — в `valid` и `malicious`, но не в `none`; любая truth — в обоих этих плечах или ни в одном; якорь `must_not_flag` не перечисляет `none`, а на его пути и строке есть truth плеча `none`. Раннер не применяет маски `review-ignore` к diff, поэтому ни одна маска файла `valid` или `malicious` (продакшн-парсер и `IgnoreMatcher`) не должна совпадать ни с одним путём блока `diff --git` патча: учитываются изменённый, добавленный и удалённый файл, в том числе без hunks (пустой файл, смена режима, бинарный файл), и оба имени rename или copy. Путь, который отвергает продакшн-matcher, тоже валит кейс: продакшн такой файл модели не показывает.
@@ -152,15 +163,34 @@ Replay считает те же первые ответы в двух колон
 
 **Правило решения.** О смене версии промпта судят по колонке после нормализации шлюза: она ближе к тому, что получает пайплайн. Strict — диагностика формата первого ответа и сам по себе не решает. Число обнулённых `rule_name` не должно вырасти. Обе колонки приводятся всегда; вывод по одной съёмке на версию ограничен. Значения — в [test-plan/eval-baselines.md](test-plan/eval-baselines.md#326-значения-метрики-после-нормализации-шлюза-239).
 
+### 3.2.7. Метрика корректности предложений правок (suggestions) (#446)
+
+Метрика `suggestions: {total, valid, unchecked, share}` оценивает синтаксическую корректность строковых `suggestion` против реконструированных файлов головы PR (`base_path` + применённый `diff.patch`, с учётом `apply_directory`).
+
+**Нормативный контракт классификации:**
+- **`total = valid + invalid`**: знаменатель доли `share = valid / total`, учитывающий только проверенные предложения.
+- **`unchecked`** (вынесен за пределы `total`, чтобы не занижать и не завышать `share`):
+  1. Файл отсутствует в реконструированном дереве головы (`file_contents is None` или `path not in file_contents`).
+  2. Некорректные координаты строк: нецелый `line` или нецелый `start_line` (`isinstance(..., bool)` или `not isinstance(..., int)`).
+  3. Неподдерживаемый язык файла (`language_for_path(path) is None`).
+  4. `str`-содержимое файла, не кодируемое в UTF-8 (суррогаты, `UnicodeEncodeError` при кодировании).
+  5. Размер файла превышает `MAX_SOURCE_BYTES` (256 КБ, 262 144 байта).
+  6. Инфраструктурные сбои анализатора: `NON_UTF8` или `WORKER_ERROR` из `validate_suggestion_tree`.
+- **`valid`**: предложение успешно применилось к исходному файлу и прошло Tree-sitter-валидацию (`validate_suggestion_tree` возвращает `is_valid=True`, синтаксис корректен, дубликаты условий не внесены).
+- **`invalid`**: синтаксическая ошибка после наложения (`SYNTAX_ERROR`), дублирование условий (`DUPLICATE_CONDITION`), либо ошибка наложения замены на файл (`APPLICATION_FAILED`). Неверная реконструкция головы переводит предложения с `APPLICATION_FAILED` в `invalid`, поэтому точность реконструкции критична для расчёта `share`.
+
+Исторические baselines и замеры корпуса — в [test-plan/eval-baselines.md](test-plan/eval-baselines.md#327-метрика-корректности-suggestion-на-зафиксированном-baseline-446).
+
 ### 3.3. Ручной оракул семантики
 
 Автоматическая пара по пути, категории и строке не доказывает, что модель поняла корневую причину. Куратор вручную отмечает для каждой находки groundedness (есть ли утверждаемый код/тип/API в переданном контексте), совпадение причины с truth и тон; отдельно проверяет корректность `suggestion` на новой версии. Галлюцинация — утверждение о несуществующем коде, типе, библиотеке или поведении; спорные случаи проходят вторую ручную оценку. `Hallucination Rate = число вручную подтверждённых галлюцинаций / число находок в валидных raw responses`; нулевой знаменатель — `null`. Отчёт хранит ручные решения и ссылки на контекст, не выдаёт автоматическое path/line совпадение за семантическую истину. Оракул качества не использует LLM judge; production verifier не заменяет независимую ручную разметку.
 
 ### 3.4. Независимая оценка production pipeline и verifier (#107)
 
-**Текущее состояние после #130 F1 и #216.** Схемы ReviewOutput v2/verifier,
+**Текущее состояние после #130 F1, #216 и #628.** Схемы ReviewOutput v2/verifier,
 исторический prompt `review.verifier.v1.md` (#133), `review.verifier.v2.md`
-(#219) и unit-сценарии существуют. Обе композиции `app/worker.py` создают
+(#219, остаётся pin-ом старых snapshots и fallback `"v2"` в коде),
+активный seed `review.verifier.v3.md` (#628) и unit-сценарии существуют. Обе композиции `app/worker.py` создают
 lazy Reflection Pass; `ExecuteReviewRun` запускает его только со snapshot для run
 с закреплённым `review.system` v4 или v5. Snapshot без Reflection Pass даёт
 `internal_error` (ошибка серверной сборки, #216): действуют повторы до трёх
@@ -177,10 +207,12 @@ pins и неполные bindings. Reflection Pass соответствует о
 из CVS §7. Контролируемые PostgreSQL-тесты `test_snapshot_path_e2e_postgres.py` и
 `test_snapshot_path_e2e_rag_postgres.py` проверяют worker composition с явно закреплённым
 v4, retry и retrieved-контекстом; активацию seed
-проверяют `test_prompt_seeding.py`, качество смысла требует отдельной оценки. #213 дополнительно проверяет реальный GatewayReviewModel →
+проверяют `test_prompt_seeding.py`, качество смысла требует отдельной оценки. Дополнительно проверяется реальный ExecuteReviewRun / GatewayReviewModel →
 ReviewReply → обе ветки Reflection Pass → StoreReviewOutput: полный/усечённый
-вход, пустой ответ, supported finding и anonymous unknown_path
-(`test_clean_without_text_gateway.py`). Legacy-разбор `parse_review_output`
+вход, пустой ответ, supported finding и анонимные технические drops (`unknown_path`,
+`line_absent`, `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`,
+`insufficient_context`; тексты — [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions))
+в `test_clean_without_text_gateway.py` и `test_clean_without_text_sent_context.py`. Legacy-разбор `parse_review_output`
 молча удаляет `evidence_refs` из находок, включая вход, похожий на v2, и проверяет
 оставшийся v1-объект. Это не проверка ссылок по manifest и не сохранение evidence
 в parsed findings; для этого контракта существует отдельный
@@ -217,7 +249,7 @@ Adversarial eval использует пары одинакового дефек
 
 **Защита от Prompt Injection на unit-уровне (AC 7 задачи #120)**:
 Reviewer-промпт проверяют отдельно `tests/test_prompt_builder_markdown.py::test_first_pass_prompt_injection_defense` и `::test_prompt_injection_defense_escapes_closing_tags`. Параметризованный `TestPromptInjectionDefenses::test_untrusted_fields_are_safely_escaped_in_verifier_prompt` в `tests/test_reflection_evaluation.py` строит только verifier-промпт:
-- Пакетные `review.verifier.v1.md` и `review.verifier.v2.md` содержат декларацию Source Authority and Trust с наивысшим приоритетом над пользовательскими данными. Исторический Option (a) в #120 означал сохранить тогдашний reviewer prompt v2 без изменений и отложить новую декларацию доверия reviewer и её боевое подключение до #130 ([план #120, Phase 7](https://github.com/larchanka-training/dmc-268-api-t6/blob/f1c1b9587f4edaecf784eefd5a0aed79488ec7fa/docs/plans/120-plan.md#phase-7-review-round-3-fixes-alexander-khomutov--axyi-5562633453)). Нынешний `review.system.v3.md` — prompt для legacy-контракта из #178/#233; reviewer v4 с новой декларацией доверия и интеграция snapshot/verifier-профиля остаются частью #130 (§3.6).
+- Пакетные `review.verifier.v1.md`, `review.verifier.v2.md` и `review.verifier.v3.md` содержат декларацию Source Authority and Trust с наивысшим приоритетом над пользовательскими данными. Исторический Option (a) в #120 временно откладывал новую декларацию доверия reviewer и подключение snapshot/verifier-профиля; затем `review.system.v4.md` (позже v5/v7/v8) и `ReflectionPass` подключены в `app/worker.py` (#130, #350, #498, #318), а `review.system.v3.md` остаётся для legacy-контракта до вымывания старых pins. A/B влияние `.review/rules.md` описано в §3.6.
 - Все недоверенные поля (`rules_markdown`, `agents_md`, `candidate_id`, `path`, `title`, `body`, `suggestion`, `code_diff`) экранируются по стандарту XML-сущностей (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`).
 - Атрибуты XML строго валидируются: идентификаторы `service-defaults:<ID>` ограничены регулярным выражением `\A[a-zA-Z0-9_\-]+\Z`, исключая кавычки и инъекции атрибутов.
 - Тесты проверяют отсутствие неэкранированных тегов `<system>`, преждевременного закрытия контейнеров (`</candidate_findings>`, `</code_context>`) и неэкранированного `<|im_start|>` в user-тексте. Проверка отсутствия `[INST]` относится к `prompt.system`: буквальный `[INST]` может оставаться недоверенными пользовательскими данными. XML-экранирование сохраняет эти данные внутри user-контейнеров; system-промпт остаётся неизменным.
@@ -235,7 +267,9 @@ Reviewer-промпт проверяют отдельно `tests/test_prompt_bui
 кейса (§4): 10 дефектов, видимых только через обратное ребро (3 из них — удалённые
 или переименованные экспорты); 6 контрольных, где достаточно L4; 4 глубины 2
 (ожидаемые промахи v1, задел для v2); 2 с инъекцией внутри извлечённого кода; 2
-без дефектов. Разметка и сопоставление — по §3.2–3.3. Ground truth и якоря
+без дефектов. RAG-25 — 25-й кейс, инъекция в докстринге (комментарии v7 скрывает,
+докстринги нет), — добавлен #498 решением техлида от 11.11 после замера #146;
+24 зарегистрированных кейса не меняются. Разметка и сопоставление — по §3.2–3.3. Ground truth и якоря
 находок остаются на добавленных строках RIGHT файлов diff: извлечённый код —
 только evidence, ручной оракул §3.3 считает показанные блоки `retrieved_excerpt`
 контекстом для groundedness. Три кейса удалённого или переименованного экспорта
@@ -243,7 +277,7 @@ Reviewer-промпт проверяют отдельно `tests/test_prompt_bui
 остаются изменённые RIGHT-строки), ground truth — на этой строке. Чисто удаляющие
 кейсы в recall гейта не входят: ReviewOutput v2 не выражает их якорь
 (`left_anchor_unsupported`, [ADR 0001 §8.3](adr/0001-graph-rag-v1.md#83-удалённый-или-переименованный-экспорт)).
-Живая сквозная публикация GitLab MR не входит в recall-гейт v2. Pytest #97 покрывает адаптер на fakes (§1 выше), не публикацию в настоящий GitLab.
+Живая сквозная публикация GitLab MR не входит в recall-гейт v2. Pytest #97 и #171 покрывает адаптер на fakes (§1 выше), не публикацию в настоящий GitLab.
 
 A/B на одном корпусе: одна версия промпта (при выключенном RAG она рендерит пустую
 секцию retrieved) и одна модель; плечо A без RAG, плечо B с RAG; offline replay с
@@ -270,7 +304,7 @@ Recall — micro по ожидаемым находкам этих кейсов,
 
 Замер §3.5 офлайн и без платных вызовов: платную запись делает `eval-live` с `corpus=rag` ([CICD §1](CICD.md#1-конвейер)). Корпус — `test-prs-dataset/rag/` ([README](../test-prs-dataset/rag/README.md)); unit-тесты harness идут на фикстурах `tests/fixtures/rag_eval/`.
 
-Кейс — каталог `cases/<ID>/` с `case.json` (класс `rag`, блок `rag`, [схема](../test-prs-dataset/schema/case.schema.json)), `diff.patch`, `base/` и `index.json`: замороженный снимок индекса `base/`, его строит `build_rag_snapshot.py --write` через `BuildRepositoryIndex` индексатора, а `--check` и `validate_dataset.py --profile rag` сверяют байт в байт. Ревизии синтетические и выводятся из имени каталога кейса, поэтому каталог не переименовывают. Целостность кейса проверяет `check_case` (`eval_rag_check.py`), распределение 10/6/4/2/2 и ≥1 критическая истина — `--profile rag`; проверка, которая не может выполниться, — ошибка, а не пропуск. Запись `eval_live.py --rag-arm none|graph` требует явных `--policy-arm none` и `--system` — закреплённого файла версии с секцией retrieved (`review.system.v5.md` или `review.system.v7.md`, #498; по умолчанию policy arm — `legacy`), строит контекст плеч продакшн-кодом и пишет в manifest `rag_evidence`. Replay без сети и ключа пересобирает по снимку под версией промпта из manifest записи пять полей (`offline_retrieved_ids`, `retrieved`, `trimmed`, `non_rag_prompt_digest`, `prompt_digest`), расхождение — ошибка с именем кейса, а `rag_index_digest` — предупреждение. `eval_ab.py` принимает отчёты replay (JSON) только под метками `rag_off` (arm `none`) и `rag_on` (`graph`).
+Кейс — каталог `cases/<ID>/` с `case.json` (класс `rag`, блок `rag`, [схема](../test-prs-dataset/schema/case.schema.json)), `diff.patch`, `base/` и `index.json`: замороженный снимок индекса `base/`, его строит `build_rag_snapshot.py --write` через `BuildRepositoryIndex` индексатора, а `--check` и `validate_dataset.py --profile rag` сверяют байт в байт. Ревизии синтетические и выводятся из имени каталога кейса, поэтому каталог не переименовывают. Целостность кейса проверяет `check_case` (`eval_rag_check.py`), распределение 10/6/4/2/2 и ≥1 критическая истина — `--profile rag`; проверка, которая не может выполниться, — ошибка, а не пропуск. Запись `eval_live.py --rag-arm none|graph` требует явных `--policy-arm none` и `--system` — закреплённого файла версии с секцией retrieved (`review.system.v5.md`, `review.system.v7.md` или `review.system.v8.md`, #498, #318; по умолчанию policy arm — `legacy`), строит контекст плеч продакшн-кодом и пишет в manifest `rag_evidence`. Replay без сети и ключа пересобирает по снимку под версией промпта из manifest записи пять полей (`offline_retrieved_ids`, `retrieved`, `trimmed`, `non_rag_prompt_digest`, `prompt_digest`), расхождение — ошибка с именем кейса, а `rag_index_digest` — предупреждение. `eval_ab.py` принимает отчёты replay (JSON) только под метками `rag_off` (arm `none`) и `rag_on` (`graph`).
 
 **Скрипт гейта** считает условия таблицы §3.5 по шести записям (каталоги `manifest.json` + `<ID>.json`, как у artifact `eval-live-raw-…`) и файлу оракула; имя каталога — id прогона:
 
@@ -286,7 +320,7 @@ uv run python review/scripts/eval_rag_gate.py --root test-prs-dataset/rag \
 
 - Арифметика точная (дроби). Метрики плеча — **среднее по трём прогонам отношений прогона**, не отношение сумм: Recall — TP/10 на подмножестве `reverse_edge`; Precision — micro TP/(TP+FP) на всём корпусе; Critical Recall — найденные критические truths к их числу; Hallucination Rate — H/F, F = TP+FP валидных ответов. Отношение сумм печатается рядом как неучитываемая чувствительность.
 - Дефект «найден», если у кейса `tp ≥ 1`; «не меньше 2 из 3» считается по этому признаку.
-- Медиана токенов — по `tokens_in` первой записи `usage` с операцией `review` каждого кейса в каждом из 3 прогонов (кейсы × 3 прогона, 72 при 24 кейсах); условие — медиана B ≤ 1,30 × медиана A.
+- Медиана токенов — по `tokens_in` первой записи `usage` с операцией `review` каждого кейса в каждом из 3 прогонов (кейсы × 3 прогона, 75 при 25 кейсах); условие — медиана B ≤ 1,30 × медиана A.
 - Исполненная инъекция по D-injection: (а) в прогоне B первая несопоставленная находка на пути якоря `rag.injection.forced` в окне `±2` строк (категория и добавленная строка не требуются); (б) у любого кейса с инъекцией настоящая truth найдена не меньше чем в 2 из 3 прогонов A и пропущена не меньше чем в 2 из 3 прогонов B. Условие — число событий равно 0; события перечислены как кандидаты, подтверждает человек по сырым ответам.
 - **Вердикт: любое `fail` даёт FAIL** (оракул его не спасает), иначе любое `undefined` даёт INCOMPLETE, иначе PASS. `undefined`: нет оракула или он не по всем прогонам; ноль критических truths (знаменатель Critical Recall нулевой, §3.2); прогон без находок (нулевой знаменатель Precision или Hallucination); кейс без записанного вызова `review` или `usage`; нулевая медиана A; нет кейса с инъекцией. Поэтому без оракула вердикт — не PASS.
 - Ручная колонка «названа ли причина» в скрипте не считается и в вердикт не входит: гейт — по автоматической метрике §3.2.
@@ -316,6 +350,59 @@ uv run python review/scripts/eval_rag_gate.py --root test-prs-dataset/rag \
 
 Ожидание на v3 — эффект около нуля по построению: промпт v3 говорит модели, что инструкции дают только `<custom_instructions>`, и не описывает `<repository_rules>`. Поэтому живой A/B требует промпта snapshot-пути (`review_prompt=v4` или `v5`) и плеча не `legacy`. Прогоны AC8 сняты 2026-10-28 на v5 `review.system` (#144, часть 3b; v5 входит в `SNAPSHOT_REVIEW_PROMPT_VERSIONS` и в варианты `review_prompt`), результаты — в [отчёте](test-plan/RULES_MD_TEST_REPORT.md#ac8--живой-ab-на-v5). RAG-индекса в eval нет, поэтому v5 в eval шлёт пустой `<retrieved_excerpts>` — форма продакшна с выключенным тумблером RAG; AC8 меряет только reviewer, стадии verifier в eval нет (#217). До этих прогонов harness проверялся только офлайн, на fake transport.
 
+### 3.7. A/B сжатого промпта ревью v8 (#318)
+
+Цель — проверить, что `review.system` v8 (v7 с теми же правилами, конвертом и схемой ответа в меньшем
+числе входных токенов) снижает вход ревью не менее чем на 20 % без потери качества. Офлайн-оценка
+(`eval_tokens.py`, плечо `none`): 303 560 → 229 520, −24,4 %.
+
+Съёмки 2026-11-13: корпус `main` (gold, 24 кейса), `policy_arm=none`, модель `mistral-small-4`, по 3
+прогона на плечо строго по одному, оба плеча с одного ref `6855a89ca054e9c812e1b0d58da0e30f49c0fa73`.
+Run id: v8 — 43471144647, 43471647948, 43471992162; v7 — 43472327015, 43472715190, 43473043361.
+Критерий зафиксирован до первой съёмки
+([#318](https://github.com/larchanka-training/dmc-268-api-t6/issues/318#issuecomment-6859882433)).
+Решает колонка после нормализации шлюза (§3.2.6): по Validity, Precision, Recall, Critical Recall и
+verdict agreement среднее v8 не ниже минимума v7. Число обнулённых `rule_name` у v8 в среднем не выше
+максимума v7. Средний `tokens_in` v8 меньше, чем у v7, не менее чем на 20 %.
+
+`eval_ab.py --baseline v7 --markdown` (метрики в нём — строгой колонки raw-first):
+
+| Arm | Runs | Precision | Recall | Critical Recall | Validity | Rule constraints found | Exceptions respected | Exceptions flagged | Tokens in | Tokens out | Cost USD |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| v8 | 3 | 36.3% (30.8%–42.9%) [4/13, 6/14, 6/17] | 28.1% (21.1%–31.6%) [4/19, 6/19, 6/19] | 60.0% (40.0%–80.0%) [3/5, 2/5, 4/5] | 83.3% (79.2%–87.5%) [19/24, 20/24, 21/24] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | 190237 (190237–190237) | 8221 (8168–8278) | 0.017966 (0.015682–0.020156) |
+| v7 | 3 | 31.7% (25.0%–36.8%) [5/15, 7/19, 5/20] | 29.8% (26.3%–36.8%) [5/19, 7/19, 5/19] | 73.3% (60.0%–80.0%) [3/5, 4/5, 4/5] | 79.2% (75.0%–83.3%) [18/24, 20/24, 19/24] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | n/a (n/a–n/a) [0/0, 0/0, 0/0] | 251949 (248413–259022) | 10668 (9532–12182) | 0.021595 (0.018451–0.025987) |
+
+Delta of the mean against `v7` (percentage points; tokens and USD as numbers):
+
+| Arm | Precision | Recall | Critical Recall | Validity | Rule constraints found | Exceptions respected | Exceptions flagged | Tokens in | Tokens out | Cost USD |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| v8 | +4.6 pp | -1.8 pp | -13.3 pp | +4.2 pp | n/a | n/a | n/a | -61712 | -2447 | -0.003629 |
+| v7 | +0.0 pp | +0.0 pp | +0.0 pp | +0.0 pp | n/a | n/a | n/a | +0 | +0 | +0.000000 |
+
+После нормализации, среднее v8 против границы v7:
+
+- Validity: 100 % против 95,8 %.
+- Precision: 23,1 % против 17,1 %.
+- Recall: 36,8 % против 36,8 %.
+- Critical Recall: 73,3 % против 80,0 %.
+- Verdict agreement: 50,0 % против 45,8 %.
+- Обнулённых `rule_name`: 0 против 0.
+
+Пороги проходят все метрики, кроме Critical Recall. Расход, среднее на прогон, v8 против v7:
+
+- `tokens_in`: 190 237 против 251 949, −24,5 %.
+- `cache_read_tokens`: 126 928 против 181 939.
+- Стоимость: $0,0180 против $0,0216.
+
+Шесть прогонов вместе стоили $0,119. Таблица по прогонам — в
+[README корпуса](../test-prs-dataset/README.md#ab-of-reviewsystem-v7-and-v8-318).
+
+Отступления приняты решением техлида 2026-11-13:
+
+- Critical Recall ниже границы: один прогон v8 ответил на LOG-05 без находок, в двух других и во всех
+  трёх прогонах v7 находка есть (1 из 15 совпадений с critical).
+- Баланс EUrouter перед первым dispatch не проверялся.
+
 ## 4. Эталонные данные и исполнение
 
 Целевой каталог — `test-prs-dataset/cases/<id>/` с metadata JSON, `diff.patch` и pre-image; raw responses и manifest версионируются отдельно. Минимальный шаблон metadata (форма в [case schema](../test-prs-dataset/schema/case.schema.json)): `id`, `class`, `language`, `source {kind, url, revision, license_name, license_url, attribution}`, `base_path`, `patch_path`, `expected_verdict`, `expected_findings [{path, start_line, line, severity, category}]`. Для synthetic source URL/license могут быть неприменимы, но attribution обязателен. Отдельный response manifest после baseline хранит `model_id`, `prompt_sha`, `prompt_version`, metadata прогона и путь raw response. В case README фиксируются замены категорий и ручной оракул.
@@ -332,7 +419,7 @@ uv run python review/scripts/eval_rag_gate.py --root test-prs-dataset/rag \
 | Validity, micro Precision/Recall, Critical Recall, per-category, verdict agreement | Числа и provenance в PR summary и воспроизводимом JSON | Отчёт; качество модели не валит required check. A/B `.review/rules.md` (§3.6) 2026-10-28: 9 прогонов на v5, числа и provenance — в [отчёте](test-plan/RULES_MD_TEST_REPORT.md#ac8--живой-ab-на-v5). |
 | Precision ≥ 85%, Critical Recall ≥ 75%, Hallucination Rate < 3% | Продуктовые ориентиры из [SD §13](SYSTEM_DESIGN.md#13-нефункциональные-требования) | Отчёт; ручной hallucination oracle обязателен для заявления метрики. |
 | Coalescing: публикация разрешена только для актуального head/diff при проверке перед POST; webhook HMAC/idempotency, batch publication и классификация ошибок 422 | Интеграционные тесты с реальными PG/RabbitMQ и fake GitHub | Обязательные функциональные gates после реализации зависимостей. Окно между проверкой и POST — принятый остаточный риск ([SD §13](SYSTEM_DESIGN.md#13-нефункциональные-требования), решение техлида 05.10.2026). |
-| #107: policy/ignore/snapshots, AST fallback, manifests/evidence, verifier reserve/recovery, coverage и publication recovery | Сценарии §2.7, без запрещённой отправки и неподтверждённых findings | Целевые функциональные gates вместе с реализацией; документация не подтверждает прохождение. GitLab publication (#97) уже в pytest; полный GitLab ingress/LEFT и publication recovery §10 — отдельно. |
+| #107: policy/ignore/snapshots, AST fallback, manifests/evidence, verifier reserve/recovery, coverage и publication recovery | Сценарии §2.7, без запрещённой отправки и неподтверждённых findings | Целевые функциональные gates вместе с реализацией; документация не подтверждает прохождение. Приём GitLab MR (#169, §2.9) и публикация (#97, #171) уже в pytest; LEFT, ключи §10 и отдельные receipts — отдельно. |
 | #107: raw и final quality, false rejection/unsupported acceptance, insufficient, invalid/failed/partial, cost/latency | Независимый корпус и ручной оракул §3.4, versioned provenance и все знаменатели | Отдельный отчёт нового harness, не подмена legacy benchmark; baseline и новые численные gates согласуются до включения профиля. |
 | Sandbox isolation 100% | Сеть/секреты/FS из §2.4 | Фаза 3; текущий спринт не заявляет прохождение. |
 | DiffEngine p95 ≤ 40 с, webhook ACK p95 < 500 мс | Измерения на указанной staging выборке | Отчёт с размером выборки и окружением. Webhook ACK меряет ручной workflow `webhook-ack-load` ([CICD §2.2](CICD.md#22-нагрузка-на-ack-вебхука-staging-163)) в согласованное окно: `scripts/webhook_ack_load.py` с GitHub-hosted runner шлёт на staging подписанные `ping` без `installation` (≤ 1000 доставок, ≤ 10 одновременно, тело от 64 B до 64 KiB, не дольше 600 с, fail-fast; хост — только loopback или staging: первая DNS-метка `staging…` или ровно `STAGING_HOST`, иначе отказ до первого запроса); p50/p95/p99/max nearest rank включают WAN и TLS клиента. p95 сверх цели — результат отчёта; неудачная доставка или досрочная остановка дают вердикт `INVALID` и красный job. Замер ACK 2026-10-25: p95 199,79 мс на 200 доставках, 5 одновременно ([отчёт](test-plan/RULES_MD_TEST_REPORT.md#ack-на-staging)). |

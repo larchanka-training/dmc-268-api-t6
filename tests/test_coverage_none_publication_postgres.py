@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.common.infrastructure.db.enums import RunState
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
-from app.modules.reviews.application.store_review_output import NoModelAnswer, StoreReviewOutput
+from app.modules.reviews.application.review_output import NoModelAnswer
+from app.modules.reviews.application.store_review_output import StoreReviewOutput
 from app.modules.reviews.infrastructure.models import Run, RunAction
 from app.modules.reviews.infrastructure.review_output_unit_of_work import (
     SqlAlchemyReviewOutputUnitOfWork,
@@ -24,6 +25,7 @@ from tests.portal_postgres import RUN_ATTEMPTED, Env
 from tests.test_clean_without_text_result_postgres import prepare_result
 from tests.test_clean_without_text_result_postgres import result_env as result_env
 from tests.test_severity_threshold_postgres import RecordingQueue
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 _TOO_LARGE = DiffSnapshot("large.txt", None, "d" * 40, omission_reason="too_large")
 
@@ -52,6 +54,7 @@ def test_postgres_backend_result_enters_publishing_without_a_model_answer(
             worker_id="worker",
             expected_attempt=1,
             run_url=lambda _: None,
+            parser=NullSuggestionParser(),
         )
         try:
             await prepare_result(factory, [_TOO_LARGE])
@@ -115,6 +118,7 @@ def test_postgres_model_answer_is_still_recorded_as_llm_review_output(result_env
                 worker_id="worker",
                 expected_attempt=1,
                 run_url=lambda _: None,
+                parser=NullSuggestionParser(),
             ).execute(RUN_ATTEMPTED, answer())
 
             assert await _tools(factory) == {

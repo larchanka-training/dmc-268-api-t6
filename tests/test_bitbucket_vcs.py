@@ -1094,7 +1094,7 @@ def test_diffstat_page_limit_is_terminal() -> None:
             )
             with pytest.raises(RunFailure) as error:
                 await vcs.get_pull_request(_locator(), checkpoint=checkpoint)
-            assert error.value.error_code == "bitbucket_review_limit_exceeded"
+            assert error.value.error_code == "too_many_files"
             assert error.value.error_code not in RETRYABLE_ERROR_CODES
 
     asyncio.run(scenario())
@@ -1121,7 +1121,7 @@ def test_declared_201_file_pr_fails_before_patch_reads() -> None:
             )
             with pytest.raises(RunFailure) as error:
                 await vcs.get_pull_request(_locator(), checkpoint=checkpoint)
-            assert error.value.error_code == "bitbucket_review_limit_exceeded"
+            assert error.value.error_code == "too_many_files"
 
     asyncio.run(scenario())
     assert paths == [f"{PREFIX}/pullrequests/7", f"{PREFIX}/diffstat/{HEAD}..{BASE}"]

@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import cast as type_cast
 from uuid import UUID
 
-from sqlalchemy import String, Uuid, and_, any_, bindparam, cast, func, select
+from sqlalchemy import ColumnElement, String, Uuid, and_, any_, bindparam, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,9 +19,31 @@ from app.modules.reviews.application.saved_review_result import (
 )
 from app.modules.reviews.infrastructure.models import (
     CodeChangeDiff,
+    ContextPayload,
+    Run,
     RunAction,
     RunActionResponseBody,
 )
+from app.modules.reviews.infrastructure.summary_only_stop import summary_only_stop_conditions
+
+
+def summary_only_projection() -> ColumnElement[bool]:
+    """Resolve whether a ``Run`` is summary-only across diff rows or context stops."""
+    marked = (
+        select(func.bool_or(CodeChangeDiff.summary_only))
+        .select_from(CodeChangeDiff)
+        .where(CodeChangeDiff.run_id == Run.id)
+        .scalar_subquery()
+    )
+    stopped = (
+        select(ContextPayload.run_id)
+        .where(
+            ContextPayload.run_id == Run.id,
+            *summary_only_stop_conditions(ContextPayload.summary),
+        )
+        .exists()
+    )
+    return or_(func.coalesce(marked, False), stopped).label("summary_only")
 
 
 async def load_review_results(

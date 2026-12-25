@@ -60,6 +60,7 @@ class FakeGitHub:
     requested_log: list[tuple[str, int, str]] = field(default_factory=list)
     rejected: set[str] = field(default_factory=set)
     fail_list: bool = False
+    fail_reviews_next: int = 0
 
     def open(
         self,
@@ -122,6 +123,9 @@ class FakeGitHub:
         return [pr for (r, _), pr in sorted(self.prs.items()) if r == repo]
 
     def reviews(self, owner: str, name: str, number: int) -> list[Review]:
+        if self.fail_reviews_next:
+            self.fail_reviews_next -= 1
+            raise GitHubError("GitHub GET /reviews: HTTP 502")
         return list(self.review_log.get((f"{owner}/{name}", number), []))
 
     def request_reviewer(self, owner: str, name: str, number: int, login: str) -> None:

@@ -50,6 +50,12 @@ class RunTraceStore(Protocol):
         summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
     ) -> dict[str, Any]: ...
 
+    async def save_without_text_payload(
+        self,
+        run_id: UUID,
+        summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+    ) -> dict[str, Any]: ...
+
 
 class RunTraceUnitOfWork(UnitOfWork, Protocol):
     @property
@@ -91,6 +97,17 @@ class TransactionalRunTrace:
             await uow.commit()
         return summary
 
+    async def save_without_text_payload(
+        self,
+        run_id: UUID,
+        summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Clear residual review patches and store no-text coverage in one commit."""
+        async with self._uow_factory() as uow:
+            summary = await uow.trace.save_without_text_payload(run_id, summarize)
+            await uow.commit()
+        return summary
+
 
 @dataclass
 class TracedStep:
@@ -116,7 +133,7 @@ async def traced_step(
         if trace is not None:
             error: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)[:1000]}
             if isinstance(exc, PolicyError):
-                # RFS §9: the structured fields of a policy failure live in the trace only.
+                # RFS §9: structured fields of a policy failure (also read by RunSession, #204).
                 error["diagnostic"] = exc.diagnostic()
             await trace.record(
                 run_id,
@@ -142,6 +159,12 @@ class ContextPayloadStore(Protocol):
     async def save_context_payload(self, run_id: UUID, summary: dict[str, Any]) -> None: ...
 
     async def save_summary_only_stop(
+        self,
+        run_id: UUID,
+        summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+    ) -> dict[str, Any]: ...
+
+    async def save_without_text_payload(
         self,
         run_id: UUID,
         summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],

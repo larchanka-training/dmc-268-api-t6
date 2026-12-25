@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -17,7 +20,11 @@ from app.modules.reviews.application.publish_run_review import (
     ReviewSubmission,
     SubmittedReview,
 )
-from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.review_output import (
+    GitLabLineRange,
+    GitLabLineRangeEdge,
+    PublishedFinding,
+)
 from app.modules.reviews.infrastructure.gitlab_review_publication import (
     GitLabMergeRequestDiscussionGateway,
 )
@@ -99,6 +106,7 @@ FINDING_APP = PublishedFinding(
     suggestion=None,
     confidence=0.9,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000501"),
 )
 FINDING_OTHER = PublishedFinding(
     path="src/other.py",
@@ -111,6 +119,7 @@ FINDING_OTHER = PublishedFinding(
     suggestion="return early",
     confidence=0.8,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000502"),
 )
 FINDING_TWIN = PublishedFinding(
     path="src/app.py",
@@ -123,6 +132,7 @@ FINDING_TWIN = PublishedFinding(
     suggestion=None,
     confidence=0.7,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000503"),
 )
 FINDING_CONTEXT = PublishedFinding(
     path=CONTEXT_PATH,
@@ -135,6 +145,7 @@ FINDING_CONTEXT = PublishedFinding(
     suggestion=None,
     confidence=0.85,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000504"),
     gitlab_old_line=CONTEXT_OLD_LINE,
 )
 RENAME_OLD_PATH = "old/a.py"
@@ -164,6 +175,7 @@ FINDING_RENAME = PublishedFinding(
     suggestion=None,
     confidence=0.8,
     rule_name=None,
+    finding_id=UUID("00000000-0000-4000-8000-000000000505"),
     gitlab_old_path=RENAME_OLD_PATH,
 )
 
@@ -214,10 +226,11 @@ FINDING_RANGE = PublishedFinding(
     suggestion=RANGE_SUGGESTION,
     confidence=0.9,
     rule_name=None,
-    gitlab_line_range_start_code=RANGE_LINE_CODE_START,
-    gitlab_line_range_end_code=RANGE_LINE_CODE_END,
-    gitlab_line_range_start_is_added=True,
-    gitlab_line_range_end_is_added=True,
+    finding_id=UUID("00000000-0000-4000-8000-000000000506"),
+    gitlab_line_range=GitLabLineRange(
+        start=GitLabLineRangeEdge(line_code=RANGE_LINE_CODE_START, is_added=True),
+        end=GitLabLineRangeEdge(line_code=RANGE_LINE_CODE_END, is_added=True),
+    ),
 )
 LONG_RANGE_START = 1
 LONG_RANGE_END = 102
@@ -237,8 +250,11 @@ FINDING_LONG_RANGE = PublishedFinding(
     suggestion=LONG_RANGE_SUGGESTION,
     confidence=0.8,
     rule_name=None,
-    gitlab_line_range_start_code=f"{RANGE_LINE_CODE_SHA}_0_1",
-    gitlab_line_range_end_code=f"{RANGE_LINE_CODE_SHA}_0_102",
+    finding_id=UUID("00000000-0000-4000-8000-000000000507"),
+    gitlab_line_range=GitLabLineRange(
+        start=GitLabLineRangeEdge(line_code=f"{RANGE_LINE_CODE_SHA}_0_1", is_added=True),
+        end=GitLabLineRangeEdge(line_code=f"{RANGE_LINE_CODE_SHA}_0_102", is_added=True),
+    ),
 )
 
 
@@ -274,7 +290,9 @@ def test_posts_new_side_range_discussion_with_line_range() -> None:
         {"body": SUMMARY_BODY},
     ]
     assert posts[0]["position"]["new_line"] == RANGE_END
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701, (), posted_inline_finding_ids=frozenset({FINDING_RANGE.finding_id})
+    )
     _assert_gitlab_only(seen)
 
 
@@ -308,7 +326,7 @@ def test_multiline_suggestion_uses_gitlab_span_syntax() -> None:
     assert "```suggestion\n" not in posts[0]["body"]
 
 
-def test_long_range_omits_applicable_suggestion_block() -> None:
+def test_long_range_omits_applicable_suggestion_block(caplog: pytest.LogCaptureFixture) -> None:
     posts: list[dict[str, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -332,10 +350,47 @@ def test_long_range_omits_applicable_suggestion_block() -> None:
         findings=(FINDING_LONG_RANGE,),
         findings_hash=HASH,
     )
-    _submit(respond, submission)
+    with caplog.at_level("WARNING"):
+        _submit(respond, submission)
 
     assert posts[0]["body"] == LONG_RANGE_INLINE_BODY
-    assert "suggestion" not in posts[0]["body"].lower() or "```" not in posts[0]["body"]
+    assert "```suggestion" not in posts[0]["body"]
+    logged = [r for r in caplog.records if "suggestion_unrenderable" in r.getMessage()]
+    assert len(logged) == 1
+
+
+def test_span_100_boundary_renders_suggestion_while_101_drops(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    boundary = replace(FINDING_LONG_RANGE, start_line=1, line=101)
+    posts: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == DISCUSSIONS:
+            posts.append(_json(request))
+            note_id = 701 if "position" not in posts[-1] else 601
+            return httpx.Response(201, json={"id": "disc", "notes": [{"id": note_id, "body": ""}]})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    submission = ReviewSubmission(
+        installation_id=17,
+        repository_full_name="group/project",
+        pr_number=7,
+        commit_sha=HEAD,
+        event="COMMENT",
+        body=BODY,
+        findings=(boundary,),
+        findings_hash=HASH,
+    )
+    with caplog.at_level("WARNING"):
+        _submit(respond, submission)
+
+    assert "```suggestion:-100+0\nreplacement\n```" in posts[0]["body"]
+    assert [r for r in caplog.records if "suggestion_unrenderable" in r.getMessage()] == []
 
 
 def test_posts_context_line_discussion_with_old_and_new_line() -> None:
@@ -379,7 +434,9 @@ def test_posts_context_line_discussion_with_old_and_new_line() -> None:
         {"body": SUMMARY_BODY},
     ]
     assert "line_range" not in posts[0]["position"]
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701, (), posted_inline_finding_ids=frozenset({FINDING_CONTEXT.finding_id})
+    )
 
 
 def test_posts_rename_discussion_with_distinct_old_and_new_paths() -> None:
@@ -414,8 +471,57 @@ def test_posts_rename_discussion_with_distinct_old_and_new_paths() -> None:
         {"body": SUMMARY_BODY},
     ]
     assert posts[0]["position"]["old_path"] != posts[0]["position"]["new_path"]
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701, (), posted_inline_finding_ids=frozenset({FINDING_RENAME.finding_id})
+    )
     _assert_gitlab_only(seen)
+
+    rename_sha = hashlib.sha1(b"new/a.py").hexdigest()
+    range_posts: list[dict[str, Any]] = []
+
+    def respond_range(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == DISCUSSIONS:
+            range_posts.append(_json(request))
+            return httpx.Response(201, json={"id": "disc", "notes": [{"id": 702, "body": ""}]})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    rename_range = PublishedFinding(
+        path=RENAME_NEW_PATH,
+        line=3,
+        start_line=2,
+        severity="medium",
+        category="correctness",
+        title=RENAME_TITLE,
+        body=RENAME_BODY,
+        suggestion=None,
+        confidence=0.8,
+        rule_name=None,
+        finding_id=UUID("00000000-0000-4000-8000-000000000508"),
+        gitlab_old_path=RENAME_OLD_PATH,
+        gitlab_line_range=GitLabLineRange(
+            start=GitLabLineRangeEdge(line_code=f"{rename_sha}_3_2", is_added=True),
+            end=GitLabLineRangeEdge(line_code=f"{rename_sha}_3_3", is_added=False, old_line=3),
+        ),
+    )
+    _submit(
+        respond_range,
+        ReviewSubmission(
+            installation_id=17,
+            repository_full_name="group/project",
+            pr_number=7,
+            commit_sha=HEAD,
+            event="COMMENT",
+            body=BODY,
+            findings=(rename_range,),
+            findings_hash=HASH,
+        ),
+    )
+    assert range_posts[0]["position"]["line_range"]["start"]["line_code"] == f"{rename_sha}_3_2"
+    assert range_posts[0]["position"]["line_range"]["end"]["line_code"] == f"{rename_sha}_3_3"
 
 
 def test_posts_new_side_discussions_then_one_summary() -> None:
@@ -449,7 +555,11 @@ def test_posts_new_side_discussions_then_one_summary() -> None:
         {"body": INLINE_BODY_OTHER, "position": POSITION_OTHER},
         {"body": SUMMARY_BODY},
     ]
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_OTHER.finding_id}),
+    )
 
 
 def test_second_submit_skips_create_when_markers_are_already_listed() -> None:
@@ -463,7 +573,11 @@ def test_second_submit_skips_create_when_markers_are_already_listed() -> None:
     result, seen = _submit(respond)
 
     assert [request.method for request in seen] == ["GET", "GET"]
-    assert result == SubmittedReview(880, ())
+    assert result == SubmittedReview(
+        880,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_OTHER.finding_id}),
+    )
 
 
 def test_markers_on_a_later_page_suppress_a_second_copy() -> None:
@@ -484,7 +598,11 @@ def test_markers_on_a_later_page_suppress_a_second_copy() -> None:
 
     assert [request.method for request in seen] == ["GET", "GET", "GET"]
     assert any(request.url.params.get("page") == "2" for request in seen)
-    assert result == SubmittedReview(880, ())
+    assert result == SubmittedReview(
+        880,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_OTHER.finding_id}),
+    )
 
 
 def test_listed_inline_marker_is_not_posted_again() -> None:
@@ -513,6 +631,52 @@ def test_listed_inline_marker_is_not_posted_again() -> None:
         {"body": INLINE_BODY_OTHER, "position": POSITION_OTHER},
         {"body": SUMMARY_BODY},
     ]
+
+
+def test_finding_ids_report_posted_inline_on_fresh_and_existing_summary() -> None:
+    """Finding IDs drive posted_inline_finding_ids on fresh POST and redelivery (#298)."""
+    id_app = UUID("00000000-0000-4000-8000-0000000000a1")
+    id_other = UUID("00000000-0000-4000-8000-0000000000a2")
+    submission = ReviewSubmission(
+        installation_id=17,
+        repository_full_name="group/project",
+        pr_number=7,
+        commit_sha=HEAD,
+        event="COMMENT",
+        body=BODY,
+        findings=(
+            replace(FINDING_APP, finding_id=id_app),
+            replace(FINDING_OTHER, finding_id=id_other),
+        ),
+        findings_hash=HASH,
+    )
+
+    def respond_fresh(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        note_id = 701 if "position" not in _json(request) else 601
+        return httpx.Response(201, json={"id": "disc", "notes": [{"id": note_id}]})
+
+    fresh, _ = _submit(respond_fresh, submission)
+    assert fresh.posted_inline_finding_ids == frozenset({id_app, id_other})
+
+    def respond_existing(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == VERSIONS:
+            return httpx.Response(200, json=_versions())
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "d1", "notes": [{"id": 601, "body": INLINE_BODY_APP}]},
+                    {"id": "d2", "notes": [{"id": 880, "body": SUMMARY_BODY}]},
+                ],
+            )
+        raise AssertionError("existing summary must suppress POST")
+
+    existing, _ = _submit(respond_existing, submission)
+    assert existing == SubmittedReview(880, (), posted_inline_finding_ids=frozenset({id_app}))
 
 
 def test_retry_posts_the_other_finding_that_shares_a_line() -> None:
@@ -551,7 +715,11 @@ def test_retry_posts_the_other_finding_that_shares_a_line() -> None:
 
     result, _seen = _submit(respond, submission)
 
-    assert result == SubmittedReview(701, ())
+    assert result == SubmittedReview(
+        701,
+        (),
+        posted_inline_finding_ids=frozenset({FINDING_APP.finding_id, FINDING_TWIN.finding_id}),
+    )
     assert posted == [INLINE_BODY_APP, INLINE_BODY_TWIN, SUMMARY_BODY]
 
 
@@ -664,6 +832,41 @@ def test_position_400_after_the_head_moves_is_stale_commit() -> None:
     ]
 
 
+def test_moved_head_before_summary_is_stale_without_posting_summary() -> None:
+    """Head change between the last inline POST and summary POST fails stale_commit (#298)."""
+    posts = 0
+    version_reads = 0
+    submission = ReviewSubmission(
+        installation_id=17,
+        repository_full_name="group/project",
+        pr_number=7,
+        commit_sha=HEAD,
+        event="COMMENT",
+        body=BODY,
+        findings=(FINDING_APP,),
+        findings_hash=HASH,
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal posts, version_reads
+        if request.method == "GET" and request.url.path == VERSIONS:
+            version_reads += 1
+            if version_reads <= 2:
+                return httpx.Response(200, json=_versions())
+            return httpx.Response(200, json=_current_versions(OTHER_HEAD))
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        posts += 1
+        return httpx.Response(201, json={"id": "disc", "notes": [{"id": 601}]})
+
+    with pytest.raises(PublishError) as raised:
+        _submit(respond, submission)
+
+    assert raised.value.kind == "stale_commit"
+    assert posts == 1
+    assert version_reads == 3
+
+
 def test_historical_version_is_stale_before_any_post() -> None:
     posts: list[dict[str, Any]] = []
 
@@ -740,6 +943,38 @@ def test_non_retryable_gitlab_client_errors_raise_forbidden(status: int) -> None
 
     assert raised.value.kind == "forbidden"
     assert raised.value.http_status == status
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "position is invalid",
+        "line must be part of the diff",
+        "line_code is invalid",
+        "diff refs do not match",
+    ],
+)
+def test_position_422_with_position_message_raises_coordinates_once(message: str) -> None:
+    posts: list[dict[str, Any]] = []
+    version_reads = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal version_reads
+        if request.method == "GET" and request.url.path == VERSIONS:
+            version_reads += 1
+            payload = _versions() if version_reads == 1 else _current_versions(HEAD)
+            return httpx.Response(200, json=payload)
+        if request.method == "GET" and request.url.path == DISCUSSIONS:
+            return httpx.Response(200, json=[])
+        posts.append(_json(request))
+        return httpx.Response(422, json={"message": message})
+
+    with pytest.raises(PublishError) as raised:
+        _submit(respond)
+
+    assert raised.value.kind == "coordinates"
+    assert raised.value.http_status == 422
     assert len(posts) == 1
 
 
@@ -949,7 +1184,7 @@ def test_completed_summary_blocks_another_inline_after_fallback() -> None:
     result, seen = _submit(respond)
 
     assert [request.method for request in seen] == ["GET", "GET"]
-    assert result == SubmittedReview(880, ())
+    assert result == SubmittedReview(880, (), posted_inline_finding_ids=frozenset())
 
 
 def test_gateway_http_calls_do_not_use_a_database_session() -> None:

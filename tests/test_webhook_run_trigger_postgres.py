@@ -178,13 +178,18 @@ def _pull_request(head: str) -> dict[str, Any]:
     }
 
 
-def _pr_delivery(action: str, head: str = HEAD) -> dict[str, Any]:
+def _pr_delivery(
+    action: str, head: str = HEAD, *, sender_login: str | None = None
+) -> dict[str, Any]:
+    sender: dict[str, Any] = {"type": "User"}
+    if sender_login is not None:
+        sender["login"] = sender_login
     payload: dict[str, Any] = {
         "action": action,
         "number": 7,
         "installation": {"id": 17},
         "repository": {"id": 101, "full_name": "octo/repo"},
-        "sender": {"type": "User"},
+        "sender": sender,
         "pull_request": _pull_request(head),
     }
     if action in {"labeled", "unlabeled"}:
@@ -192,13 +197,16 @@ def _pr_delivery(action: str, head: str = HEAD) -> dict[str, Any]:
     return payload
 
 
-def _check_suite(head: str) -> dict[str, Any]:
-    return {
+def _check_suite(head: str, *, sender_login: str | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "action": "completed",
         "installation": {"id": 17},
         "repository": {"id": 101},
         "check_suite": {"head_sha": head},
     }
+    if sender_login is not None:
+        payload["sender"] = {"login": sender_login}
+    return payload
 
 
 @dataclass
@@ -1272,3 +1280,30 @@ def test_newer_head_during_wait_never_uses_obsolete_heads_successful_ci(
     with caplog.at_level(logging.INFO):
         _run(database, FakeGitHub(ci={HEAD: _green(HEAD)}), scenario)
     assert any("no open pull request at this head" in line for line in _outcome_lines(caplog))
+
+
+@pytest.mark.integration
+def test_labeled_delivery_records_sender_login_as_triggered_by(database: Database) -> None:
+    async def scenario(pipeline: Pipeline) -> list[tuple[Any, ...]]:
+        await pipeline.deliver("pull_request", _pr_delivery("labeled", sender_login="labeler"))
+        return await pipeline.sql("SELECT triggered_by FROM runs")
+
+    assert _run(database, FakeGitHub(ci={HEAD: _green(HEAD)}), scenario) == [("labeler",)]
+
+
+@pytest.mark.integration
+def test_check_suite_delivery_records_synchronize_pusher_as_triggered_by(
+    database: Database,
+) -> None:
+    github = FakeGitHub()
+
+    async def scenario(pipeline: Pipeline) -> list[tuple[Any, ...]]:
+        await pipeline.sql("UPDATE repositories SET wait_for_ci = 'always'")
+        await pipeline.deliver("pull_request", _pr_delivery("labeled", sender_login="labeler"))
+        github.updated_at = "2026-10-06T10:00:00Z"
+        await pipeline.deliver("pull_request", _pr_delivery("synchronize", sender_login="pusher"))
+        github.ci[HEAD] = _green(HEAD)
+        await pipeline.deliver("check_suite", _check_suite(HEAD, sender_login="ci-bot"))
+        return await pipeline.sql("SELECT triggered_by FROM runs")
+
+    assert _run(database, github, scenario) == [("pusher",)]

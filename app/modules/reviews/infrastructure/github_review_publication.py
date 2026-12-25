@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -25,7 +24,7 @@ from app.modules.reviews.application.publish_run_review import (
     SubmittedReview,
 )
 from app.modules.reviews.application.review_output import PublishedFinding, comment_body
-from app.modules.reviews.application.run_failures import RunCancelled
+from app.modules.reviews.application.run_failures import RunCancelled, parse_retry_after
 from app.modules.reviews.infrastructure.github_vcs import InstallationTokenProvider
 
 _LOGGER = logging.getLogger(__name__)
@@ -128,11 +127,8 @@ def _publish_error(response: httpx.Response) -> PublishError:
     except ValueError:
         message, errors = response.text[:500], ""
     detail = f"{message} {errors}".strip()
-    retry_after = response.headers.get("Retry-After")
-    delay = (
-        timedelta(seconds=int(retry_after))
-        if retry_after and retry_after.isascii() and retry_after.isdigit()
-        else None
+    delay = parse_retry_after(
+        response.headers.get("Retry-After"), date=response.headers.get("Date")
     )
     rate_limited = response.headers.get("X-RateLimit-Remaining") == "0" or delay is not None
     if status == 422:
@@ -281,15 +277,11 @@ class GitHubPullRequestReviewGateway:
         payload = response.json()
         comment_ids = tuple(int(item["id"]) for item in payload)
         posted: frozenset[UUID] | None = None
-        if any(item.finding_id is not None for item in findings):
+        if findings:
             if fresh:
                 # Review creation is atomic: 201 means every inline comment of
                 # this submission exists, whatever its exact rendered body.
-                posted = frozenset(
-                    item.finding_id for item in findings if item.finding_id is not None
-                )
-            elif len(comment_ids) == 0:
-                posted = frozenset()
+                posted = frozenset(item.finding_id for item in findings)
             else:
                 posted = _posted_inline_finding_ids(payload, findings)
         return SubmittedReview(review_id, comment_ids, posted_inline_finding_ids=posted)
@@ -301,8 +293,6 @@ def _posted_inline_finding_ids(
     posted: set[UUID] = set()
     used: set[int] = set()
     for finding in findings:
-        if finding.finding_id is None:
-            continue
         expected_body = _comment_body(finding)
         for item in comments:
             comment_id = item.get("id")

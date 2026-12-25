@@ -151,6 +151,20 @@ def test_pr_whose_only_reviewer_is_removed_without_review_gets_a_new_reviewer(
     assert h.github.requested_log[0][2] not in (ALICE, OUTSIDER)
 
 
+def test_removed_reviewer_is_not_requested_again_when_first_reviews_call_fails(
+    h: Harness,
+) -> None:
+    h.github.open(API, 1, author=OUTSIDER, reviewers=(ALICE,))
+    h.tick()
+    h.github.remove_reviewer(API, 1, ALICE)
+    # _sync_requests fails reading reviews, while _assign_one succeeds on the second call.
+    h.github.fail_reviews_next = 1
+    run(h, 1)
+    assert len(h.github.requested_log) == 1
+    assert h.github.requested_log[0][:2] == (API, 1)
+    assert h.github.requested_log[0][2] not in (ALICE, OUTSIDER)
+
+
 # AC4: re-request after a review
 
 

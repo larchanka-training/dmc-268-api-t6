@@ -52,7 +52,7 @@ offline from its frozen ``index.json`` and the recorded prompt budget
 recorded prompt, retrieved or fit fields differ; it needs no network and no key. A RAG
 corpus replays only from such a capture, and such a capture only over RAG cases.
 Invalid recorded output contributes to scoring as invalid rather than being
-corrected or dropped. The answers of a snapshot-path ``prompt_version`` (v4, v5, v7) are
+corrected or dropped. The answers of a snapshot-path ``prompt_version`` (v4, v5, v7, v8) are
 validated as ReviewOutput v2 (``validate_findings.py --schema v2``). Schema-v1
 manifests require all three digest fields and publishability metadata consistent
 with per-case statuses, so replay cannot silently skip drift or terminal provider
@@ -119,12 +119,13 @@ from review.scripts.eval_provenance import (  # noqa: E402
     rule_json_paths,
     static_input_paths,
 )
-from review.scripts.eval_score import ScoringCase, score_cases  # noqa: E402
+from review.scripts.eval_score import ScoringCase, metric_lines, score_cases  # noqa: E402
 from review.scripts.validate_dataset import (  # noqa: E402
     DEFAULT_ROOT,
     POLICY_ARMS,
     SCHEMA_PATH,
     _patch_added_lines,
+    apply_case_patch,
     uses_policy_arms,
     validate_case,
 )
@@ -545,7 +546,7 @@ def _attribution_loss(
     )
     nulled = 0
     for position, finding in enumerate(findings):
-        repaired = FindingsPostProcessor._repair_attribution(
+        repaired = FindingsPostProcessor.repair_attribution(
             ProcessedFinding(finding, position, "inline"),
             rule_names,
             allowed_v2_rules=allowed_v2_rules,
@@ -768,6 +769,52 @@ def _rag_warnings(
     return []
 
 
+def reconstruct_head_file_contents(
+    case_dir: Path,
+    record: Mapping[str, Any],
+    *,
+    warnings: list[str] | None = None,
+) -> dict[str, bytes]:
+    """Reconstruct PR-head file bytes by applying the case patch onto ``base_path``."""
+    case_id = str(record.get("id") or case_dir.name)
+    base_rel = record.get("base_path")
+    patch_rel = record.get("patch_path")
+    if not isinstance(base_rel, str) or not isinstance(patch_rel, str):
+        if warnings is not None:
+            warnings.append(f"case {case_id}: base_path or patch_path missing")
+        return {}
+    base = case_dir / base_rel
+    patch = case_dir / patch_rel
+    if not base.is_dir() or not patch.is_file():
+        if warnings is not None:
+            warnings.append(f"case {case_id}: base directory or patch file missing")
+        return {}
+    apply_directory = record.get("apply_directory")
+    applied, files = apply_case_patch(
+        base,
+        patch,
+        apply_directory=apply_directory if isinstance(apply_directory, str) else None,
+        check_only=False,
+    )
+    if applied.returncode != 0:
+        if warnings is not None:
+            err_msg = applied.stderr.strip() or applied.stdout.strip() or "git apply failed"
+            warnings.append(f"case {case_id}: {err_msg}")
+        return {}
+    return files
+
+
+def _has_string_suggestion(raw_response: object) -> bool:
+    if not isinstance(raw_response, Mapping):
+        return False
+    findings = raw_response.get("findings")
+    if not isinstance(findings, Sequence) or isinstance(findings, (str, bytes)):
+        return False
+    return any(
+        isinstance(item, Mapping) and isinstance(item.get("suggestion"), str) for item in findings
+    )
+
+
 def replay(
     root: Path = DEFAULT_ROOT,
     *,
@@ -807,10 +854,12 @@ def replay(
         warnings.extend(_rag_warnings(manifest, root, records))
     response_paths = _response_paths(responses, entries)
     usage = manifest["run_metadata"].get("usage")
+    # Latency is recorded only on a RAG capture, for every case. Other captures stay untimed.
+    latency_by_case = manifest["run_metadata"].get("latency_ms") if rag_arm is not None else None
     # A legacy capture saw no policy snapshot: score it on every truth, as before #163.
     recorded_arm = manifest["run_metadata"].get("policy_arm", "legacy")
     scoring_arm = None if recorded_arm == "legacy" else recorded_arm
-    # A snapshot-path prompt (v4, v5, v7) answers in ReviewOutput v2, as the gateway required.
+    # A snapshot-path prompt (v4, v5, v7, v8) answers in ReviewOutput v2, as the gateway required.
     v2 = manifest["prompt_version"] in SNAPSHOT_REVIEW_PROMPT_VERSIONS
     cases = []
     normalized_cases = []
@@ -820,6 +869,12 @@ def replay(
         case_id = record["id"]
         response_path = response_paths[case_id]
         raw, valid, exit_code, validator_output = _validated_raw(response_path, v2=v2)
+        answer = _normalized_answer(response_path, v2=v2)
+        file_contents = (
+            reconstruct_head_file_contents(case_dir, record, warnings=warnings)
+            if _has_string_suggestion(raw) or _has_string_suggestion(answer)
+            else None
+        )
         case = ScoringCase(
             case_id=case_id,
             truths=tuple(record["expected_findings"]),
@@ -830,9 +885,10 @@ def replay(
             usage=None if usage is None else tuple(usage[case_id]),
             arm=scoring_arm,
             must_not_flag=tuple(record.get("must_not_flag", ())),
+            file_contents=file_contents,
+            latency_ms=None if latency_by_case is None else latency_by_case[case_id],
         )
         cases.append(case)
-        answer = _normalized_answer(response_path, v2=v2)
         normalized_cases.append(
             replace(case, raw_response=answer, response_valid=answer is not None)
         )
@@ -857,7 +913,9 @@ def replay(
             }
         )
     normalized_scores = score_cases(normalized_cases)
-    del normalized_scores["usage"]  # The usage of the same calls as the strict column.
+    # Usage and latency belong to the capture, not to a scoring column.
+    del normalized_scores["usage"]
+    del normalized_scores["review_time"]
     custom_rule_sets = _custom_rule_sets(manifest["static_inputs"], prompt_root)
     return {
         "schema_version": 1,
@@ -916,6 +974,18 @@ def _quality_lines(scored: dict[str, Any]) -> list[str]:
     ]
 
 
+def _suggestions_line(suggestions: Mapping[str, Any] | None, *, indent: str = "") -> str | None:
+    if suggestions is None:
+        return None
+    if not suggestions.get("total", 0) and not suggestions.get("unchecked", 0):
+        return None
+    return (
+        f"{indent}Suggestions valid: {_percent(suggestions['share'])} "
+        f"({suggestions['valid']}/{suggestions['total']}, "
+        f"unchecked={suggestions.get('unchecked', 0)})"
+    )
+
+
 def format_console(report: dict[str, Any]) -> str:
     """Human-readable summary using the same counts as the JSON report."""
     provenance = report["provenance"]
@@ -933,6 +1003,7 @@ def format_console(report: dict[str, Any]) -> str:
         f"Static digest: {provenance['static_digest']}",
         f"Corpus digest: {provenance['corpus_digest']}",
         *_quality_lines(report),
+        *metric_lines(report),
         "Per category:",
     ]
     for name, counts in report["per_category"].items():
@@ -941,7 +1012,6 @@ def format_console(report: dict[str, Any]) -> str:
             f"Precision={_percent(counts['precision'])} Recall={_percent(counts['recall'])}"
         )
     lines.append(f"Severity mismatches: {len(report['severity_mismatches'])}")
-    # Shown only where they apply, so main-corpus summaries keep their exact lines.
     # In arm none the rules are not shown: what is found or flagged there is "without rules".
     rule = report.get("rule_constraints")
     if rule is not None and rule["total"]:
@@ -966,6 +1036,9 @@ def format_console(report: dict[str, Any]) -> str:
             f"Usage: calls={usage['calls']} tokens_in={usage['tokens_in']} "
             f"tokens_out={usage['tokens_out']} cost_usd={usage['cost_usd']}"
         )
+    sugg_line = _suggestions_line(report.get("suggestions"))
+    if sugg_line is not None:
+        lines.append(sugg_line)
     normalized = report.get("gateway_normalized")
     if normalized is not None:
         loss = normalized["attribution_loss"]
@@ -975,6 +1048,9 @@ def format_console(report: dict[str, Any]) -> str:
             "(not the published review):"
         )
         lines.extend(f"  {line}" for line in _quality_lines(normalized))
+        norm_sugg_line = _suggestions_line(normalized.get("suggestions"), indent="  ")
+        if norm_sugg_line is not None:
+            lines.append(norm_sugg_line)
         lines.append(
             f"  rule_name nulled by the post-processor: {nulled}/{loss['findings']} findings"
         )

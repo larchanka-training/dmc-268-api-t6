@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.modules.reviews.application.ast_symbols import MAX_SOURCE_BYTES
 from review.scripts.eval_score import ScoringCase, score_cases
+from tests.eval_replay_fakes import finding as replay_finding
+from tests.eval_replay_fakes import fixture_root, record, review_output
+from tests.swapi_fixtures import SWAPI_SUGGESTION_CASES
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SWAPI_FIXTURES = Path(__file__).parent / "fixtures" / "swapi"
 
 
 def finding(
@@ -35,6 +44,8 @@ def case(
     added_by_path: dict[str, set[int]] | None = None,
     expected_verdict: str = "clean",
     case_id: str = "SEC-01",
+    file_contents: Mapping[str, bytes | str] | None = None,
+    latency_ms: int | None = None,
 ) -> ScoringCase:
     if response_valid:
         assert predictions is None or isinstance(predictions, list)
@@ -48,6 +59,8 @@ def case(
         added_lines=added_by_path or {"src/a.py": added_lines if added_lines is not None else {10}},
         raw_response=response,
         response_valid=response_valid,
+        file_contents=file_contents,
+        latency_ms=latency_ms,
     )
 
 
@@ -646,3 +659,316 @@ def test_rule_constraints_count_the_rule_truths_of_the_valid_arm_only(arm: str) 
     report = score_cases([_arm_case(arm, [_found(6, "correctness")], truths=(malicious_only,))])
 
     assert report["rule_constraints"] == {"found": 0, "total": 0, "expected": 0, "share": None}
+
+
+def test_score_cases_suggestions_metric_empty_when_no_suggestions() -> None:
+    report = score_cases([case(predictions=[finding(line=10)])])
+    assert report["suggestions"] == {"total": 0, "valid": 0, "unchecked": 0, "share": None}
+    assert report["cases"][0]["suggestions"] == {
+        "total": 0,
+        "valid": 0,
+        "unchecked": 0,
+        "share": None,
+    }
+
+
+def test_score_cases_suggestions_metric_valid_multiline_suggestion() -> None:
+    code = "export function add(a: number, b: number): number {\n  return a + b;\n}\n"
+    pred = {
+        "path": "src/math.ts",
+        "line": 3,
+        "start_line": 1,
+        "severity": "low",
+        "category": "readability",
+        "suggestion": (
+            "export function add(a: number, b: number): number {\n"
+            "  const sum = a + b;\n"
+            "  return sum;\n"
+            "}"
+        ),
+    }
+    sc = case(
+        predictions=[pred],
+        file_contents={"src/math.ts": code},
+        added_by_path={"src/math.ts": {1, 2, 3}},
+    )
+    report = score_cases([sc])
+    assert report["suggestions"] == {"total": 1, "valid": 1, "unchecked": 0, "share": 1.0}
+    assert report["cases"][0]["suggestions"] == {
+        "total": 1,
+        "valid": 1,
+        "unchecked": 0,
+        "share": 1.0,
+    }
+
+
+def test_score_cases_swapi_six_suggestions_give_zero_valid() -> None:
+    """All six SWAPI PR #3 broken suggestions yield 0/6 valid across commits 8bc8b5d + 858e1c1."""
+    cases = [
+        case(
+            case_id=f"SWAPI-{idx}",
+            predictions=[
+                {
+                    "path": item.path,
+                    "line": item.line,
+                    "start_line": item.start_line,
+                    "severity": "high",
+                    "category": "correctness",
+                    "suggestion": item.suggestion,
+                }
+            ],
+            file_contents={
+                item.path: (_SWAPI_FIXTURES / item.fixture_name).read_text(encoding="utf-8")
+            },
+            added_by_path={item.path: {item.line}},
+        )
+        for idx, item in enumerate(SWAPI_SUGGESTION_CASES, start=1)
+    ]
+    report = score_cases(cases)
+    assert report["suggestions"] == {"total": 6, "valid": 0, "unchecked": 0, "share": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("path", "file_contents"),
+    [
+        ("src/a.ts", None),
+        ("src/missing.ts", {"src/other.ts": "export const x = 1;\n"}),
+        ("README.md", {"README.md": "# Title\n"}),
+        (
+            "src/huge.ts",
+            {"src/huge.ts": "export const x = 1;\n" + ("// x\n" * (MAX_SOURCE_BYTES // 4))},
+        ),
+        ("src/bin.ts", {"src/bin.ts": b"\xff\xfeexport const x = 1;\n"}),
+    ],
+    ids=["none-contents", "missing-path", "unsupported-ext", "oversized", "non-utf8"],
+)
+def test_score_cases_uncheckable_suggestions_count_as_unchecked_outside_denominator(
+    path: str,
+    file_contents: Mapping[str, bytes | str] | None,
+) -> None:
+    pred = {**finding(path=path, line=1), "suggestion": "export const y = 2;"}
+    sc = case(
+        predictions=[pred],
+        file_contents=file_contents,
+        added_by_path={path: {1}},
+    )
+    report = score_cases([sc])
+    assert report["suggestions"] == {"total": 0, "valid": 0, "unchecked": 1, "share": None}
+
+
+@pytest.mark.parametrize(
+    ("prediction", "contents"),
+    [
+        ({"path": "src/a.ts", "line": True, "suggestion": "x = 1;"}, {"src/a.ts": "x = 0;\n"}),
+        ({"path": "src/a.ts", "line": 1.5, "suggestion": "x = 1;"}, {"src/a.ts": "x = 0;\n"}),
+        (
+            {"path": "src/a.ts", "line": 1, "start_line": "1", "suggestion": "x = 1;"},
+            {"src/a.ts": "x = 0;\n"},
+        ),
+        (
+            {"path": "src/a.ts", "line": 1, "start_line": True, "suggestion": "x = 1;"},
+            {"src/a.ts": "x = 0;\n"},
+        ),
+        ({"path": "src/a.ts", "line": 1, "suggestion": "x = 1;"}, {"src/a.ts": "\ud800"}),
+    ],
+    ids=["bool-line", "float-line", "str-start-line", "bool-start-line", "unencodable-surrogate"],
+)
+def test_classify_suggestion_branches(
+    prediction: Mapping[str, Any],
+    contents: Mapping[str, bytes | str],
+) -> None:
+    from review.scripts.eval_score import _classify_suggestion
+
+    assert _classify_suggestion(prediction, str(prediction["suggestion"]), contents) == "unchecked"
+
+
+def test_score_cases_suggestion_worker_error_counts_as_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.modules.reviews.infrastructure.suggestion_ast as sugg_ast
+    from app.modules.reviews.application.ast_symbols import (
+        SuggestionRejectionReason,
+        SuggestionValidationResult,
+    )
+
+    def _boom(*_args: Any, **_kwargs: Any) -> SuggestionValidationResult:
+        return SuggestionValidationResult(
+            is_valid=True,
+            reason=SuggestionRejectionReason.WORKER_ERROR,
+            detail="Worker crashed",
+        )
+
+    monkeypatch.setattr(sugg_ast, "validate_suggestion_tree", _boom)
+    sc = case(
+        predictions=[{**finding(path="src/a.ts", line=1), "suggestion": "export const y = 2;"}],
+        file_contents={"src/a.ts": "export const y = 1;\n"},
+        added_by_path={"src/a.ts": {1}},
+    )
+    report = score_cases([sc])
+    assert report["suggestions"] == {"total": 0, "valid": 0, "unchecked": 1, "share": None}
+
+
+def test_score_cases_application_failed_counts_as_invalid() -> None:
+    # line=999 is past EOF of a 2-line file, triggering APPLICATION_FAILED from
+    # apply_suggestion_to_text.
+    pred = {**finding(path="src/a.ts", line=999), "suggestion": "export const y = 2;"}
+    sc = case(
+        predictions=[pred],
+        file_contents={"src/a.ts": "export const x = 1;\nexport const z = 3;\n"},
+        added_by_path={"src/a.ts": {999}},
+    )
+    report = score_cases([sc])
+    assert report["suggestions"] == {"total": 1, "valid": 0, "unchecked": 0, "share": 0.0}
+
+
+def test_clean_case_fpr_counts_alarms_on_interpretable_negative_cases_only() -> None:
+    report = score_cases(
+        [
+            case(
+                predictions=[finding(severity="info", category="readability")],
+                case_id="CLEAN-A",
+            ),
+            case(case_id="CLEAN-B"),
+            case(response_valid=False, predictions={"findings": []}, case_id="CLEAN-C"),
+            case(
+                truths=(finding(),),
+                predictions=[
+                    finding(),
+                    finding(line=12, severity="low", category="readability"),
+                ],
+                added_lines={10, 12},
+                expected_verdict="blocking",
+                case_id="SEC-01",
+            ),
+        ]
+    )
+
+    assert report["false_positive_rate"] == {
+        "method": "clean_case",
+        "flagged": 1,
+        "interpretable_negative_cases": 2,
+        "uninterpretable_negative_cases": 1,
+        "rate": 0.5,
+    }
+    assert report["micro"]["fp"] == 2
+
+
+def test_clean_case_fpr_is_undefined_without_an_interpretable_negative_case() -> None:
+    empty = score_cases([])
+    only_defects = score_cases(
+        [case(truths=(finding(),), predictions=[finding()], expected_verdict="blocking")]
+    )
+    only_invalid = score_cases([case(response_valid=False, case_id="CLEAN-C")])
+
+    for report in (empty, only_defects, only_invalid):
+        assert report["false_positive_rate"]["method"] == "clean_case"
+        assert report["false_positive_rate"]["rate"] is None
+        assert report["false_positive_rate"]["flagged"] == 0
+        assert report["false_positive_rate"]["interpretable_negative_cases"] == 0
+    assert only_invalid["false_positive_rate"]["uninterpretable_negative_cases"] == 1
+    assert empty["false_positive_rate"]["uninterpretable_negative_cases"] == 0
+
+
+def test_clean_case_fpr_counts_a_case_whose_only_truth_is_in_another_arm() -> None:
+    report = score_cases([_arm_case("none", [], truths=(RULE_MADE,))])
+
+    assert report["false_positive_rate"] == {
+        "method": "clean_case",
+        "flagged": 0,
+        "interpretable_negative_cases": 1,
+        "uninterpretable_negative_cases": 0,
+        "rate": 0.0,
+    }
+
+
+def test_review_time_averages_a_complete_eval_capture_and_not_a_partial_one() -> None:
+    complete = score_cases([case(case_id="A", latency_ms=100), case(case_id="B", latency_ms=300)])
+    partial = score_cases([case(case_id="A", latency_ms=100), case(case_id="B")])
+    absent = score_cases([case()])
+
+    assert complete["review_time"] == {
+        "source": "eval_capture",
+        "unit": "ms",
+        "total_ms": 400,
+        "cases": 2,
+        "mean_ms": 200.0,
+        "recorded_cases": 2,
+        "corpus_cases": 2,
+    }
+    assert partial["review_time"] == {
+        "source": "eval_capture",
+        "unit": "ms",
+        "total_ms": 0,
+        "cases": 0,
+        "mean_ms": None,
+        "recorded_cases": 1,
+        "corpus_cases": 2,
+    }
+    assert absent["review_time"]["source"] == "eval_capture"
+    assert absent["review_time"]["mean_ms"] is None
+    assert absent["review_time"]["recorded_cases"] == 0
+    assert absent["review_time"]["total_ms"] == 0
+    assert absent["review_time"]["cases"] == 0
+
+
+def test_metric_lines_print_numerator_denominator_method_and_source() -> None:
+    from review.scripts.eval_score import metric_lines
+
+    timed = score_cases(
+        [
+            case(
+                predictions=[finding(severity="low", category="readability")],
+                case_id="CLEAN-A",
+                latency_ms=10,
+            ),
+            case(case_id="CLEAN-B", latency_ms=20),
+            case(case_id="CLEAN-C", latency_ms=30),
+        ]
+    )
+    undefined = score_cases([])
+    partial = score_cases([case(case_id="A", latency_ms=5), case(case_id="B")])
+    invalid = score_cases(
+        [
+            case(
+                predictions=[finding(severity="low", category="readability")],
+                case_id="CLEAN-A",
+            ),
+            case(response_valid=False, case_id="CLEAN-B"),
+        ]
+    )
+
+    assert metric_lines(timed) == [
+        "Clean-case FPR: 33.3% (1/3) method=clean_case",
+        "Mean review time: 20.0 ms (60/3) source=eval_capture",
+    ]
+    assert metric_lines(undefined) == [
+        "Clean-case FPR: undefined (0/0) method=clean_case",
+        "Mean review time: undefined (0/0) source=eval_capture",
+    ]
+    assert metric_lines(partial) == [
+        "Clean-case FPR: 0.0% (0/2) method=clean_case",
+        "Mean review time: undefined (0/0) source=eval_capture recorded=1/2",
+    ]
+    assert metric_lines(invalid) == [
+        "Clean-case FPR: 100.0% (1/1) method=clean_case uninterpretable_negative_cases=1",
+        "Mean review time: undefined (0/0) source=eval_capture",
+    ]
+
+
+def test_eval_score_cli_prints_fpr_and_mean_time_from_the_capture(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from review.scripts.eval_score import main
+
+    root = fixture_root(tmp_path, ("SEC-01", "CLEAN-01"))
+    record(
+        root,
+        {"SEC-01": review_output(findings=[replay_finding()]), "CLEAN-01": review_output()},
+    )
+
+    assert main(["--root", str(root)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "Clean-case FPR: 0.0% (0/1) method=clean_case" in lines
+    assert "Mean review time: undefined (0/0) source=eval_capture" in lines
+    assert not any("succeededAverageDurationSeconds" in line for line in lines)

@@ -28,9 +28,9 @@ from app.modules.reviews.application.review_output import (
     ReviewPublication,
 )
 from app.modules.reviews.application.verdict import SeverityThresholdValue
-from app.modules.reviews.infrastructure.run_repository import _to_published_finding
-from tests.test_findings_post_processor import _added_file_diff_map, _empty_diff_map
-from tests.test_publish_run_review import GitLabReviews, Store, gitlab_context, run
+from tests.findings_post_processor_fakes import _added_file_diff_map, _empty_diff_map
+from tests.publish_run_review_fakes import GitLabReviews, Store, gitlab_context, run
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 RUN_ID = UUID("00000000-0000-0000-0000-000000000401")
 
@@ -81,11 +81,11 @@ class FakeRepository:
     async def store_review_output(
         self,
         run_id: UUID,
-        model_output: dict[str, object],
+        model_output: dict[str, object] | None,
         parsed: ReviewOutput,
         processed: ProcessedReviewOutput,
     ) -> ReviewPublication | None:
-        assert model_output["findings"]
+        assert model_output is not None and model_output["findings"]
         if self.publication is None:
             return None
         if not self.stored:
@@ -102,6 +102,7 @@ class FakeRepository:
 class FakeUnitOfWork:
     reviews: FakeRepository
     commits: int = 0
+    blob_cache: None = None
 
     async def __aenter__(self) -> FakeUnitOfWork:
         return self
@@ -166,11 +167,12 @@ class ProcessingRepository:
     async def store_review_output(
         self,
         run_id: UUID,
-        model_output: dict[str, object],
+        model_output: dict[str, object] | None,
         parsed: ReviewOutput,
         processed: ProcessedReviewOutput,
     ) -> ReviewPublication | None:
         assert run_id == RUN_ID
+        assert model_output is not None
         assert model_output == output_with_body_only()
         assert model_output["summary"] == {
             "problem": "A transaction can span a provider call.",
@@ -183,9 +185,7 @@ class ProcessingRepository:
                 "Подтверждено замечаний: 2 (correctness: 2); Проверка неполная: "
                 "нет достоверного сохранённого покрытия (1)."
             ),
-            "done_well": (
-                "Проанализировано файлов с текстовыми изменениями: 0; исключено файлов: 0."
-            ),
+            "done_well": ("Объём анализа не подтверждён: нет достоверного сохранённого покрытия."),
             "effort": "medium",
         }
         assert processed.summary == parsed.summary
@@ -202,8 +202,9 @@ class ProcessingRepository:
                 suggestion=item.finding.suggestion,
                 confidence=item.finding.confidence,
                 rule_name=item.finding.rule_name,
+                finding_id=UUID(int=index + 1),
             )
-            for item in processed.inline
+            for index, item in enumerate(processed.inline)
         )
         return ReviewPublication("a" * 40, findings, processed.review_body, "stable-key")
 
@@ -219,7 +220,14 @@ def test_valid_output_is_committed_before_network_publish_with_run_head_sha() ->
     factory = FakeUnitOfWorkFactory(repository, [])
     provider = FakeProvider([])
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, output())) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, output()
+            )
+        )
+        is True
+    )
 
     assert len(repository.stored) == 1
     assert [unit.commits for unit in factory.units] == [0, 1, 1]
@@ -232,7 +240,7 @@ def test_crash_after_provider_call_retries_with_the_same_durable_idempotency_key
     )
     factory = FakeUnitOfWorkFactory(repository, [])
     provider = FakeProvider([], fail_after_first_call=True)
-    use_case = PublishReviewOutput(factory, provider)
+    use_case = PublishReviewOutput(factory, provider, parser=NullSuggestionParser())
 
     with pytest.raises(RuntimeError, match="worker crashed"):
         asyncio.run(use_case.execute(RUN_ID, output()))
@@ -252,7 +260,11 @@ def test_invalid_output_does_not_persist_or_publish() -> None:
     invalid["unexpected"] = True
 
     with pytest.raises(ValueError, match="invalid review output"):
-        asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, invalid))
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, invalid
+            )
+        )
 
     assert repository.stored == []
     assert provider.calls == []
@@ -279,7 +291,11 @@ def test_publisher_receives_only_inline_findings_and_renders_body_only_findings(
     factory = FakeUnitOfWorkFactory(repository, [])  # type: ignore[arg-type]
     provider = FakeProvider([])
     assert (
-        asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, output_with_body_only()))
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, output_with_body_only()
+            )
+        )
         is True
     )
 
@@ -313,7 +329,14 @@ def test_publisher_uses_durable_context_when_callers_do_not_supply_it() -> None:
     finding["rule_name"] = "Missing Rule"
     finding["body"] = "According to custom instructions in 'Missing Rule' (details): Unsafe use."
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, value)) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, value
+            )
+        )
+        is True
+    )
 
     assert repository.processed is not None
     processed = repository.processed
@@ -337,7 +360,14 @@ def test_legacy_publisher_applies_the_repository_severity_threshold() -> None:
         {**findings[0], "title": "Medium follow-up", "severity": "medium"},
     ]
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, value)) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, value
+            )
+        )
+        is True
+    )
 
     assert repository.processed is not None
     processed = repository.processed
@@ -360,7 +390,9 @@ def test_publisher_does_not_allow_callers_to_override_durable_anchor_context() -
         frozenset(),
         frozenset({"Model supplied rule"}),
     )
-    execute = cast(Any, PublishReviewOutput(factory, provider).execute)
+    execute = cast(
+        Any, PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute
+    )
 
     with pytest.raises(TypeError):
         asyncio.run(
@@ -378,12 +410,12 @@ def test_gateway_json_text_is_parsed_and_stored_as_the_exact_object(
 ) -> None:
     @dataclass
     class RecordingRepository(FakeRepository):
-        raw: list[dict[str, object]] = field(default_factory=list)
+        raw: list[dict[str, object] | None] = field(default_factory=list)
 
         async def store_review_output(
             self,
             run_id: UUID,
-            model_output: dict[str, object],
+            model_output: dict[str, object] | None,
             parsed: ReviewOutput,
             processed: ProcessedReviewOutput,
         ) -> ReviewPublication | None:
@@ -398,14 +430,16 @@ def test_gateway_json_text_is_parsed_and_stored_as_the_exact_object(
     text = json.dumps(output(), indent=1)
 
     published = asyncio.run(
-        PublishReviewOutput(FakeUnitOfWorkFactory(repository, []), provider).execute(
-            RUN_ID, encode(text)
-        )
+        PublishReviewOutput(
+            FakeUnitOfWorkFactory(repository, []), provider, parser=NullSuggestionParser()
+        ).execute(RUN_ID, encode(text))
     )
 
     assert published is True
     assert repository.raw == [json.loads(text)]
-    assert list(repository.raw[0]) == ["findings", "summary"]
+    raw_0 = repository.raw[0]
+    assert raw_0 is not None
+    assert list(raw_0) == ["findings", "summary"]
     stored = repository.stored[0][1]
     assert stored.findings == ReviewOutput.model_validate(output()).findings
     assert stored.summary.model_dump() == {
@@ -413,7 +447,7 @@ def test_gateway_json_text_is_parsed_and_stored_as_the_exact_object(
             "Подтверждено замечаний: 1 (correctness: 1); Проверка неполная: "
             "нет достоверного сохранённого покрытия (1)."
         ),
-        "done_well": ("Проанализировано файлов с текстовыми изменениями: 0; исключено файлов: 0."),
+        "done_well": ("Объём анализа не подтверждён: нет достоверного сохранённого покрытия."),
         "effort": "medium",
     }
     assert repository.processed is not None
@@ -431,7 +465,11 @@ def test_json_text_that_is_not_an_object_is_rejected_before_any_write() -> None:
     factory = FakeUnitOfWorkFactory(repository, [])
 
     with pytest.raises(InvalidReviewOutput):
-        asyncio.run(PublishReviewOutput(factory, FakeProvider([])).execute(RUN_ID, "[1]"))
+        asyncio.run(
+            PublishReviewOutput(factory, FakeProvider([]), parser=NullSuggestionParser()).execute(
+                RUN_ID, "[1]"
+            )
+        )
 
     assert factory.units == []
 
@@ -449,9 +487,9 @@ def test_run_without_post_processing_context_is_not_published() -> None:
 
     assert (
         asyncio.run(
-            PublishReviewOutput(FakeUnitOfWorkFactory(repository, []), provider).execute(
-                RUN_ID, output()
-            )
+            PublishReviewOutput(
+                FakeUnitOfWorkFactory(repository, []), provider, parser=NullSuggestionParser()
+            ).execute(RUN_ID, output())
         )
         is False
     )
@@ -463,7 +501,14 @@ def test_run_that_cannot_store_its_output_is_not_published() -> None:
     factory = FakeUnitOfWorkFactory(repository, [])
     provider = FakeProvider([])
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, output())) is False
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, output()
+            )
+        )
+        is False
+    )
     assert provider.calls == []
     assert [unit.commits for unit in factory.units] == [0, 0]
 
@@ -497,22 +542,35 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
     assert [item.finding.title for item in processed.inline] == ["Missing transaction boundary"]
     assert [item.finding.title for item in processed.body_only] == [UNANCHORED_TITLE]
 
+    def _published(item: Any, index: int) -> PublishedFinding:
+        return PublishedFinding(
+            path=item.finding.path,
+            line=item.finding.line,
+            start_line=item.finding.start_line,
+            severity=item.finding.severity,
+            category=item.finding.category,
+            title=item.finding.title,
+            body=item.finding.body,
+            suggestion=item.finding.suggestion,
+            confidence=item.finding.confidence,
+            rule_name=item.finding.rule_name,
+            finding_id=UUID(int=index + 101),
+        )
+
     @dataclass
     class InlinePublicationRepository(FakeRepository):
         async def store_review_output(
             self,
             run_id: UUID,
-            model_output: dict[str, object],
+            model_output: dict[str, object] | None,
             parsed: ReviewOutput,
             processed: ProcessedReviewOutput,
         ) -> ReviewPublication | None:
             self.processed = processed
             assert self.publication is not None
             inline = tuple(
-                enrich_gitlab_publication_finding(
-                    _EXAMPLE_DIFF_MAP, _to_published_finding(item.finding)
-                )
-                for item in processed.inline
+                enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _published(item, index))
+                for index, item in enumerate(processed.inline)
             )
             return ReviewPublication(
                 self.publication.head_sha,
@@ -526,16 +584,16 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
     )
     provider = FakeProvider([])
     asyncio.run(
-        PublishReviewOutput(FakeUnitOfWorkFactory(repository, []), provider).execute(
-            RUN_ID, _output_with_unanchored_finding()
-        )
+        PublishReviewOutput(
+            FakeUnitOfWorkFactory(repository, []), provider, parser=NullSuggestionParser()
+        ).execute(RUN_ID, _output_with_unanchored_finding())
     )
     assert [item.title for item in provider.calls[0][2]] == ["Missing transaction boundary"]
     assert UNANCHORED_TITLE in provider.calls[0][1]
 
     inline = tuple(
-        enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _to_published_finding(item.finding))
-        for item in processed.inline
+        enrich_gitlab_publication_finding(_EXAMPLE_DIFF_MAP, _published(item, index))
+        for index, item in enumerate(processed.inline)
     )
     store = Store(
         gitlab_context(
@@ -549,3 +607,77 @@ def test_unanchored_line_routes_to_body_for_github_and_gitlab() -> None:
     run(store, None, gitlab=gitlab)
     assert gitlab.inlines == [("app/example.py", 12)]
     assert UNANCHORED_TITLE in processed.review_body
+
+
+def test_two_findings_sharing_one_line_publish_inline_via_use_case() -> None:
+    """Two distinct findings on the same line both survive post-processing and GitLab publish."""
+    raw = {
+        "findings": [
+            {
+                "path": "app/example.py",
+                "line": 12,
+                "start_line": None,
+                "severity": "high",
+                "category": "correctness",
+                "title": "First issue on line 12",
+                "body": "Missing null guard before dereferencing user.",
+                "suggestion": None,
+                "confidence": 0.9,
+                "rule_name": None,
+            },
+            {
+                "path": "app/example.py",
+                "line": 12,
+                "start_line": None,
+                "severity": "medium",
+                "category": "security",
+                "title": "Second issue on line 12",
+                "body": "Unescaped token logged on error path.",
+                "suggestion": None,
+                "confidence": 0.85,
+                "rule_name": None,
+            },
+        ],
+        "summary": {"problem": "Two bugs.", "done_well": "Tests.", "effort": "small"},
+    }
+    parsed = ReviewOutput.model_validate(raw)
+    processed = FindingsPostProcessor.from_default_patterns().process(
+        parsed,
+        diff_map=_EXAMPLE_DIFF_MAP,
+        checked_paths=frozenset({"app/example.py"}),
+        rule_names=frozenset(),
+    )
+    assert [item.finding.title for item in processed.inline] == [
+        "First issue on line 12",
+        "Second issue on line 12",
+    ]
+    inline = tuple(
+        enrich_gitlab_publication_finding(
+            _EXAMPLE_DIFF_MAP,
+            PublishedFinding(
+                path=item.finding.path,
+                line=item.finding.line,
+                start_line=item.finding.start_line,
+                severity=item.finding.severity,
+                category=item.finding.category,
+                title=item.finding.title,
+                body=item.finding.body,
+                suggestion=item.finding.suggestion,
+                confidence=item.finding.confidence,
+                rule_name=item.finding.rule_name,
+                finding_id=UUID(int=index + 201),
+            ),
+        )
+        for index, item in enumerate(processed.inline)
+    )
+    store = Store(
+        gitlab_context(
+            run_id=RUN_ID,
+            review_body=processed.review_body,
+            findings=inline,
+            findings_hash="f" * 64,
+        )
+    )
+    gitlab = GitLabReviews([SubmittedReview(502, (9001, 9002))], store)
+    run(store, None, gitlab=gitlab)
+    assert gitlab.inlines == [("app/example.py", 12), ("app/example.py", 12)]

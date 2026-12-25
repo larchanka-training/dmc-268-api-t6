@@ -46,13 +46,35 @@ from app.modules.reviews.application.run_trace import RunTrace, traced_step
 from app.modules.reviews.application.vcs_diff import (
     MAX_BLOB_BYTES,
     FetchVcsReviewInput,
+    OmissionReason,
     PullRequestLocator,
     VcsProvider,
     VcsProviderSelector,
     VcsStageVerifier,
+    is_binary_content,
 )
 
 _LOGGER = logging.getLogger(__name__)
+_UNCACHEABLE_OMISSION_REASONS = frozenset(
+    {
+        OmissionReason.TOO_LARGE.value,
+        OmissionReason.GENERATED.value,
+        OmissionReason.BINARY.value,
+    }
+)
+
+
+def _decode_cacheable_blob(blob: bytes) -> str | None:
+    """Decode a VCS blob only when it fits ``MAX_BLOB_BYTES`` and carries no binary content."""
+    if len(blob) > MAX_BLOB_BYTES or is_binary_content(blob):
+        return None
+    try:
+        content = blob.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if "\x00" in content:
+        return None
+    return content
 
 
 class RunDiffProvider(Protocol):
@@ -137,8 +159,9 @@ class ReviewContextStagePort(Protocol):
         """Enforce the attempt's policy, then build its context.
 
         On the snapshot path a change without analysable text raises ``NoReviewableText``
-        after its ``context.build`` (coverage none, #130 F5, or no-text partial). ``prepare``
-        lets it through; only ``ExecuteReviewRun`` handles it, around ``prepare``.
+        after its ``context.build`` (coverage none, #130 F5, or no-text partial), and a
+        summary-only stop (#313) raises ``SummaryOnlyReview``. ``prepare`` lets both
+        through; only ``ExecuteReviewRun`` handles them, around ``prepare``.
         """
         ...
 
@@ -186,8 +209,9 @@ class ReviewRunProcessor:
 
         The worker never calls it: ``ExecuteReviewRun`` calls ``prepare``. With a context
         stage, ``NoReviewableText`` (a snapshot-path change without analysable text, CVS §2.2)
-        leaves this method unhandled; only ``ExecuteReviewRun`` handles it, around
-        ``prepare``, and ``classify_failure`` would make it a retryable ``internal_error``.
+        and ``SummaryOnlyReview`` (#313) leave this method unhandled; only ``ExecuteReviewRun``
+        handles them, around ``prepare``, and ``classify_failure`` would make them a
+        retryable ``internal_error``.
         """
 
         return await self.prepare(run_id) is not None
@@ -265,6 +289,7 @@ class ReviewRunProcessor:
                             deletions=file.deletions,
                             changes=file.changes,
                             omission_reason=omission_by_path.get(file.filename),
+                            unknown_line_counts=file.unknown_line_counts,
                         )
                         for file in fetched.files
                     ]
@@ -399,20 +424,31 @@ class ReviewRunProcessor:
         assert self._provider is not None
         blobs: list[tuple[BlobCacheKey, str]] = []
         for file in files:
-            if run.repository_id is None or file.blob_sha is None:
+            if (
+                run.repository_id is None
+                or file.blob_sha is None
+                or file.omission_reason in _UNCACHEABLE_OMISSION_REASONS
+            ):
                 continue
             content = await self._provider.fetch_file_content(
                 code_change_id=run.code_change_id,
                 head_sha=run.head_sha,
                 path=file.filename,
             )
+            try:
+                raw = content.encode("utf-8")
+            except UnicodeEncodeError:
+                continue
+            cacheable = _decode_cacheable_blob(raw)
+            if cacheable is None:
+                continue
             blobs.append(
                 (
                     BlobCacheKey(
                         repository_id=run.repository_id,
                         blob_sha=file.blob_sha,
                     ),
-                    content,
+                    cacheable,
                 )
             )
         if blobs:
@@ -435,7 +471,7 @@ class ReviewRunProcessor:
             if (
                 file.blob_sha is None
                 or file.blob_sha in failed_blob_shas
-                or file.omission_reason in {"too_large", "generated"}
+                or file.omission_reason in _UNCACHEABLE_OMISSION_REASONS
             ):
                 continue
             key = BlobCacheKey(run.repository_id, file.blob_sha)
@@ -476,13 +512,8 @@ class ReviewRunProcessor:
                     exc_info=True,
                 )
                 continue
-            if len(blob) > MAX_BLOB_BYTES:
-                continue
-            try:
-                content = blob.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            if "\x00" in content:
+            content = _decode_cacheable_blob(blob)
+            if content is None:
                 continue
             blobs.append((key, content))
 

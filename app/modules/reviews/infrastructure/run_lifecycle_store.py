@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, and_, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -26,11 +26,21 @@ from app.modules.reviews.application.check_runs import (
     is_summary_only_stop,
     summary_only_reason_of,
 )
+from app.modules.reviews.application.diff_map import VcsProviderName
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.handle_review_run import RunGuardSnapshot
 from app.modules.reviews.application.policy_errors import policy_error_detail
+from app.modules.reviews.application.pr_limits import (
+    RATE_LIMIT_WINDOW_1H,
+    RATE_LIMIT_WINDOW_5M,
+    RATE_LIMIT_WINDOW_24H,
+    RateLimitWindowCounts,
+)
 from app.modules.reviews.application.process_run import RunVcsInput
 from app.modules.reviews.application.publish_run_review import (
+    GITHUB_PUBLISH_TOOL,
+    TRACE_GITHUB_REVIEW_ID,
+    TRACE_REVIEW_EVENT,
     PublicationIdentity,
     PublishContext,
     publication_matches,
@@ -41,6 +51,7 @@ from app.modules.reviews.application.try_enqueue_webhook_run import PendingRunMe
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
 from app.modules.reviews.application.verdict import (
     HashedFinding,
+    ReviewEvent,
     findings_hash,
     review_event,
     severity_counts,
@@ -54,6 +65,7 @@ from app.modules.reviews.infrastructure.models import (
     FinalReviewResult,
     Finding,
     Run,
+    RunAction,
 )
 from app.modules.reviews.infrastructure.publication_findings import published_finding_from_row
 from app.modules.reviews.infrastructure.publication_plan import SavedPublicationPlan
@@ -108,13 +120,13 @@ def _pointer_rows() -> Select[tuple[Run, CodeChange, Repository, ProviderInstall
         )
         .where(
             or_(
-                ProviderInstallation.provider == "github",
+                ProviderInstallation.provider == VcsProviderName.GITHUB,
                 and_(
-                    ProviderInstallation.provider == "gitlab",
+                    ProviderInstallation.provider == VcsProviderName.GITLAB,
                     gitlab.c.origin_provider_installation_id.is_not(None),
                 ),
                 and_(
-                    ProviderInstallation.provider == "bitbucket",
+                    ProviderInstallation.provider == VcsProviderName.BITBUCKET,
                     active_bitbucket_run_origin(),
                 ),
             )
@@ -130,7 +142,7 @@ async def _origin_active(
 ) -> bool:
     if not origin_active(run, repository, installation):
         return False
-    if installation.provider != "bitbucket":
+    if installation.provider != VcsProviderName.BITBUCKET:
         return True
     return (
         await session.scalar(
@@ -226,6 +238,28 @@ class SqlAlchemyRunLifecycleStore:
         if row is None:
             return None
         run, pr, repository, installation, daily_budget = row
+        # RunGuard evaluates title keywords after taking FOR UPDATE OF runs. A separate
+        # statement takes a fresh READ COMMITTED snapshot so an edited PR title committed
+        # while claim waited on the Run lock is visible here without locking CodeChange.
+        fresh_guard_row = (
+            await self._session.execute(
+                select(
+                    CodeChange.title,
+                    CodeChange.ai_review_labeled,
+                    Repository.skip_title_keywords,
+                )
+                .join(Repository, CodeChange.repository_id == Repository.id)
+                .where(CodeChange.id == pr.id)
+            )
+        ).one_or_none()
+        pr_title = fresh_guard_row[0] if fresh_guard_row is not None else pr.title
+        ai_review_labeled = (
+            bool(fresh_guard_row[1]) if fresh_guard_row is not None else pr.ai_review_labeled
+        )
+        raw_keywords = (
+            fresh_guard_row[2] if fresh_guard_row is not None else repository.skip_title_keywords
+        )
+        skip_title_keywords = tuple(raw_keywords) if raw_keywords else ()
         now = datetime.now(UTC)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         spent = await self._session.scalar(
@@ -252,6 +286,83 @@ class SqlAlchemyRunLifecycleStore:
             prompt_version_id=run.prompt_version_id,
             rule_version_id=run.rule_version_id,
             repository_id=repository.id,
+            code_change_id=run.code_change_id,
+            trigger=run.trigger,
+            provider=installation.provider,
+            pr_title=pr_title,
+            ai_review_labeled=ai_review_labeled,
+            skip_title_keywords=skip_title_keywords,
+        )
+
+    async def count_rate_limit_windows(
+        self,
+        *,
+        run_id: UUID,
+        workspace_id: UUID,
+        repository_id: UUID | None,
+        code_change_id: UUID | None,
+        now: datetime,
+    ) -> RateLimitWindowCounts:
+        # Serialize concurrent T5 claims across PRs of the same workspace (INC §7.3.1).
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('rate_limit:' || :workspace_id))"),
+            {"workspace_id": str(workspace_id)},
+        )
+        # Keep literal trigger predicates so PostgreSQL matches ix_runs_started_at_rate_limits.
+        row = (
+            await self._session.execute(
+                text(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (
+                            WHERE r.code_change_id = :code_change_id
+                              AND r.started_at > :cutoff_5m
+                        ) AS pr_5m,
+                        COUNT(*) FILTER (
+                            WHERE r.code_change_id = :code_change_id
+                              AND r.started_at > :cutoff_1h
+                        ) AS pr_1h,
+                        COUNT(*) FILTER (
+                            WHERE cc.repository_id = :repository_id
+                              AND r.started_at > :cutoff_1h
+                        ) AS repo_1h,
+                        COUNT(*) FILTER (
+                            WHERE cc.repository_id = :repository_id
+                        ) AS repo_24h,
+                        COUNT(*) FILTER (
+                            WHERE r.started_at > :cutoff_1h
+                        ) AS ws_1h,
+                        COUNT(*) AS ws_24h
+                    FROM runs r
+                    JOIN code_changes cc ON cc.id = r.code_change_id
+                    JOIN repositories repo ON repo.id = cc.repository_id
+                    JOIN provider_installations pi ON pi.id = repo.provider_installation_id
+                    WHERE pi.workspace_id = :workspace_id
+                      AND r.id <> :current_run_id
+                      AND r.started_at IS NOT NULL
+                      AND r.started_at > :cutoff_24h
+                      AND r.trigger IN ('webhook', 'manual')
+                      AND r.state <> 'skipped'
+                    """
+                ),
+                {
+                    "workspace_id": workspace_id,
+                    "repository_id": repository_id,
+                    "code_change_id": code_change_id,
+                    "current_run_id": run_id,
+                    "cutoff_5m": now - RATE_LIMIT_WINDOW_5M,
+                    "cutoff_1h": now - RATE_LIMIT_WINDOW_1H,
+                    "cutoff_24h": now - RATE_LIMIT_WINDOW_24H,
+                },
+            )
+        ).one()
+        return RateLimitWindowCounts(
+            pr_5m=int(row.pr_5m),
+            pr_1h=int(row.pr_1h),
+            repo_1h=int(row.repo_1h),
+            repo_24h=int(row.repo_24h),
+            ws_1h=int(row.ws_1h),
+            ws_24h=int(row.ws_24h),
         )
 
     async def claim(
@@ -410,7 +521,7 @@ class SqlAlchemyRunLifecycleStore:
                 .where(
                     Run.id == run_id,
                     or_(
-                        ProviderInstallation.provider != "bitbucket",
+                        ProviderInstallation.provider != VcsProviderName.BITBUCKET,
                         active_bitbucket_run_origin(),
                     ),
                 )
@@ -431,6 +542,13 @@ class SqlAlchemyRunLifecycleStore:
             cancel_requested=run.cancel_requested,
         )
 
+    async def run_state(self, run_id: UUID) -> RunState | None:
+        """Return ``Run.state`` for ``run_id``, or None when absent."""
+        state: RunState | None = await self._session.scalar(
+            select(Run.state).where(Run.id == run_id)
+        )
+        return state
+
     async def run_message(self, run_id: UUID) -> PendingRunMessage | None:
         row = (await self._session.execute(_pointer_rows().where(Run.id == run_id))).one_or_none()
         return None if row is None else _message(*row)
@@ -450,12 +568,17 @@ class SqlAlchemyRunLifecycleStore:
             installation.external_id, repository.full_name, run.head_sha, run.id
         )
         if run.state != RunState.SUCCEEDED:
+            error_detail = (
+                run.error_message
+                if run.error_code == "title_keyword_matched" and run.error_message
+                else policy_error_detail(run.error_message)
+            )
             return CheckRunReport(
                 target,
                 run.state.value,
                 run.attempt,
                 run.error_code,
-                error_detail=policy_error_detail(run.error_message),
+                error_detail=error_detail,
                 provider=installation.provider,
             )
         findings = await self._published_findings(run_id)
@@ -485,11 +608,12 @@ class SqlAlchemyRunLifecycleStore:
         )[run_id]
         inline = sum(1 for item in findings if item.inline_comment)
         body_count = len(findings) - inline
+        verdict = None if summary_only else result.verdict
         return CheckRunReport(
             target,
             run.state.value,
             run.attempt,
-            verdict=None if summary_only else result.verdict,
+            verdict=verdict,
             coverage_status=result.coverage.status.value,
             saved_summary=result.summary,
             severity_counts=severity_counts(severities),
@@ -499,7 +623,38 @@ class SqlAlchemyRunLifecycleStore:
             summary_only=bool(summary_only),
             summary_reason=summary_only_reason_of(context_summary),
             provider=installation.provider,
+            # Only a blocking verdict's conclusion depends on the event (§7).
+            review_event=(
+                await self._published_review_event(run_id) if verdict == "blocking" else None
+            ),
         )
+
+    async def _published_review_event(self, run_id: UUID) -> ReviewEvent | None:
+        """The event GitHub accepted this Run's review with, from its publication trace (§7).
+
+        Read back from ``run_actions`` so every re-render, RunGuard's included, shows the
+        review that was posted, never the repository setting as it is now. For Runs with
+        ``final_review_results``, T8 freezes ``review_event`` in ``publication_plan`` and T17
+        reuses it, so every accepted step keeps the same event. For legacy Runs without a
+        saved plan, T17 rebuilds from the current setting while GitHub keeps the first
+        event, so ordering by index selects the original POST.
+        """
+        request = await self._session.scalar(
+            select(RunAction.request)
+            .where(
+                RunAction.run_id == run_id,
+                RunAction.tool == GITHUB_PUBLISH_TOOL,
+                RunAction.response.has_key(TRACE_GITHUB_REVIEW_ID),
+            )
+            .order_by(RunAction.index)
+            .limit(1)
+        )
+        event = None if request is None else request.get(TRACE_REVIEW_EVENT)
+        if event == "COMMENT":
+            return "COMMENT"
+        if event == "REQUEST_CHANGES":
+            return "REQUEST_CHANGES"
+        return None
 
     async def _publish_pointer(self, run: Run, repository: Repository) -> ReviewPublishPointer:
         saved = await self._session.get(FinalReviewResult, run.id)
@@ -574,12 +729,12 @@ class SqlAlchemyRunLifecycleStore:
                     BitbucketRunOrigin.run_id == run.id
                 )
             )
-            if provider == "bitbucket" and active
+            if provider == VcsProviderName.BITBUCKET and active
             else None
         )
         diff_map = (
             await load_publication_diff_map(self._session, run.id)
-            if plan is None and provider in {"gitlab", "bitbucket"}
+            if plan is None and provider in {VcsProviderName.GITLAB, VcsProviderName.BITBUCKET}
             else None
         )
         return PublishContext(
@@ -627,7 +782,9 @@ class SqlAlchemyRunLifecycleStore:
                     repository_external_id=repository.external_id,
                     repository_uuid=repository_uuid,
                 ),
-                base_ref=run.base_ref if installation.provider == "bitbucket" else None,
+                base_ref=run.base_ref
+                if installation.provider == VcsProviderName.BITBUCKET
+                else None,
             )
             if active
             else None,
@@ -702,14 +859,14 @@ class SqlAlchemyRunLifecycleStore:
             publishable = [by_id[finding_id] for finding_id in frozen_ids]
             for item in inline:
                 item.inline_comment = True
-        if moved_to_body_finding_ids:
-            moved = frozenset(moved_to_body_finding_ids)
-            for item in inline:
-                if item.id in moved:
-                    item.inline_comment = False
-        elif len(comment_ids) == len(inline):
+        moved = frozenset(moved_to_body_finding_ids)
+        for item in inline:
+            if item.id in moved:
+                item.inline_comment = False
+        posted_inline = [item for item in inline if item.id not in moved]
+        if len(comment_ids) == len(posted_inline):
             # GitHub returns review comments in submission order.
-            for finding, comment_id in zip(inline, comment_ids, strict=True):
+            for finding, comment_id in zip(posted_inline, comment_ids, strict=True):
                 await self._session.execute(
                     insert(Comment)
                     .values(
@@ -753,7 +910,7 @@ class SqlAlchemyRunLifecycleStore:
             ProviderInstallation.deleted_at.is_not(None),
             Repository.installation_available.is_(False),
             and_(
-                ProviderInstallation.provider == "bitbucket",
+                ProviderInstallation.provider == VcsProviderName.BITBUCKET,
                 ~active_bitbucket_run_origin(),
             ),
         )
@@ -893,6 +1050,27 @@ class SqlAlchemyRunTraceStore:
         """
         await self._require_running_origin(run_id)
         await self._mark_summary_only_rows(run_id)
+        return await self._reload_and_save_payload(run_id, summarize)
+
+    async def save_without_text_payload(
+        self,
+        run_id: UUID,
+        summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Clear review patches on no-text runs without setting summary_only, then store."""
+        await self._require_running_origin(run_id)
+        await self._session.execute(
+            update(CodeChangeDiff)
+            .where(CodeChangeDiff.run_id == run_id, CodeChangeDiff.review_patch.is_not(None))
+            .values(review_patch=None)
+        )
+        return await self._reload_and_save_payload(run_id, summarize)
+
+    async def _reload_and_save_payload(
+        self,
+        run_id: UUID,
+        summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+    ) -> dict[str, Any]:
         await self._session.flush()
         rows = (
             await self._session.scalars(

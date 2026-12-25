@@ -45,7 +45,12 @@ from app.modules.reviews.application.check_runs import (
     summary_only_reason_of,
 )
 from app.modules.reviews.application.conventions import ActiveConventionsPrompt
-from app.modules.reviews.application.diff_map import DiffMap, vcs_provider_name
+from app.modules.reviews.application.diff_map import (
+    DiffMap,
+    IncompleteReason,
+    VcsProviderName,
+    vcs_provider_name,
+)
 from app.modules.reviews.application.findings_post_processor import (
     ProcessedFinding,
     ProcessedReviewOutput,
@@ -57,6 +62,7 @@ from app.modules.reviews.application.get_run_comments import PublishedComment
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.get_run_file_lines import BlobCacheKey
 from app.modules.reviews.application.list_runs import RunCursor, RunListItem, RunProvider, RunUsage
+from app.modules.reviews.application.policy_errors import policy_diagnostic_from_run
 from app.modules.reviews.application.policy_snapshot import (
     CallManifest,
     ManifestBlock,
@@ -72,7 +78,6 @@ from app.modules.reviews.application.process_run import (
 from app.modules.reviews.application.prompt_builder import review_rule_from_stored
 from app.modules.reviews.application.review_output import (
     FindingPostProcessingInput,
-    PublishedFinding,
     ReviewOutput,
     ReviewPublication,
 )
@@ -82,7 +87,10 @@ from app.modules.reviews.application.run_coverage import (
     restore_context_coverage,
 )
 from app.modules.reviews.application.run_events import RunChange
-from app.modules.reviews.application.run_failures import RunCancelled
+from app.modules.reviews.application.run_failures import (
+    RunCancelled,
+    context_degradation_note_from_response,
+)
 from app.modules.reviews.application.store_review_output import (
     AcceptedReviewCheckpoint,
     FinalizedReviewPlan,
@@ -97,7 +105,6 @@ from app.modules.reviews.infrastructure.models import (
     CodeChange,
     CodeChangeDiff,
     ContextManifest,
-    ContextPayload,
     FinalReviewResult,
     Finding,
     PromptVersion,
@@ -112,9 +119,11 @@ from app.modules.reviews.infrastructure.run_action_records import insert_run_act
 from app.modules.reviews.infrastructure.run_notifications import notify_run_state
 from app.modules.reviews.infrastructure.run_origin import active_origin_condition, origin_active
 from app.modules.reviews.infrastructure.run_origin_locks import lock_run_origin_row
-from app.modules.reviews.infrastructure.saved_review_results import load_review_results
+from app.modules.reviews.infrastructure.saved_review_results import (
+    load_review_results,
+    summary_only_projection,
+)
 from app.modules.reviews.infrastructure.severity_threshold import severity_threshold_value
-from app.modules.reviews.infrastructure.summary_only_stop import summary_only_stop_conditions
 from app.modules.workspaces.infrastructure.repository_access import repository_access_predicate
 
 
@@ -208,7 +217,8 @@ class SqlAlchemyRunRepository:
             .scalar_subquery()
         )
         tokens_in, tokens_out, cost_usd = self._usage_totals()
-        summary_only = self._summary_only_projection()
+        summary_only = summary_only_projection()
+        policy_diagnostic = self._policy_diagnostic_projection()
         statement = (
             select(
                 Run,
@@ -222,6 +232,7 @@ class SqlAlchemyRunRepository:
                 cost_usd,
                 # Runs predating the origin migration have NULL origin; they are GitHub.
                 func.coalesce(ProviderInstallation.provider, "github"),
+                policy_diagnostic,
             )
             .join(CodeChange, Run.code_change_id == CodeChange.id)
             .join(Repository, CodeChange.repository_id == Repository.id)
@@ -263,7 +274,8 @@ class SqlAlchemyRunRepository:
             .scalar_subquery()
         )
         tokens_in, tokens_out, cost_usd = self._usage_totals()
-        summary_only = self._summary_only_projection()
+        summary_only = summary_only_projection()
+        policy_diagnostic = self._policy_diagnostic_projection()
         statement = (
             select(
                 Run,
@@ -276,6 +288,7 @@ class SqlAlchemyRunRepository:
                 tokens_out,
                 cost_usd,
                 func.coalesce(ProviderInstallation.provider, "github"),
+                policy_diagnostic,
             )
             .join(CodeChange, Run.code_change_id == CodeChange.id)
             .join(Repository, CodeChange.repository_id == Repository.id)
@@ -341,9 +354,6 @@ class SqlAlchemyRunRepository:
             summary=result.summary if result is not None else None,
             saved_result=result,
             usage_calls=int(usage_calls or 0),
-            tokens_in=0,
-            tokens_out=0,
-            cost_usd=Decimal(0),
         )
 
     async def get_published_comments(self, run_id: UUID) -> list[PublishedComment] | None:
@@ -460,8 +470,9 @@ class SqlAlchemyRunRepository:
         run, repository, installation = row
         if installation is None or not origin_active(run, repository, installation):
             raise RunCancelled("installation_unavailable")
-        if installation.provider == "bitbucket" and not await bitbucket_run_origin_active(
-            session, run.id
+        if (
+            installation.provider == VcsProviderName.BITBUCKET
+            and not await bitbucket_run_origin_active(session, run.id)
         ):
             raise RunCancelled("installation_unavailable")
         if run.state != RunState.RUNNING:
@@ -492,6 +503,7 @@ class SqlAlchemyRunRepository:
                     changes=snapshot.changes,
                     omission_reason=snapshot.omission_reason,
                     summary_only=snapshot.summary_only,
+                    unknown_line_counts=snapshot.unknown_line_counts,
                 )
                 for snapshot in snapshots
             ]
@@ -535,7 +547,7 @@ class SqlAlchemyRunRepository:
                 Run.id == run_id,
                 active_origin_condition(),
                 or_(
-                    ProviderInstallation.provider != "bitbucket",
+                    ProviderInstallation.provider != VcsProviderName.BITBUCKET,
                     active_bitbucket_run_origin(),
                 ),
             )
@@ -558,7 +570,7 @@ class SqlAlchemyRunRepository:
                 repository_external_id=row[9],
                 repository_uuid=row[10],
             ),
-            base_ref=row[11] if row[7] == "bitbucket" else None,
+            base_ref=row[11] if row[7] == VcsProviderName.BITBUCKET else None,
         )
 
     async def get_run_conventions_input(self, run_id: UUID) -> RunConventionsInput | None:
@@ -692,23 +704,20 @@ class SqlAlchemyRunRepository:
         )
 
     @staticmethod
-    def _summary_only_projection() -> ColumnElement[bool]:
-        # A marked row, or the stage stop when every visible file stayed unmarked.
-        marked = (
-            select(func.bool_or(CodeChangeDiff.summary_only))
-            .select_from(CodeChangeDiff)
-            .where(CodeChangeDiff.run_id == Run.id)
+    def _policy_diagnostic_projection() -> ColumnElement[Any]:
+        # Structured diagnostic recorded by traced_step on a policy failure (#204).
+        return (
+            select(RunAction.response["error"]["diagnostic"])
+            .where(
+                Run.state == RunState.FAILED,
+                Run.error_code.startswith("policy_", autoescape=True),
+                RunAction.run_id == Run.id,
+                RunAction.response["error"]["diagnostic"].is_not(None),
+            )
+            .order_by(RunAction.index.desc(), RunAction.id.desc())
+            .limit(1)
             .scalar_subquery()
         )
-        stopped = (
-            select(ContextPayload.run_id)
-            .where(
-                ContextPayload.run_id == Run.id,
-                *summary_only_stop_conditions(ContextPayload.summary),
-            )
-            .exists()
-        )
-        return or_(func.coalesce(marked, False), stopped).label("summary_only")
 
     @staticmethod
     def _to_diff_snapshot(row: CodeChangeDiff) -> DiffSnapshot:
@@ -724,6 +733,7 @@ class SqlAlchemyRunRepository:
             omission_reason=row.omission_reason,
             review_patch=row.review_patch,
             summary_only=row.summary_only,
+            unknown_line_counts=row.unknown_line_counts,
         )
 
     @staticmethod
@@ -738,9 +748,15 @@ class SqlAlchemyRunRepository:
         tokens_out: int,
         cost_usd: Decimal,
         provider: str,
+        trace_diagnostic: dict[str, Any] | None = None,
     ) -> RunListItem:
-        if provider not in {"github", "gitlab", "bitbucket"}:
+        if provider not in {
+            VcsProviderName.GITHUB,
+            VcsProviderName.GITLAB,
+            VcsProviderName.BITBUCKET,
+        }:
             raise ValueError("unsupported repository provider")
+        typed_provider = type_cast(RunProvider, provider)
         return RunListItem(
             id=run.id,
             status=run.state,
@@ -760,13 +776,21 @@ class SqlAlchemyRunRepository:
             created_at=run.created_at,
             trigger=run.trigger,
             summary_only=summary_only,
-            provider=type_cast(RunProvider, provider),
+            provider=typed_provider,
             usage=RunUsage(
                 tokens_in=int(tokens_in),
                 tokens_out=int(tokens_out),
                 cost_usd=Decimal(cost_usd),
             ),
             triggered_by=run.triggered_by,
+            data_purged=run.data_purged_at is not None,
+            policy_diagnostic=policy_diagnostic_from_run(
+                status=run.state,
+                error_code=run.error_code,
+                error_message=run.error_message,
+                provider=typed_provider,
+                trace_diagnostic=trace_diagnostic,
+            ),
         )
 
     @staticmethod
@@ -812,8 +836,13 @@ async def load_publication_diff_map(
     snapshots: list[DiffSnapshot] | None = None,
     diff_old_sha: str | None = None,
     file_list_complete: bool = True,
+    incomplete_reasons: tuple[IncompleteReason, ...] | None = None,
 ) -> DiffMap | None:
-    """Rebuild DiffMap/v1 from durable snapshots for publish bucketing and GitLab coords."""
+    """Rebuild DiffMap/v1 from durable snapshots for publish bucketing and GitLab coords.
+
+    ``diff_old_sha`` defaults to ``None`` when omitted (without ``context.build``
+    provenance, the rebuilt digest differs from ``context.build``).
+    """
     row = (
         await session.execute(
             select(
@@ -857,6 +886,7 @@ async def load_publication_diff_map(
         snapshots=snapshots,
         provider=vcs_provider_name(provider),
         file_list_complete=file_list_complete,
+        incomplete_reasons=incomplete_reasons,
     )
 
 
@@ -1145,6 +1175,7 @@ class SqlAlchemyReviewOutputRepository:
             snapshots=durable,
             diff_old_sha=pins.diff_old_sha if pins is not None else None,
             file_list_complete=pins.file_list_complete if pins is not None else True,
+            incomplete_reasons=pins.incomplete_reasons if pins is not None else None,
         )
         if diff_map is None:
             return None
@@ -1169,6 +1200,7 @@ class SqlAlchemyReviewOutputRepository:
                 any(item.summary_only for item in durable) or is_summary_only_stop(response_value)
             ),
             summary_reason=summary_only_reason_of(response_value),
+            context_degradation_note=context_degradation_note_from_response(response_value),
             github_repository_full_name=full_name if provider == "github" else None,
         )
 
@@ -1216,7 +1248,7 @@ class SqlAlchemyReviewOutputRepository:
             raise ValueError("finalization requires a publication provider")
         diff_map = (
             await load_publication_diff_map(self._session, run_id)
-            if inline and provider in {"gitlab", "bitbucket"}
+            if inline and provider in {VcsProviderName.GITLAB, VcsProviderName.BITBUCKET}
             else None
         )
         findings = []
@@ -1347,23 +1379,33 @@ class SqlAlchemyReviewOutputRepository:
                 duration_ms=0,
             )
         if run.review_body is None:
-            findings = tuple(_to_published_finding(item.finding) for item in processed.inline)
             records = (*processed.inline, *processed.body_only, *processed.dropped)
-            self._session.add_all([_to_finding(run_id, item) for item in records])
+            finding_rows = [_to_finding(run_id, item) for item in records]
+            self._session.add_all(finding_rows)
             run.review_body = processed.review_body
+            run.state = RunState.PUBLISHING
+            await self._session.flush()
+            inline_rows = [item for item in finding_rows if item.inline_comment]
         else:
-            rows = (
-                await self._session.scalars(
-                    select(Finding)
-                    .where(Finding.run_id == run_id, Finding.inline_comment.is_(True))
-                    .order_by(Finding.created_at.asc(), Finding.id.asc())
-                )
-            ).all()
-            findings = tuple(_to_published_finding_row(item) for item in rows)
+            inline_rows = list(
+                (
+                    await self._session.scalars(
+                        select(Finding)
+                        .where(Finding.run_id == run_id, Finding.inline_comment.is_(True))
+                        .order_by(Finding.created_at.asc(), Finding.id.asc())
+                    )
+                ).all()
+            )
+            run.state = RunState.PUBLISHING
+            await self._session.flush()
 
+        # Legacy store_review_output serves the GitHub-only direct-publish path (no DiffMap
+        # coordinate enrichment); rows are flushed first so item.id is populated.
+        findings = tuple(
+            published_finding_from_row(item, None, provider=VcsProviderName.GITHUB)
+            for item in inline_rows
+        )
         assert run.review_body is not None
-        run.state = RunState.PUBLISHING
-        await self._session.flush()
         return ReviewPublication(
             head_sha=run.head_sha,
             findings=findings,
@@ -1465,25 +1507,6 @@ class SqlAlchemyReviewOutputRepository:
         await notify_run_state(self._session, run_id, RunState.PUBLISHING)
 
 
-def _to_published_finding(item: object) -> PublishedFinding:
-    """Translate a parsed Pydantic finding without weakening its contract."""
-    from app.modules.reviews.application.review_output import ReviewFinding
-
-    assert isinstance(item, ReviewFinding)
-    return PublishedFinding(
-        path=item.path,
-        line=item.line,
-        start_line=item.start_line,
-        severity=item.severity,
-        category=item.category,
-        title=item.title,
-        body=item.body,
-        suggestion=item.suggestion,
-        confidence=item.confidence,
-        rule_name=item.rule_name,
-    )
-
-
 def _to_finding(run_id: UUID, item: ProcessedFinding) -> Finding:
     """Map new-version review anchors to the existing findings table."""
     from app.common.infrastructure.db.enums import FindingCategory, FindingSeverity, FindingSide
@@ -1505,23 +1528,6 @@ def _to_finding(run_id: UUID, item: ProcessedFinding) -> Finding:
         published=False,
         inline_comment=item.bucket == "inline",
         drop_reason=item.drop_reason,
-    )
-
-
-def _to_published_finding_row(item: Finding) -> PublishedFinding:
-    """Rebuild a retry-safe provider payload from the durable finding row."""
-    return PublishedFinding(
-        path=item.file_path,
-        line=item.line_end or item.line_start,
-        start_line=item.line_start if item.line_end is not None else None,
-        severity=item.severity.value,
-        category=item.category.value,
-        title=item.title,
-        body=item.body,
-        suggestion=item.suggestion,
-        confidence=float(item.confidence),
-        rule_name=item.rule_name,
-        finding_id=item.id,
     )
 
 

@@ -45,6 +45,8 @@ UPDATED = RepositorySettings(
     installation_available=True,
     rag_enabled=False,
     rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
+    pr_description_badge=False,
+    skip_title_keywords=(),
 )
 # The read after the purge differs from the update's result, so the test sees which one
 # the use case returns.
@@ -140,8 +142,10 @@ def test_rag_on_in_effect_enables_rereads_and_then_commits() -> None:
         (RepositorySettingsChange(enabled=False), True),
         # The installation masks the toggle: an unavailable repository gets no build.
         (RepositorySettingsChange(rag_enabled=True), False),
+        # The description badge is a stored preference. It does not touch the RAG index.
+        (RepositorySettingsChange(pr_description_badge=True), True),
     ],
-    ids=["rag-enabled-absent", "rag-on-unavailable"],
+    ids=["rag-enabled-absent", "rag-on-unavailable", "pr-description-badge"],
 )
 def test_a_body_touches_the_index_only_when_rag_is_in_effect(
     change: RepositorySettingsChange, rag_in_effect: bool
@@ -169,8 +173,9 @@ def test_a_missing_repository_is_neither_purged_nor_committed() -> None:
         RepositorySettingsChange(wait_for_ci="auto"),
         RepositorySettingsChange(wait_for_ci="always"),
         RepositorySettingsChange(review_event="REQUEST_CHANGES"),
+        RepositorySettingsChange(review_event="APPROVE"),
     ],
-    ids=["ci-auto", "ci-always", "request-changes"],
+    ids=["ci-auto", "ci-always", "request-changes", "approve"],
 )
 def test_bitbucket_rejects_settings_it_cannot_honor_before_writing(
     change: RepositorySettingsChange,
@@ -215,6 +220,11 @@ def test_unsupported_setting_on_missing_repository_does_not_expose_provider() ->
             "reviewEvent",
             "bitbucket_review_event_unsupported",
         ),
+        (
+            {"reviewEvent": "APPROVE"},
+            "reviewEvent",
+            "bitbucket_review_event_unsupported",
+        ),
     ],
 )
 def test_patch_bitbucket_rejects_unsupported_settings_with_422(
@@ -235,13 +245,16 @@ def test_patch_bitbucket_rejects_unsupported_settings_with_422(
 
 
 @pytest.mark.parametrize("provider", ["github", "gitlab"])
-def test_patch_other_providers_keeps_existing_review_settings(provider: str) -> None:
+@pytest.mark.parametrize("review_event", ["REQUEST_CHANGES", "APPROVE"])
+def test_patch_other_providers_keeps_existing_review_settings(
+    provider: str, review_event: str
+) -> None:
     fake = FakeRepositories(provider=provider)
     app.dependency_overrides[get_repository_settings] = lambda: lambda: fake
     try:
         response = authenticated_test_client(app).patch(
             f"/api/repos/{REPOSITORY_ID}",
-            json={"waitForCi": "always", "reviewEvent": "REQUEST_CHANGES"},
+            json={"waitForCi": "always", "reviewEvent": review_event},
         )
     finally:
         app.dependency_overrides.clear()

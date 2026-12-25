@@ -19,8 +19,8 @@
 | Имя | Тип | Зачем |
 |---|---|---|
 | `VPS_DMC268_IP_T6` | variable | IPv4 курсового VPS, SSH на порт 22 |
-| `VPS_DMC268_U` | secret | SSH-пользователь (`root`); читают jobs с SSH на курсовой VPS, в том числе Deploy prod и `prod-webhook-outcome.yml` |
-| `VPS_DMC268_P` | secret | SSH-пароль; уходит только на VPS, никогда на Terraform-хост. Те же потребители, что у `VPS_DMC268_U` (в том числе `prod-webhook-outcome.yml`) |
+| `VPS_DMC268_U` | secret | SSH-пользователь (`root`); читают jobs с SSH на курсовой VPS, в том числе Deploy prod, `prod-webhook-outcome.yml` и `staging-run-logs.yml` |
+| `VPS_DMC268_P` | secret | SSH-пароль; уходит только на VPS, никогда на Terraform-хост. Те же потребители, что у `VPS_DMC268_U` (в том числе `prod-webhook-outcome.yml` и `staging-run-logs.yml`) |
 | `AI_DMC268_T6` | secret | LLM-ключ приложения (EUrouter): на staging — `LLM_API_KEYS` в контейнере `worker` (ниже); в CI — ещё ручные workflows `LLM live run` (`llm-live-run.yml`) и `Live corpus evaluation` (`eval-live.yml`), оба `workflow_dispatch`; required-проверки его не используют |
 | `AI_DMC268_URL` | variable | endpoint LLM-провайдера: на staging — `LLM_BASE_URL` в контейнере `worker` |
 
@@ -48,7 +48,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | `POSTGRES_PASSWORD` | нет | `<APP_DIR>/.env` на хосте | пароль PostgreSQL. Если не задан, `deploy.sh` генерирует его при первом выкате и хранит в `.env` (0600). После инициализации тома пароль не менять: Postgres его не перечитывает |
 | `BITBUCKET_CREDENTIAL_KEYS` | для Bitbucket Cloud | `bitbucket.env` → `api`, `worker`, `webhook-worker` | JSON keyring для шифрования токенов и webhook secrets; список ключей должен сохранять старые key IDs до миграции ciphertext |
 
-Секреты приложения. GitHub не принимает имена секретов и variables с префиксом `GITHUB_` (HTTP 422), поэтому секреты App заведены как `GH_*`, а в контейнере у них имена из `.env.example`. Сопоставление делает шаг «Bundle application secrets» в `deploy-staging`; тем же путём идут organization secret `AI_DMC268_T6`, organization variable `AI_DMC268_URL` и `vars.GH_APP_BOT_LOGIN`, `vars.PORTAL_URL`, `vars.LLM_MODEL`, `vars.LLM_FALLBACK_MODEL`, `vars.LLM_VERIFIER_MODEL`, `vars.LLM_VERIFIER_FALLBACK_MODEL`. Последние четыре задаются на уровне repository и могут быть переопределены в Environment `staging`. Незаданное значение в контейнер не попадает совсем, а не приходит пустой строкой.
+Секреты приложения. GitHub не принимает имена секретов и variables с префиксом `GITHUB_` (HTTP 422), поэтому секреты App заведены как `GH_*`, а в контейнере у них имена из `.env.example`. Сопоставление делает шаг «Bundle application secrets» в `deploy-staging`; тем же путём идут organization secret `AI_DMC268_T6`, organization variable `AI_DMC268_URL` и `vars.GH_APP_BOT_LOGIN`, `vars.PORTAL_URL`, `vars.LLM_MODEL`, `vars.LLM_FALLBACK_MODEL`, `vars.LLM_VERIFIER_MODEL`, `vars.LLM_VERIFIER_FALLBACK_MODEL`. Последние четыре задаются на уровне repository и могут быть переопределены в Environment `staging`. Тем же шагом идут secret keyring `GITLAB_CREDENTIAL_KEYS` и variables Environment `staging` и `production`: `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, `GITLAB_PRIVATE_ORIGINS`, `GITLAB_WEBHOOK_INTAKE_ENABLED`. Незаданное значение в контейнер не попадает совсем, а не приходит пустой строкой.
 
 **Ограничение на значения:** без одинарной кавычки `'` и без trailing backslash. Значения пишутся в env-файл в одинарных кавычках (§3, п. 5). В CI такие значения отклоняет шаг **Validate application bundle and GitLab configuration** до первого SCP/SSH: Deploy ещё не запускался, automatic rollback пропускается, job остаётся красным. Исправьте source config и повторите reviewed workflow. При ручном запуске `deploy.sh` проверяет те же ограничения до изменений приложения. На первом выкате после #35, пока в `.env` хоста нет `RABBITMQ_PASSWORD`, ручной `rollback.sh` без `DEPLOY_RUN` при откате на образ падает с `RABBITMQ_PASSWORD is required`. Завершающий перевод строки значения срезается; разбору PEM это безразлично.
 
@@ -59,7 +59,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | `api.env` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`, `GITLAB_WEBHOOK_INTAKE_ENABLED`, `BITBUCKET_WEBHOOK_BASE_URL` | `api` |
 | `gitlab.env` | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` | `worker`, `webhook-worker`, profile-only `gitlab-admin` и `credential-key-rotation` |
 | `app.env` | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | `worker`, `webhook-worker` |
-| `worker.env` | `LLM_API_KEYS`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL`, `PORTAL_URL` (опциональные ключи — только при непустом значении) | `worker` |
+| `worker.env` | `LLM_API_KEYS`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL`, `PORTAL_URL`, `API_PUBLIC_URL` (опциональные ключи — только при непустом значении) | `worker` |
 | `webhook-worker.env` | `GITHUB_APP_BOT_LOGIN` | `webhook-worker` |
 | `bitbucket.env` | `BITBUCKET_CREDENTIAL_KEYS`, `BITBUCKET_ACTIVE_KEY_ID` | `api`, `worker`, `webhook-worker`, profile-only `credential-key-rotation` |
 
@@ -117,6 +117,7 @@ rm jwt.pem jwt.pub
 | `WORKER_REPLICAS` | нет | целое `1`..`5`, иначе `1`: число реплик `worker`. Действует со следующего выката; другое значение останавливает выкат до изменений на хосте. Для prod задаётся отдельно в Environment `production` (§1, «Environment `production`»); на уровне repository и organization не задавать |
 | `GH_APP_BOT_LOGIN` | обязателен для GitHub replay; частичный App config закрывает startup | `dmc268-t6-reviewer[bot]` — логин бота App. В контейнере `GITHUB_APP_BOT_LOGIN`, только у `webhook-worker` (`app/webhook_worker.py`). Префикс `GH_`, потому что GitHub не принимает `GITHUB_` и у variables; берётся из `vars.`, а не из `secrets.` |
 | `PORTAL_URL` | для ссылки на Run в staging check-run | `https://staging-ui.dmc268-t6.axyi.ru` — публичный UI-origin. Читается из `vars.PORTAL_URL`, записывается только в `worker.env` → review-worker (`worker`); в `api` и `webhook-worker` не передаётся; [проверка и восстановление](#portal_url) |
+| `API_PUBLIC_URL` | нет | Публичный origin API для картинки бейджа в описании PR (#455). Только `worker.env`. Пустое или отсутствующее значение пропускает запись описания; непустое проверяется как `PORTAL_URL` и при ошибке останавливает review-worker. См. [API_PUBLIC_URL](#api_public_url) |
 | `BITBUCKET_ACTIVE_KEY_ID` | для Bitbucket Cloud | ID ключа в `BITBUCKET_CREDENTIAL_KEYS`, записывается в `bitbucket.env` трёх процессов; без него новые ciphertext не создаются |
 | `BITBUCKET_WEBHOOK_BASE_URL` | для Bitbucket Cloud | Публичный HTTPS origin API, записывается только в `api.env`; не содержит path/query |
 | `LLM_MODEL` | нет, переопределение repository | `mistral-small-4` (OQ-2, SD §15). В контейнере только у `worker`; обычное значение задано на уровне repository |
@@ -172,6 +173,18 @@ Environment `staging` перекрывает одноимённую repository v
 сохранение такого файла применимо к ручному `deploy.sh` без `APP_SECRETS_B64`,
 а не заменяет исправление GitHub variable для CI.
 
+### API_PUBLIC_URL
+
+`API_PUBLIC_URL` — необязательный публичный origin API для картинки бейджа в
+описании pull request (#455). Читается из `vars.API_PUBLIC_URL` и, как
+`PORTAL_URL`, попадает только в `worker.env` review-worker. Пустое или
+отсутствующее значение не записывается: worker стартует и не вызывает GitHub
+для правки описания. Непустое значение проверяется тем же правилом, что
+`PORTAL_URL` (абсолютный HTTP/HTTPS URL с непустым хостом); ошибка останавливает
+review-worker при старте с `RuntimeError`, в тексте которого есть
+`API_PUBLIC_URL` и нет самого значения. Значение staging этим изменением не
+задаётся: пока variable пуста, бейдж в описание не вставляется.
+
 ### LLM-шлюз — переменные приложения (#33)
 
 Читает `LlmSettings.from_env` (`app/modules/reviews/infrastructure/llm/settings.py`). Секрет здесь — только ключи; остальное — конфигурация. На staging `LLM_API_KEYS` (из organization secret `AI_DMC268_T6`), `LLM_BASE_URL` (из organization variable `AI_DMC268_URL`), `LLM_MODEL` и непустые `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL` (repository variables или переопределения Environment) приходят в `worker` через `worker.env` (§1, таблица env-файлов). Остальные `LLM_*` на staging берут дефолты, если они есть; переопределения с префиксами `LLM_VERIFIER_` и `LLM_VERIFIER_FALLBACK_` (`_API_KEYS`, `_BASE_URL` и остальные) на staging не передаются и наследуются по правилам ниже. Поэтому в паре годится только модель из `KNOWN_MODELS` с тем же endpoint, что у основной (ключи — из `LLM_API_KEYS`): неизвестной модели нужен `_CONTEXT_WINDOW`, известной на другом endpoint — `_API_KEYS` с префиксом пары, а выкат их не передаёт. Любое другое значение останавливает worker при старте (`LlmConfigError`): `up --wait` срывается, авто-rollback идёт с тем же `worker.env` и падает на том же значении (предыдущие релизы уже читают пару, #290) — исправьте или удалите variable и повторите выкат. Без пары верификатора верификатор идёт парой ревью.
@@ -195,7 +208,7 @@ Environment `staging` перекрывает одноимённую repository v
 
 **Источник и доступ.** Worker и ручной `LLM live run` читают один последний дневной курс USD за EUR из CSV ЕЦБ: [`EXR/D.USD.EUR.SP00.A`](https://data-api.ecb.europa.eu/service/data/EXR/D.USD.EUR.SP00.A) с `lastNObservations=1&format=csvdata`. Это количество USD за 1 EUR, его не инвертируют. Отдельный HTTP-клиент не передаёт ЕЦБ ключ LLM или заголовок Authorization; staging-worker нужен исходящий HTTPS (TCP 443) к `data-api.ecb.europa.eu`. В Compose worker использует обычную сеть проекта без `internal: true`; доступ с хоста и контейнера следует проверить после выката. Никакой ежедневной ручной правки курса нет.
 
-**Кэш и инцидент.** В каждом процессе первый нуждающийся в курсе вызов загружает CSV с общим пределом 5 с; одновременные вызовы ждут один запрос. Успешный курс обновляется не чаще раза в час. После сбоя обновления следующий запрос — не раньше чем через 5 минут, если пригодный курс есть, и через 10 с (`COLD_FAILURE_BACKOFF_SECONDS`), если его нет, чтобы retry прогона через 30 с снова запросил ЕЦБ (PIPELINE_SPEC §4.5). После сбоя последний проверенный курс можно использовать только до 7 календарных дней от даты наблюдения по UTC; такой ответ помечается `stale_cache=true`, а лог содержит источник и дату без тела ответа или ключей. Дата получения не продлевает срок. Worker запускается и при недоступном ЕЦБ. Если пригодного курса нет, следующий вызов маршрута `api.eurouter.ai` завершается до LLM-запроса как retryable `llm_unavailable`, без стоимости этого вызова. Проверить DNS/HTTPS к ЕЦБ, дату наблюдения и предупреждение обновления кэша; вручную подставлять курс через env не следует. Для другого endpoint с оплаченным EUR-ответом курс запрашивается после ответа: если получить его не удалось, шлюз сохраняет сырой `llm.call` и известные токены, начисляет консервативную USD-оценку и завершает вызов `llm_invalid_output` без нового платного запроса. USD-стоимость проходит без пересчёта, а отсутствие `cost_currency` трактуется как USD с предупреждением (PIPELINE_SPEC §4.5).
+**Кэш и инцидент.** В каждом процессе первый нуждающийся в курсе вызов загружает CSV с общим пределом 5 с; одновременные вызовы ждут один запрос. Успешный курс обновляется не чаще раза в час; worker также сохраняет его в Redis (`fx:ecb:EXR.D.USD.EUR.SP00.A:v1`, строкой `Decimal`, fail-open с таймаутом 0.2 с, без перезаписи более нового наблюдения более старым). После перезапуска worker при недоступном ЕЦБ новый процесс берёт последний пригодный курс из Redis (`stale_cache=true`), если наблюдение не старше 7 календарных дней от даты по UTC и не в будущем (`LLM live run` работает без Redis). Недоступный или медленный Redis не роняет и не задерживает вызовы LLM. После сбоя обновления следующий запрос — не раньше чем через 5 минут, если пригодный курс есть, и через 10 с (`COLD_FAILURE_BACKOFF_SECONDS`), если его нет, чтобы retry прогона через 30 с снова запросил ЕЦБ (PIPELINE_SPEC §4.5). Предупреждение в логе при сбое указывает причину (`reason`: таймаут, HTTP-статус, неверный CSV или устаревшее наблюдение) без тела ответа или ключей. Дата получения не продлевает 7-дневный срок. Worker запускается и при недоступном ЕЦБ. Если пригодного курса нет, следующий вызов маршрута `api.eurouter.ai` завершается до LLM-запроса как retryable `llm_unavailable`, без стоимости этого вызова. Проверить DNS/HTTPS к ЕЦБ, дату наблюдения, доступность Redis и предупреждение обновления кэша; вручную подставлять курс через env не следует. Для другого endpoint с оплаченным EUR-ответом курс запрашивается после ответа: если получить его не удалось, шлюз сохраняет сырой `llm.call` и известные токены, начисляет консервативную USD-оценку и завершает вызов `llm_invalid_output` без нового платного запроса. USD-стоимость проходит без пересчёта, а отсутствие `cost_currency` трактуется как USD с предупреждением (PIPELINE_SPEC §4.5).
 
 **Проверка стоимости.** Каждый `llm.call`, использовавший курс, содержит `request.fx` с `source`, `observation_date`, `rate_usd_per_eur` и `stale_cache`; тот же набор виден для каждого вызова в JSON CLI и в GitHub Step Summary ручного `LLM live run`, включая сбой после оплаченного ответа. Сырой ответ провайдера хранится отдельно без изменения, а `usage_events.cost_usd` остаётся суммой в USD. Required CI работает без сети и ключей: HTTP ЕЦБ и LLM в тестах подменён; живую проверку выполняют вручную после выката.
 
@@ -696,6 +709,7 @@ Prod-выкат (`deploy-prod.yml`, job `deploy-prod`) идёт в Environment `
 | `GH_CLIENT_ID`, `GH_CLIENT_SECRET` | secret | `api` | да |
 | `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY` | secret, новая пара | `api` | да |
 | `PORTAL_URL` | variable, `https://ui.<APP_DOMAIN>` | `worker` | нет; ссылки работают, когда появится prod UI (ui#185) |
+| `API_PUBLIC_URL` | variable, `https://api.<APP_DOMAIN>` | `worker` | нет; пусто — бейдж в описание PR не вставляется (#455) |
 | `WORKER_REPLICAS` | variable, целое 1..5 | `worker` (число реплик) | нет; без неё одна. Только в Environment: на уровне repository или organization её увидел бы и staging |
 | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, `GITLAB_PRIVATE_ORIGINS`, `GITLAB_WEBHOOK_INTAKE_ENABLED`, `BITBUCKET_CREDENTIAL_KEYS`, `BITBUCKET_ACTIVE_KEY_ID`, `BITBUCKET_WEBHOOK_BASE_URL` | secret и variables | как на staging | нет; на старте выключены. Те же имена, значения свои: значения staging не копировать (`BITBUCKET_WEBHOOK_BASE_URL=https://api.<APP_DOMAIN>`, свои keyring-и) |
 
@@ -735,7 +749,7 @@ Prod-выкат (`deploy-prod.yml`, job `deploy-prod`) идёт в Environment `
 | Setup URL | `https://ui.<APP_DOMAIN>/repositories`, redirect on update включён |
 | Webhook | active, `https://api.<APP_DOMAIN>/webhooks/github`, свой secret (`openssl rand -hex 32`), SSL verification включена |
 | Permissions | actions: read, checks: write, contents: read, issues: write, metadata: read, pull_requests: write, statuses: read |
-| Events | `check_suite`, `pull_request`, `push`, `status`, `workflow_run` |
+| Events | `check_suite`, `pull_request`, `push`, `repository`, `status`, `workflow_run` |
 | Авторизация | request user authorization (OAuth) during installation и device flow выключены |
 | Видимость | public, как staging App: private App организации ставится только на её репозитории |
 
@@ -823,7 +837,7 @@ callback; в PostgreSQL хранится только хеш локальног�
 
 1. Settings → Environments → **staging**.
 2. Secrets: `STAGING_SSH_KEY` (только для Terraform-хоста), при желании `POSTGRES_PASSWORD`, секреты приложения из §1. Текущий deployment contract для GitHub передаёт `GH_APP_ID`, `GH_APP_PRIVATE_KEY` и variable `GH_APP_BOT_LOGIN` как полный App config в `webhook-worker`; частичный набор закрывает startup и `up --wait` приводит к rollback. Полное отсутствие App config теперь отключает GitHub replay, но не запрещает отдельно настроенный GitLab-only runtime. GitLab runtime provision идёт через отдельный `gitlab.env` и profile-only operator (см. §1); API admission по умолчанию выключен. `worker` без App ID и ключа стартует, GitHub sweep/publication отключены. Без секретов `api` (`GH_WEBHOOK_SECRET`, `GH_CLIENT_ID`, `GH_CLIENT_SECRET`, `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`) отключается соответствующая функция: без `GH_WEBHOOK_SECRET` `POST /webhooks/github` отвечает 503, без `GH_CLIENT_ID`, `GH_CLIENT_SECRET` или `AUTH_JWT_PRIVATE_KEY` вход отвечает 503, без `AUTH_JWT_PUBLIC_KEY` — каждый эндпоинт с авторизацией.
-3. Variables: хост, SSH-порт, SHA256 SSH fingerprint, SSH-пользователь, логин бота App `GH_APP_BOT_LOGIN` (обязателен, п. 2), опционально health URL, имя БД и `PORTAL_URL` (ссылка на Run).
+3. Variables: хост, SSH-порт, SHA256 SSH fingerprint, SSH-пользователь, логин бота App `GH_APP_BOT_LOGIN` (обязателен, п. 2), опционально health URL, имя БД и `PORTAL_URL` (ссылка на Run). GitLab keyring — secret `GITLAB_CREDENTIAL_KEYS`; variables `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, `GITLAB_PRIVATE_ORIGINS` и `GITLAB_WEBHOOK_INTAKE_ENABLED` (§1).
 
    Fingerprint после `terraform apply` (формат appleboy — строка `SHA256:…` из вывода):
 
@@ -873,10 +887,11 @@ Rollback ничего из GitHub не шлёт повторно: пароли P
 
 Число реплик `worker` привязано к релизу: выкат записывает его в `.deploy-state` вместе с образом, а rollback возвращает число предыдущего релиза и пишет его в `.env` (нет записи — число из `.env`, иначе `1`). Следующий выкат снова берёт значение variable.
 
-Это относится и к `PORTAL_URL`: workflow включает `vars.PORTAL_URL` в массив
-`names` бандла `APP_SECRETS_B64`, а `WORKER_ENV_KEYS` в `env-file.sh` разрешает
-его только для `worker.env`. Ручной и автоматический rollback сохраняют текущее
-значение этого файла, даже если неуспешный выкат уже записал новый URL.
+Это относится и к `PORTAL_URL` и `API_PUBLIC_URL`: workflow включает
+`vars.PORTAL_URL` и `vars.API_PUBLIC_URL` в массив `names` бандла
+`APP_SECRETS_B64`, а `WORKER_ENV_KEYS` в `env-file.sh` разрешает их только для
+`worker.env`. Ручной и автоматический rollback сохраняют текущее значение этого
+файла, даже если неуспешный выкат уже записал новый URL.
 
 ---
 
@@ -1027,6 +1042,7 @@ Workflow по умолчанию: `contents: read`. Расширение точ�
 | Rollback staging: `promote-staging` | `contents: read`, `packages: write` | синхронизировать `:staging` с откатанным образом |
 | Deploy prod: `resolve`, `deploy-prod` | `contents: read`, `packages: read` | чтение digest под `:staging` из реестра и pull образа на VM (одноразовый `GITHUB_TOKEN`); `deploy-prod` идёт в Environment `production` |
 | `prod-webhook-outcome.yml`: `lookup` | `contents: read` | только чтение логов по SSH; `GITHUB_TOKEN` на VM не передаётся, Environment нет |
+| `staging-run-logs.yml`: `lookup` | `contents: read` | только чтение логов staging по SSH; `GITHUB_TOKEN` на VM не передаётся, Environment нет |
 
 `security-events`, `id-token`, `pull-requests` не выдаются; `actions: read` есть только у `push-image`. `packages: write` — только у jobs `promote-staging`, на VM этот токен не уходит. `HCLOUD_TOKEN` в Actions нет — apply вне CI.
 

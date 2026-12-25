@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from uuid import UUID
 
 import pytest
@@ -24,13 +24,13 @@ from app.modules.auth.application.scope import AuthScope
 from app.modules.reviews.application.check_runs import check_run_view
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, StoreDiffSnapshot
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
     NoReviewableText,
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_trace import TransactionalRunTrace
@@ -59,11 +59,20 @@ from tests.publication_settings_postgres import _insert, _ready
 from tests.test_clean_without_text_acceptance_postgres import RevisionSource, checkpoint
 from tests.test_review_context_stage import Parser, Policy, Vcs
 from tests.test_severity_threshold_postgres import RecordingQueue
+from tests.verifier_pipeline_fakes import NullSuggestionParser
+
+
+def _excluded_for(stage: ReviewContextStage) -> Callable[[DiffSnapshot], bool]:
+    def excluded(item: DiffSnapshot) -> bool:
+        return stage.excludes_change(item.filename, item.previous_filename)
+
+    return excluded
+
 
 _LINE = "@@ -1 +1 @@\n-old\n+new"
-# The worker withholds the lock, so both paths publish it as ignored, with the mask.
+# The built-in lock exclusion stays distinct as generated while the mask stays ignored.
 # The proven empty file is an exclusion and is not a summary-only row.
-_EXCLUSIONS = {"ignored": 2, "empty_file": 1}
+_EXCLUSIONS = {"ignored": 1, "generated": 1, "empty_file": 1}
 
 
 def _code(lines: int) -> DiffSnapshot:
@@ -234,18 +243,6 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                         ),
                         {"version": version, "id": run_id},
                     )
-                async with SqlAlchemyRunProcessingUnitOfWork(factory) as processing:
-                    await StoreDiffSnapshot(processing.repository).execute(
-                        run_id=run_id,
-                        code_change_id=PR_NEW,
-                        head_sha=head,
-                        files=list(files),
-                        excluded=lambda item: (
-                            item.filename.startswith("generated/")
-                            or is_generated_path(item.filename)
-                        ),
-                    )
-                    await processing.commit()
                 trace = TransactionalRunTrace(lambda: SqlAlchemyRunTraceUnitOfWork(factory))
                 stage = ReviewContextStage(
                     runs=SqlAlchemyRunRepository(factory, scope=scope),
@@ -259,12 +256,22 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                         source_factory=lambda _pins: Policy(),
                     ),
                     context_builder=lambda _run: BuildReviewContext(
-                        source=RevisionSource(), parser=Parser(), counter=EstimatedTokenCounter()
+                        source=RevisionSource(), parser=Parser(), counter=LegacyTokenCounter()
                     ),
                     trace=trace,
                     payloads=trace,
                     builtin_excluded=is_generated_path,
                 )
+                await stage.begin(run_id)
+                async with SqlAlchemyRunProcessingUnitOfWork(factory) as processing:
+                    await StoreDiffSnapshot(processing.repository).execute(
+                        run_id=run_id,
+                        code_change_id=PR_NEW,
+                        head_sha=head,
+                        files=list(files),
+                        excluded=_excluded_for(stage),
+                    )
+                    await processing.commit()
                 with pytest.raises(signal):
                     await stage.run(run_id)
                 async with factory() as session:
@@ -305,6 +312,7 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                     worker_id="worker",
                     expected_attempt=1,
                     run_url=lambda _: None,
+                    parser=NullSuggestionParser(),
                 ).execute(run_id, answer())
                 async with factory() as session:
                     saved = await session.scalar(
@@ -320,6 +328,12 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
                     await uow.commit()
                 async with factory() as session:
                     report = await SqlAlchemyRunLifecycleStore(session).check_run_report(run_id)
+                    tools = (
+                        await session.scalars(
+                            select(RunAction.tool).where(RunAction.run_id == run_id)
+                        )
+                    ).all()
+                assert "llm.call" not in tools
                 assert report is not None
                 assert report.summary_only is summary_only
                 assert report.summary_reason == report_reason
@@ -344,3 +358,90 @@ def test_masked_file_and_lock_keep_published_coverage(env: Env, version: int) ->
             assert body["status"] == "succeeded"
             assert body["summaryOnly"] is summary_only
             assert body["verdict"] is None
+
+
+@pytest.mark.integration
+def test_empty_hunk_no_text_clears_review_patch_and_leaves_checked_paths_empty(env: Env) -> None:
+    async def exercise() -> None:
+        engine = env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        scope = AuthScope(42, (WS_A,))
+        head = "1" * 40
+        truncated_empty = DiffSnapshot(
+            "src/empty_hunk.py",
+            "@@ -0,0 +0,0 @@",
+            "d" * 40,
+            "modified",
+            None,
+            2,
+            0,
+            2,
+        )
+        try:
+            await _ready(factory)
+            await _seed(factory, _packaged())
+            async with factory.begin() as session:
+                await session.execute(
+                    text("UPDATE code_changes SET head_sha=:head WHERE id=:pr"),
+                    {"head": head, "pr": PR_NEW},
+                )
+                run_id = await _insert(session)
+                await session.execute(
+                    text(
+                        "UPDATE runs SET state='running', worker_id='worker', attempt=1, "
+                        "prompt_version_id=(SELECT id FROM prompt_versions "
+                        "WHERE key='review.system' AND version=5) WHERE id=:id"
+                    ),
+                    {"id": run_id},
+                )
+            async with SqlAlchemyRunProcessingUnitOfWork(factory) as processing:
+                stored = await StoreDiffSnapshot(processing.repository).execute(
+                    run_id=run_id,
+                    code_change_id=PR_NEW,
+                    head_sha=head,
+                    files=[truncated_empty],
+                    excluded=lambda item: is_generated_path(item.filename),
+                )
+                assert stored[0].review_patch == "@@ -0,0 +0,0 @@"
+                await processing.commit()
+
+            trace = TransactionalRunTrace(lambda: SqlAlchemyRunTraceUnitOfWork(factory))
+            stage = ReviewContextStage(
+                runs=SqlAlchemyRunRepository(factory, scope=scope),
+                checkpoint=checkpoint,
+                vcs=Vcs(head_sha=head, files_changed=1),
+                merge_base=Vcs(head_sha=head),
+                prepare_policy=PreparePolicySnapshot(
+                    uow_factory=lambda: SqlAlchemyPolicySnapshotUnitOfWork(
+                        factory, execution_profile=make_complete_execution_profile()
+                    ),
+                    source_factory=lambda _pins: Policy(),
+                ),
+                context_builder=lambda _run: BuildReviewContext(
+                    source=RevisionSource(), parser=Parser(), counter=LegacyTokenCounter()
+                ),
+                trace=trace,
+                payloads=trace,
+                builtin_excluded=is_generated_path,
+            )
+            with pytest.raises(NoReviewableText):
+                await stage.run(run_id)
+
+            async with factory() as session:
+                row = await session.scalar(
+                    select(CodeChangeDiff).where(CodeChangeDiff.run_id == run_id)
+                )
+            assert row is not None
+            assert row.review_patch is None
+            assert row.summary_only is False
+
+            async with SqlAlchemyReviewOutputUnitOfWork(factory) as uow:
+                post_input = await uow.reviews.get_post_processing_input(run_id)
+            assert post_input is not None
+            assert "src/empty_hunk.py" not in post_input.checked_paths
+            assert post_input.checked_paths == frozenset()
+            assert post_input.summary_only is False
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

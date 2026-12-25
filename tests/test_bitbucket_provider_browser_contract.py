@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import uuid4
 
 from app.common.domain.run_enums import Engine, RunStatus
@@ -10,7 +11,7 @@ from app.main import to_repository_dto, to_run_session_dto
 from app.modules.code_index.domain.enums import RagIndexStatus
 from app.modules.code_index.domain.rag_index import RagIndex
 from app.modules.repositories.application.repository_settings import RepositorySettings
-from app.modules.reviews.application.list_runs import RunListItem
+from app.modules.reviews.application.list_runs import RunListItem, RunUsage
 
 
 def test_bitbucket_repository_and_run_expose_provider_identity() -> None:
@@ -31,6 +32,8 @@ def test_bitbucket_repository_and_run_expose_provider_identity() -> None:
         rag_enabled=False,
         rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
         provider="bitbucket",
+        pr_description_badge=False,
+        skip_title_keywords=(),
     )
     assert to_repository_dto(repository).model_dump(by_alias=True)["provider"] == "bitbucket"
 
@@ -53,6 +56,8 @@ def test_bitbucket_repository_and_run_expose_provider_identity() -> None:
         created_at=now,
         trigger="webhook",
         provider="bitbucket",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
     dto = to_run_session_dto(run).model_dump(by_alias=True)
     assert dto["provider"] == "bitbucket"

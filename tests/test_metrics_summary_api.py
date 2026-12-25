@@ -1,6 +1,11 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fastapi.testclient import TestClient as RawTestClient
+
 from app.bootstrap.reviews_api import get_metrics_summary
 from app.main import app
 from app.modules.auth.application.scope import AuthScope
@@ -8,16 +13,37 @@ from app.modules.reviews.application.get_metrics_summary import (
     FindingsByCategory,
     FindingsBySeverity,
     MetricsDay,
+    MetricsRange,
     MetricsSummary,
     MetricsTotals,
     PullsByVerdict,
     RunsByStatus,
     WorkspaceDailyBudget,
 )
-from tests.portal_test_client import authenticated_test_client as TestClient
+from tests.portal_test_client import (
+    authenticated_test_client as TestClient,
+)
 
 _EMPTY_SEVERITY = FindingsBySeverity(critical=0, high=0, medium=0, low=0, info=0)
 _EMPTY_CATEGORY = FindingsByCategory(security=0, correctness=0, performance=0, readability=0)
+
+
+def _empty_summary(range_: MetricsRange = "24h") -> MetricsSummary:
+    return MetricsSummary(
+        range=range_,
+        totals=MetricsTotals(
+            runs_by_status=RunsByStatus(0, 0, 0, 0, 0, 0, 0),
+            pulls_by_verdict=PullsByVerdict(0, 0, 0, 0),
+            findings_by_severity=_EMPTY_SEVERITY,
+            findings_by_category=_EMPTY_CATEGORY,
+            succeeded_average_duration_seconds=0.0,
+            tokens_in=0,
+            tokens_out=0,
+            cost_usd=Decimal("0"),
+        ),
+        series=(),
+        workspaces=(),
+    )
 
 
 class _Summary:
@@ -139,23 +165,7 @@ def test_metrics_summary_returns_the_camel_case_body() -> None:
 
 
 def test_metrics_summary_rejects_a_range_outside_the_enum() -> None:
-    use_case = _Summary(
-        MetricsSummary(
-            range="24h",
-            totals=MetricsTotals(
-                runs_by_status=RunsByStatus(0, 0, 0, 0, 0, 0, 0),
-                pulls_by_verdict=PullsByVerdict(0, 0, 0, 0),
-                findings_by_severity=_EMPTY_SEVERITY,
-                findings_by_category=_EMPTY_CATEGORY,
-                succeeded_average_duration_seconds=0.0,
-                tokens_in=0,
-                tokens_out=0,
-                cost_usd=Decimal("0"),
-            ),
-            series=(),
-            workspaces=(),
-        )
-    )
+    use_case = _Summary(_empty_summary())
     app.dependency_overrides[get_metrics_summary] = lambda: use_case
     try:
         response = TestClient(app).get("/api/metrics/summary?range=1h")
@@ -164,3 +174,56 @@ def test_metrics_summary_rejects_a_range_outside_the_enum() -> None:
 
     assert response.status_code == 422
     assert use_case.calls == []
+
+
+def test_metrics_summary_requires_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
+    public_pem = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .public_key()
+        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", public_pem.decode())
+    monkeypatch.setenv("AUTH_JWT_ISSUER", "portal-test")
+    monkeypatch.setenv("AUTH_JWT_AUDIENCE", "portal-test-ui")
+    response = RawTestClient(app).get("/api/metrics/summary")
+    assert response.status_code == 401
+
+
+def test_metrics_summary_defaults_range_to_24h() -> None:
+    use_case = _Summary(_empty_summary("24h"))
+    app.dependency_overrides[get_metrics_summary] = lambda: use_case
+    try:
+        response = TestClient(app).get("/api/metrics/summary")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["range"] == "24h"
+    assert len(use_case.calls) == 1
+    _, window, repo = use_case.calls[0]
+    assert window == "24h"
+    assert repo is None
+
+
+@pytest.mark.parametrize(
+    ("repo", "expected_status"),
+    [
+        ("", 422),
+        ("a/" + "b" * 511, 422),
+        ("a/" + "b" * 510, 200),
+    ],
+    ids=["empty-repo-422", "over-512-repo-422", "exact-512-repo-200"],
+)
+def test_metrics_summary_validates_repo_length_bounds(repo: str, expected_status: int) -> None:
+    use_case = _Summary(_empty_summary())
+    app.dependency_overrides[get_metrics_summary] = lambda: use_case
+    try:
+        response = TestClient(app).get("/api/metrics/summary", params={"repo": repo})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == expected_status
+    if expected_status == 200:
+        assert use_case.calls[0][2] == repo
+    else:
+        assert use_case.calls == []

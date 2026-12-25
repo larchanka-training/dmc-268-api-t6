@@ -14,7 +14,7 @@ import os
 import socket
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -44,7 +44,10 @@ from app.bootstrap.gitlab_reviews import (
     build_gitlab_review_worker_resources,
 )
 from app.bootstrap.llm_gateway import build_gateway
-from app.bootstrap.run_data_retention import RunDataRetentionSettings, run_data_retention_task
+from app.bootstrap.run_data_retention import (
+    RunDataRetentionSettings,
+    run_data_retention_scheduled_task,
+)
 from app.bootstrap.worker_shutdown import (
     finish_cleanup,
     run_background,
@@ -52,6 +55,7 @@ from app.bootstrap.worker_shutdown import (
     stop_during_startup,
     supervise_shutdown,
 )
+from app.common.application.leader_tasks import LeaderTasks, ScheduledTask
 from app.common.infrastructure.db.leader import WORKER_LEADER_LOCK, run_as_leader
 from app.common.infrastructure.heartbeat import beat, heartbeat_file, reset
 from app.common.infrastructure.telemetry import (
@@ -59,7 +63,6 @@ from app.common.infrastructure.telemetry import (
     configure_tracing,
     shutdown_tracing,
 )
-from app.modules.code_index.application.leader_tasks import CodeIndexLeaderTasks
 from app.modules.code_index.infrastructure.graph_retriever import SqlAlchemyGraphRetriever
 from app.modules.code_index.infrastructure.review_index import SqlAlchemyReviewIndexUnitOfWork
 from app.modules.integrations.bitbucket.infrastructure.credential_cipher import (
@@ -114,12 +117,14 @@ from app.modules.reviews.application.policy_documents import (
     PolicyTreeEntry,
 )
 from app.modules.reviews.application.policy_snapshot import ExecutionProfile
+from app.modules.reviews.application.pr_description_badge import InsertPrDescriptionBadge
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import (
     ReviewRunProcessor,
     RunDiffProvider,
     RunVcsInput,
 )
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta, ReviewContext
 from app.modules.reviews.application.publish_cancellation_signals import (
     PublishCancellationSignals,
@@ -135,7 +140,6 @@ from app.modules.reviews.application.rag_index import OpenReviewIndex
 from app.modules.reviews.application.reflection_pass import ReflectionPass
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_output import (
@@ -143,7 +147,6 @@ from app.modules.reviews.application.review_output import (
     PublishReviewOutput,
     ReviewProvider,
 )
-from app.modules.reviews.application.run_data_retention import PurgeExpiredRunData
 from app.modules.reviews.application.run_delivery import HandleRunDelivery
 from app.modules.reviews.application.run_failures import (
     FAST_ATTEMPT_DEADLINE,
@@ -185,11 +188,13 @@ from app.modules.reviews.infrastructure.branch_selection_rule import (
 from app.modules.reviews.infrastructure.ci_eligibility_candidates import (
     SqlAlchemyEligibilityCandidateStore,
 )
+from app.modules.reviews.infrastructure.claim_syntax import TreeSitterClaimSyntaxInspector
 from app.modules.reviews.infrastructure.conventions_unit_of_work import (
     SqlAlchemyRepositoryConventionsUnitOfWork,
 )
 from app.modules.reviews.infrastructure.github_ci import HttpGitHubCurrentHeadCiProvider
 from app.modules.reviews.infrastructure.github_policy_source import GitHubPolicyDocumentSource
+from app.modules.reviews.infrastructure.github_pr_body import GitHubPullRequestBody
 from app.modules.reviews.infrastructure.github_pull_request_projection import (
     SqlAlchemyPullRequestProjectionUnitOfWork,
 )
@@ -219,6 +224,9 @@ from app.modules.reviews.infrastructure.policy_snapshot_unit_of_work import (
     UNPINNED_EXECUTION_PROFILE,
     SqlAlchemyPolicySnapshotUnitOfWork,
 )
+from app.modules.reviews.infrastructure.pr_description_badge_queries import (
+    SqlAlchemyPrDescriptionBadgeTargets,
+)
 from app.modules.reviews.infrastructure.provider_conventions import (
     ProviderConventionsModel,
     ProviderRepositoryConventionsSource,
@@ -229,6 +237,7 @@ from app.modules.reviews.infrastructure.redis_context_cache import (
     RedisLike,
     RedisTreeCache,
 )
+from app.modules.reviews.infrastructure.redis_ecb_fx_store import RedisFxQuoteStore
 from app.modules.reviews.infrastructure.redis_review_result_cache import (
     REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS,
     RedisReviewResultCache,
@@ -326,9 +335,14 @@ async def process_review_run(
         context_stage=context_stage,
     )
     publisher: ReviewRunPublisher = output or InlineReviewPublisher(
-        PublishReviewOutput(lambda: SqlAlchemyReviewOutputUnitOfWork(session_factory), provider)
+        PublishReviewOutput(
+            lambda: SqlAlchemyReviewOutputUnitOfWork(session_factory),
+            provider,
+            parser=SubprocessSourceParser(),
+        )
     )
     prompts: ReviewPromptRepository = SqlAlchemyReviewPromptRepository(session_factory)
+    claim_syntax = TreeSitterClaimSyntaxInspector()
     if context_stage is None:
         # A caller without GitHub App adapters: the run is composed without the stage.
         return await ExecuteReviewRun(
@@ -338,6 +352,7 @@ async def process_review_run(
             publisher,
             reflection_pass=reflection_pass,
             change_summary=change_summary,
+            claim_syntax=claim_syntax,
         ).execute(run_id)
     return await ExecuteReviewRun(
         processor,
@@ -347,6 +362,7 @@ async def process_review_run(
         context_filter=context_stage,
         reflection_pass=reflection_pass,
         change_summary=change_summary,
+        claim_syntax=claim_syntax,
     ).execute(run_id)
 
 
@@ -507,9 +523,13 @@ type ProviderFactory = Callable[[ClaimedAttempt], ReviewWorkerProvider]
 
 
 def _validated_portal_url(value: str | None) -> str | None:
+    return _validated_http_base_url(value, "PORTAL_URL")
+
+
+def _validated_http_base_url(value: str | None, name: str) -> str | None:
     if not value:
         return None
-    error = "PORTAL_URL must be a valid absolute HTTP(S) base URL"
+    error = f"{name} must be a valid absolute HTTP(S) base URL"
     # urlsplit strips some raw whitespace/control characters before parsing.
     if any(mark in value for mark in "\\?#") or any(
         not char.isprintable() or char == " " for char in value
@@ -544,6 +564,7 @@ class WorkerSettings:
     github_private_key: str | None
     github_api_url: str
     portal_url: str | None
+    api_public_url: str | None
     heartbeat_file: Path | None = None
     llm: LlmSettings | None = None
     redis_url: str | None = None
@@ -586,6 +607,7 @@ class WorkerSettings:
             github_private_key=env.get("GITHUB_APP_PRIVATE_KEY") or None,
             github_api_url=env.get("GITHUB_API_URL", "https://api.github.com"),
             portal_url=portal_url,
+            api_public_url=_validated_http_base_url(env.get("API_PUBLIC_URL"), "API_PUBLIC_URL"),
             heartbeat_file=heartbeat_file(env),
             # Partly set LLM_* fails the start; none at all starts with a warning.
             llm=llm,
@@ -630,6 +652,7 @@ class GitHubAdapters:
     context_stage: (
         Callable[[ContextTrace | None, RunProviderCheckpoint], ReviewContextStage] | None
     ) = None
+    pull_bodies: GitHubPullRequestBody | None = None
 
 
 def execution_profile_of(llm: LlmSettings | None) -> ExecutionProfile:
@@ -682,7 +705,7 @@ def review_context_stage_factory(
             return BuildReviewContext(
                 source=source,
                 parser=SubprocessSourceParser(),
-                counter=EstimatedTokenCounter(),
+                counter=LegacyTokenCounter(),
                 cache=None
                 if redis is None
                 else RedisAstFactsCache(redis, repository_id=run.repository_id),
@@ -809,6 +832,7 @@ def github_adapters(
         ),
         check_runs=GitHubCheckRunGateway(client=client, token_provider=tokens),
         reviews=GitHubPullRequestReviewGateway(client=client, token_provider=tokens),
+        pull_bodies=GitHubPullRequestBody(client=client, token_provider=tokens),
         eligibility=DetermineCiEligibility(
             candidates=SqlAlchemyEligibilityCandidateStore(session_factory),
             ci=HttpGitHubCurrentHeadCiProvider(client=client, token_provider=tokens),
@@ -874,9 +898,8 @@ class WorkerProcess:
     publish_review: PublishRunReview
     enqueue: TryEnqueueWebhookRun
     sweep: SweepNoCi | None
-    index_tasks: CodeIndexLeaderTasks | None = None
+    leader_tasks: LeaderTasks | None = None
     bitbucket_status_reconciler: BitbucketStatusReconciler | None = None
-    run_data_retention: PurgeExpiredRunData | None = None
 
     async def leader_tick(self) -> None:
         failure: Exception | None = None
@@ -886,16 +909,13 @@ class WorkerProcess:
             await self.enqueue.replay_pending_publications()
         except Exception as error:
             failure = error
-        # After the replay, even a failed one; the index tasks never raise and share one
-        # deadline, so they do not hold up the next tick for long (#143). A
-        # cancellation is not an `Exception`: it ends the tick before the index tasks.
-        if self.index_tasks is not None:
-            await self.index_tasks.tick()
+        # After the replay, even a failed one; the scheduled leader tasks never raise and share
+        # one deadline, so they do not hold up the next tick for long (#143, #556). A
+        # cancellation is not an `Exception`: it ends the tick before the scheduled tasks.
+        if self.leader_tasks is not None:
+            await self.leader_tasks.tick()
         if self.bitbucket_status_reconciler is not None:
             await self.bitbucket_status_reconciler.tick()
-        # Never raises an `Exception` and has its own deadline, like the index tasks.
-        if self.run_data_retention is not None:
-            await self.run_data_retention.tick()
         if failure is not None:
             raise failure
 
@@ -915,14 +935,24 @@ def compose_worker_process(
     attempt_deadline: timedelta = FAST_ATTEMPT_DEADLINE,
     heartbeat_interval: timedelta = HEARTBEAT_INTERVAL,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
-    index_tasks: CodeIndexLeaderTasks | None = None,
-    run_data_retention: PurgeExpiredRunData | None = None,
+    leader_tasks: LeaderTasks | None = None,
 ) -> WorkerProcess:
     if gitlab is not None and gitlab_reviews is not None:
         raise ValueError("ambiguous GitLab publication resources")
     run_url = run_url_factory(settings.portal_url)
     lifecycle = partial(SqlAlchemyRunLifecycleUnitOfWork, session_factory)
     trace = TransactionalRunTrace(partial(SqlAlchemyRunTraceUnitOfWork, session_factory))
+    pr_badges = (
+        InsertPrDescriptionBadge(
+            targets=SqlAlchemyPrDescriptionBadgeTargets(session_factory),
+            github=github.pull_bodies,
+            trace=trace,
+            api_public_url=settings.api_public_url,
+            now=now,
+        )
+        if github is not None and github.pull_bodies is not None
+        else None
+    )
 
     async def pipeline(claimed: ClaimedAttempt) -> bool:
         checkpoint = AttemptCheckpoint(lifecycle, claimed.run_id, claimed.deadline, now)
@@ -938,6 +968,7 @@ def compose_worker_process(
             expected_attempt=claimed.attempt,
             run_url=run_url,
             now=now,
+            parser=SubprocessSourceParser(),
         )
 
         async def execute(
@@ -1035,6 +1066,7 @@ def compose_worker_process(
             bitbucket_statuses=bitbucket.statuses if bitbucket is not None else None,
             check_runs=github.check_runs if github is not None else None,
             trace=trace,
+            pr_badges=pr_badges,
             run_url=run_url,
             now=now,
         ),
@@ -1047,12 +1079,19 @@ def compose_worker_process(
             if github is not None
             else None
         ),
-        index_tasks=index_tasks,
+        leader_tasks=leader_tasks,
         bitbucket_status_reconciler=(
             bitbucket.status_reconciler if bitbucket is not None else None
         ),
-        run_data_retention=run_data_retention,
     )
+
+
+def _order_leader_tasks(tasks: Iterable[ScheduledTask]) -> list[ScheduledTask]:
+    """Place `reconcile` last so it consumes only remaining tick headroom (#556)."""
+    items = list(tasks)
+    reconcile = [t for t in items if t.name == "reconcile"]
+    others = [t for t in items if t.name != "reconcile"]
+    return others + reconcile
 
 
 async def run_worker(
@@ -1127,6 +1166,7 @@ async def _run_worker(
         else:
             # One gateway and separate LLM/ECB HTTP pools per process.
             result_cache: RedisReviewResultCache | None = None
+            fx_store: RedisFxQuoteStore | None = None
             if settings.redis_url is not None:
                 # Second client on the same URL. Tokens, AST, and trees keep the
                 # shared client below, whose socket wait is unchanged (#209, #315).
@@ -1137,13 +1177,14 @@ async def _run_worker(
                 )
                 stack.push_async_callback(result_redis.aclose)
                 result_cache = RedisReviewResultCache(cast(RedisLike, result_redis))
+                fx_store = RedisFxQuoteStore(cast(RedisLike, result_redis))
             llm_client = await stack.enter_async_context(httpx.AsyncClient(transport=llm_transport))
             fx_client = await stack.enter_async_context(httpx.AsyncClient(transport=fx_transport))
             gateway = build_gateway(
                 settings.llm,
                 llm_client,
                 session_factory,
-                fx_provider=EcbFxQuoteCache(EcbFxRateAdapter(fx_client)),
+                fx_provider=EcbFxQuoteCache(EcbFxRateAdapter(fx_client), store=fx_store),
                 result_cache=result_cache,
             )
         redis: Redis | None = None
@@ -1196,11 +1237,20 @@ async def _run_worker(
                 gateway=gateway,
                 provider_factory=provider_factory,
                 delays=delays,
-                # Converge, GC and TTL purge touch only the database. Reconcile and
-                # wake-up dispatch use the configured provider consumer.
-                index_tasks=index_leader_tasks(settings.code_index, session_factory, index),
-                run_data_retention=run_data_retention_task(
-                    settings.run_data_retention, session_factory
+                # Order inside the shared 10s tick budget (#556): converge, dispatch, GC,
+                # TTL and hourly `run_data_retention` run first; `reconcile` runs last on
+                # remaining headroom (ADR 0001 §4-§6). During a large initial retention backlog
+                # (remains=True), retention consumes tick headroom, deferring reconcile until
+                # backlog drain is complete.
+                leader_tasks=LeaderTasks(
+                    _order_leader_tasks(
+                        [
+                            *index_leader_tasks(settings.code_index, session_factory, index),
+                            run_data_retention_scheduled_task(
+                                settings.run_data_retention, session_factory
+                            ),
+                        ]
+                    )
                 ),
             )
             run_queue = await channels.consumer_queue(run_queue_name("fast"))

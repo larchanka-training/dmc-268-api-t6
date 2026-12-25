@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -11,9 +12,18 @@ from importlib.resources import files
 from typing import Literal
 
 from app.modules.reviews.application.check_runs import summary_only_line
-from app.modules.reviews.application.coverage_schema import REASON_TEXT
+from app.modules.reviews.application.coverage_schema import (
+    REASON_TEXT,
+    TECHNICAL_DROP_COVERAGE_CODES,
+)
 from app.modules.reviews.application.diff_anchor import Anchor, AnchorRejection, resolve_anchor
 from app.modules.reviews.application.diff_map import DiffMap, is_supported_path
+from app.modules.reviews.application.review_output import (
+    Bucket as Bucket,
+)
+from app.modules.reviews.application.review_output import (
+    DropReason as DropReason,
+)
 from app.modules.reviews.application.review_output import (
     Effort,
     ReviewFinding,
@@ -39,25 +49,9 @@ from app.modules.reviews.application.verdict import (
     severity_counts,
 )
 
-DropReason = (
-    Literal[
-        "lint_pattern",
-        "duplicate",
-        "severity_threshold",
-        "unknown_path",
-        "ignored_file",
-        "line_absent",
-        "anchor_not_visible",
-        "evidence_not_shown",
-        "evidence_source_disallowed",
-        "revision_mismatch",
-        "insufficient_context",
-        "contradicted",
-    ]
-    | str
-)
-Bucket = Literal["inline", "body_only", "dropped"]
 RiskScore = Literal["High", "Medium", "Low"]
+
+_LOGGER = logging.getLogger(__name__)
 
 REVIEW_BODY_CHAR_BUDGET = 4000
 _ADDITIONAL_FINDINGS_HEADING = "## Additional findings"
@@ -161,6 +155,8 @@ class ProcessedReviewOutput:
     change_summary_shown: int = field(default=0, kw_only=True)
     # Canonical names of files with an omission reason, never listed in the body (CVS §8.2).
     unnamed_paths: frozenset[str] = field(default=frozenset(), kw_only=True)
+    # User-visible note when optional context degraded due to a VCS budget limit.
+    context_degradation_note: str | None = field(default=None, kw_only=True)
 
     @property
     def buckets(self) -> tuple[tuple[ProcessedFinding, ...], ...]:
@@ -200,6 +196,7 @@ class FindingsPostProcessor:
         summary_only: bool = False,
         incomplete_paths: tuple[str, ...] = (),
         summary_reason: str | None = None,
+        context_degradation_note: str | None = None,
         change_summary: tuple[str, ...] = (),
     ) -> ProcessedReviewOutput:
         """Classify every finding once in the documented stage order.
@@ -234,12 +231,12 @@ class FindingsPostProcessor:
             )
             candidates = []
 
-        candidates, lint_dropped = self._drop_lint_patterns(candidates)
+        candidates, lint_dropped = self.drop_lint_patterns(candidates)
         dropped.extend(lint_dropped)
-        candidates, duplicate_dropped = self._deduplicate(candidates)
+        candidates, duplicate_dropped = self.deduplicate(candidates)
         dropped.extend(duplicate_dropped)
         if apply_severity_threshold:
-            candidates, below_threshold = self._drop_below_threshold(candidates, severity_threshold)
+            candidates, below_threshold = self.drop_below_threshold(candidates, severity_threshold)
             dropped.extend(below_threshold)
 
         prepared: list[ProcessedFinding] = []
@@ -262,11 +259,11 @@ class FindingsPostProcessor:
         body_only = [item for item in prepared if item.bucket == "body_only"] + overflow
 
         inline = [
-            self._repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
+            self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
             for item in inline
         ]
         body_only = [
-            self._repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
+            self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
             for item in body_only
         ]
         moved_to_body = [item for item in inline if item.bucket == "body_only"]
@@ -277,10 +274,17 @@ class FindingsPostProcessor:
             1 for item in dropped if item.drop_reason == "severity_threshold"
         )
         kept = tuple(inline + body_only)
+        technical_drop_counts: Counter[str] = Counter(
+            item.drop_reason
+            for item in dropped
+            if item.drop_reason in TECHNICAL_DROP_COVERAGE_CODES
+            and not (summary_only and item.drop_reason == "insufficient_context")
+        )
         coverage = finalize_run_coverage(
             coverage,
             incomplete_paths=incomplete_paths,
             unknown_path_count=sum(item.drop_reason == "unknown_path" for item in dropped),
+            technical_drop_counts=technical_drop_counts,
         )
         final_output = output.model_copy(
             update={
@@ -324,6 +328,7 @@ class FindingsPostProcessor:
             coverage=coverage,
             executive_block=executive_block,
             unnamed_paths=unnamed_paths,
+            context_degradation_note=context_degradation_note,
         )
         return ProcessedReviewOutput(
             inline=tuple(inline),
@@ -336,11 +341,13 @@ class FindingsPostProcessor:
             executive_block=executive_block,
             change_summary_shown=change_summary_shown,
             unnamed_paths=unnamed_paths,
+            context_degradation_note=context_degradation_note,
         )
 
-    def _drop_lint_patterns(
+    def drop_lint_patterns(
         self, candidates: list[ProcessedFinding]
     ) -> tuple[list[ProcessedFinding], list[ProcessedFinding]]:
+        """Drop non-critical/high findings matching noisy lint patterns."""
         kept: list[ProcessedFinding] = []
         dropped: list[ProcessedFinding] = []
         for item in candidates:
@@ -360,9 +367,10 @@ class FindingsPostProcessor:
         return kept, dropped
 
     @staticmethod
-    def _deduplicate(
+    def deduplicate(
         candidates: list[ProcessedFinding],
     ) -> tuple[list[ProcessedFinding], list[ProcessedFinding]]:
+        """Keep the highest-quality candidate per normalized file/line/title key."""
         winners: dict[tuple[str, int, str], ProcessedFinding] = {}
         dropped: list[ProcessedFinding] = []
         for item in candidates:
@@ -383,9 +391,10 @@ class FindingsPostProcessor:
         return sorted(winners.values(), key=lambda item: item.position), dropped
 
     @staticmethod
-    def _drop_below_threshold(
+    def drop_below_threshold(
         candidates: list[ProcessedFinding], threshold: SeverityThresholdValue
     ) -> tuple[list[ProcessedFinding], list[ProcessedFinding]]:
+        """Drop candidates whose severity is below the configured threshold."""
         published = PUBLISHED_SEVERITIES[threshold]
         kept: list[ProcessedFinding] = []
         dropped: list[ProcessedFinding] = []
@@ -399,11 +408,12 @@ class FindingsPostProcessor:
         return kept, dropped
 
     @staticmethod
-    def _repair_attribution(
+    def repair_attribution(
         item: ProcessedFinding,
         rule_names: frozenset[str],
         allowed_v2_rules: frozenset[str] | None = None,
     ) -> ProcessedFinding:
+        """Clear unverified or disallowed rule attribution from a finding."""
         finding = item.finding
         if allowed_v2_rules is not None and finding.rule_name is not None:
             if finding.rule_name in allowed_v2_rules:
@@ -441,6 +451,13 @@ def _classify_anchor(
         if isinstance(single, Anchor):
             updates: dict[str, object] = {"start_line": None}
             if finding.suggestion is not None:
+                _LOGGER.warning(
+                    "Dropped unrenderable suggestion after range collapse: "
+                    "reason=suggestion_unrenderable path=%s start_line=%d line=%d",
+                    finding.path,
+                    finding.start_line,
+                    finding.line,
+                )
                 updates["suggestion"] = None
             finding = finding.model_copy(update=updates)
             anchor = single
@@ -496,8 +513,12 @@ def summary_from_result(
     return ReviewSummary(
         problem=problem if name_summary_only else problem + ".",
         done_well=(
-            f"Проанализировано файлов с текстовыми изменениями: {coverage.reviewed_files}; "
-            f"исключено файлов: {sum(coverage.exclusion_counts.values())}."
+            "Объём анализа не подтверждён: нет достоверного сохранённого покрытия."
+            if "classification_unavailable" in coverage.reason_counts
+            else (
+                f"Проанализировано файлов с текстовыми изменениями: {coverage.reviewed_files}; "
+                f"исключено файлов: {sum(coverage.exclusion_counts.values())}."
+            )
         ),
         effort=effort,
     )
@@ -720,6 +741,7 @@ def _overview_block(
     below_threshold: int,
     *,
     coverage: RunCoverage,
+    context_degradation_note: str | None = None,
 ) -> str:
     counts = severity_counts(item.finding.severity for item in kept)
     count_text = severity_count_phrase(counts)
@@ -730,6 +752,11 @@ def _overview_block(
             f"**Coverage:** {coverage.status.value} — {coverage.summary_problem()}",
             coverage.body_explanation(),
         )
+    )
+    degradation_lines = (
+        (f"**Ограничение контекста:** {context_degradation_note}",)
+        if context_degradation_note
+        else ()
     )
     checked_lines = (
         (f"**Проверено файлов с текстовыми изменениями:** {coverage.reviewed_files}",)
@@ -746,6 +773,7 @@ def _overview_block(
             f"**Risk summary:** {count_text}",
             *below,
             *coverage_lines,
+            *degradation_lines,
             *checked_lines,
         )
     )
@@ -798,6 +826,7 @@ def finalize_stored_review_body(
             coverage=processed.coverage,
             executive_block=processed.executive_block,
             unnamed_paths=processed.unnamed_paths,
+            context_degradation_note=processed.context_degradation_note,
         )
 
     body = processed.review_body
@@ -838,6 +867,7 @@ def _pack_review_body(
     coverage: RunCoverage,
     executive_block: str,
     unnamed_paths: frozenset[str],
+    context_degradation_note: str | None = None,
 ) -> tuple[str, int]:
     prose = render_review_body(output.summary)
     heading, separator, rest = prose.partition("\n\n")
@@ -848,13 +878,21 @@ def _pack_review_body(
     allowed = frozenset(path for path in checked_paths if is_supported_path(path)) - unnamed_paths
     names_withheld = bool(allowed and _names_withheld(coverage))
     sorted_paths = () if names_withheld else tuple(sorted(allowed))
-    finding_lines = [_render_body_only_finding(item, unnamed_paths) for item in body_only]
+    # Render highest-priority body-only findings first (#325). The stored
+    # ``body_only`` tuple stays in assembly order; only this list is sorted.
+    ranked_body_only = sorted(body_only, key=_quality)
+    finding_lines = [_render_body_only_finding(item, unnamed_paths) for item in ranked_body_only]
     path_count = len(sorted_paths)
 
     def assemble(listed_paths: int, finding_count: int) -> str:
         checked = _format_checked_files(sorted_paths, listed_paths, withheld=names_withheld)
         overview = _overview_block(
-            kept, checked, severity_threshold, below_threshold, coverage=coverage
+            kept,
+            checked,
+            severity_threshold,
+            below_threshold,
+            coverage=coverage,
+            context_degradation_note=context_degradation_note,
         )
         lead = f"{executive_block}\n\n" if executive_block else ""
         prefix = f"{lead}{heading}{separator}{overview}\n\n{rest}"

@@ -12,6 +12,7 @@ from uuid import UUID
 import pytest
 
 from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.get_metrics_summary import (
     DayAggregate,
     GetMetricsSummary,
@@ -20,6 +21,7 @@ from app.modules.reviews.application.get_metrics_summary import (
     TerminalHead,
     WorkspaceSpend,
 )
+from app.modules.reviews.application.handle_review_run import HandleReviewRun, RunGuardSnapshot
 from app.modules.reviews.application.run_coverage import CoverageStatus, RunCoverage
 from app.modules.reviews.application.saved_review_result import SavedReviewResult
 from app.modules.reviews.infrastructure.metrics_summary import SqlAlchemyMetricsSummary
@@ -179,6 +181,54 @@ def test_sql_metrics_summary_requires_a_scope() -> None:
     with pytest.raises(ValueError, match="allow_unscoped=True"):
         SqlAlchemyMetricsSummary(cast(Any, None))
     SqlAlchemyMetricsSummary(cast(Any, None), allow_unscoped=True)
+
+
+@pytest.mark.parametrize(
+    ("daily_budget", "spent_today", "expected_paused"),
+    [
+        (Decimal("0"), Decimal("10"), False),
+        (Decimal("1"), Decimal("0.50"), False),
+        (Decimal("1"), Decimal("0.500001"), True),
+        (Decimal("1"), Decimal("0.51"), True),
+        (Decimal("1"), Decimal("1.20"), True),
+    ],
+    ids=[
+        "unlimited-budget-zero",
+        "exact-half-dollar-remainder",
+        "microcent-below-half-dollar",
+        "one-cent-below-half-dollar",
+        "overspent-budget",
+    ],
+)
+def test_workspace_pause_matches_worker_guard_boundary(
+    daily_budget: Decimal, spent_today: Decimal, expected_paused: bool
+) -> None:
+    assert daily_budget_paused(daily_budget, spent_today) is expected_paused
+    source = _Source(_read(workspaces=(WorkspaceSpend("alpha", daily_budget, spent_today),)))
+    summary = asyncio.run(
+        GetMetricsSummary(source, now=lambda: _NOW).execute(_SCOPE, range="24h", repo=None)
+    )
+    assert summary.workspaces[0].paused is expected_paused
+
+    snapshot = RunGuardSnapshot(
+        run_id=UUID(int=1),
+        workspace_id=UUID(int=2),
+        state="queued",
+        attempt=0,
+        available_at=_NOW,
+        cancel_requested=False,
+        head_sha="a" * 40,
+        pr_head_sha="a" * 40,
+        pr_open=True,
+        repository_enabled=True,
+        daily_budget_usd=daily_budget,
+        spent_today_usd=spent_today,
+        engine="fast",
+        prompt_version_id=UUID(int=3),
+        rule_version_id=UUID(int=4),
+    )
+    guard_result = HandleReviewRun._guard(snapshot, matches=True)
+    assert guard_result == (("skipped", "budget_paused", None) if expected_paused else None)
 
 
 def _read(**overrides: object) -> MetricsRead:

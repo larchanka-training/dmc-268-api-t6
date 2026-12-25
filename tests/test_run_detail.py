@@ -65,6 +65,8 @@ def run_item(status: RunStatus = RunStatus.SUCCEEDED, *, summary_only: bool = Fa
         head_sha="a" * 40,
         created_at=NOW,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
         summary_only=summary_only,
     )
 
@@ -98,9 +100,6 @@ def review(*severities: str, usage_calls: int = 1) -> RunReview:
         findings=[finding(item, index) for index, item in enumerate(severities)],
         summary={"problem": "p", "done_well": "d", "effort": "small"},
         usage_calls=usage_calls,
-        tokens_in=100,
-        tokens_out=20,
-        cost_usd=Decimal("0.01"),
     )
 
 
@@ -214,6 +213,22 @@ def test_budget_is_null_before_the_first_llm_call() -> None:
         GetRunDetail(Detail(run_item(RunStatus.QUEUED), review(usage_calls=0))).execute(RUN)
     )
     assert detail is not None and detail.budget is None
+
+
+@pytest.mark.parametrize("data_purged", [True, False])
+def test_run_detail_endpoint_emits_data_purged(data_purged: bool) -> None:
+    from app.main import get_run_repository
+    from tests.portal_test_client import authenticated_test_client
+
+    app.dependency_overrides[get_run_repository] = lambda: Detail(
+        replace(run_item(), data_purged=data_purged), review("high")
+    )
+    try:
+        body = authenticated_test_client(app).get(f"/api/runs/{RUN}").json()
+    finally:
+        app.dependency_overrides.clear()
+
+    assert body["dataPurged"] is data_purged
 
 
 def test_run_detail_endpoint_emits_pull_request_refs_and_camel_case_results() -> None:

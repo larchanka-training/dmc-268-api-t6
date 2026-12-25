@@ -19,13 +19,13 @@ from app.modules.reviews.application.get_run import GetRunDetail
 from app.modules.reviews.application.get_run_diff import StoreDiffSnapshot
 from app.modules.reviews.application.list_pulls import ListRepositoryPulls
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
     ContextStatus,
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_trace import TransactionalRunTrace
@@ -56,6 +56,7 @@ from tests.run_coverage_fakes import code_snapshot, empty_snapshot
 from tests.test_clean_without_text_result_postgres import result_env as result_env
 from tests.test_review_context_stage import Parser, Policy, Vcs
 from tests.test_severity_threshold_postgres import RecordingQueue
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 
 class RevisionSource:
@@ -137,7 +138,7 @@ def test_actual_stage_persisted_empty_proof_controls_http_and_recovery_result(
                     source_factory=lambda pins: Policy(rules=None),
                 ),
                 context_builder=lambda run: BuildReviewContext(
-                    source=RevisionSource(), parser=Parser(), counter=EstimatedTokenCounter()
+                    source=RevisionSource(), parser=Parser(), counter=LegacyTokenCounter()
                 ),
                 trace=trace,
                 payloads=trace,
@@ -239,6 +240,7 @@ def test_actual_stage_persisted_empty_proof_controls_http_and_recovery_result(
                 worker_id="worker",
                 expected_attempt=1,
                 run_url=lambda _: None,
+                parser=NullSuggestionParser(),
             ).execute(RUN_ATTEMPTED, answer())
             assert len(queue.pointers) == 1 and queue.pointers[0].review_event == "COMMENT"
             async with factory.begin() as session:

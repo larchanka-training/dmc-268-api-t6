@@ -181,10 +181,7 @@ class Bot:
                     continue
                 if self.store.assign_done(pr.repo, pr.number):
                     continue
-                removed = frozenset(
-                    key for key, req in tracked.items() if req.status is Status.REMOVED
-                )
-                chosen = self._assign_one(repo, pr, load, now, excluded=removed)
+                chosen = self._assign_one(repo, pr, load, now, excluded=frozenset(tracked))
                 if chosen is not None:
                     load[chosen] += 1
 

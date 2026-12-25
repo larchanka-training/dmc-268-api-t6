@@ -21,7 +21,14 @@ from uuid import UUID
 import markdown_it
 from markdown_it import MarkdownIt
 
-from app.modules.reviews.application.diff_map import ChangeType, DiffMap, is_supported_path
+from app.modules.reviews.application.diff_map import (
+    ChangeType,
+    DiffMap,
+    IncompleteReason,
+    derive_incomplete_reasons,
+    is_supported_path,
+    with_inventory_completeness,
+)
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.policy_snapshot import RULES_DOCUMENT_PATH, PolicySnapshot
 
@@ -75,6 +82,7 @@ class IgnoreResult:
 
     decisions: tuple[IgnoreDecision, ...]
     denied_paths: frozenset[str]
+    builtin_file_ids: frozenset[str] = frozenset()
 
     def decision_for(self, file_id: str) -> IgnoreDecision | None:
         return next((item for item in self.decisions if item.file_id == file_id), None)
@@ -425,6 +433,7 @@ def apply_ignore(
     """
     decisions: list[IgnoreDecision] = []
     denied: set[str] = set()
+    builtin_file_ids: set[str] = set()
     for file in diff_map.files:
         names = [path for path in (file.old_path, file.new_path) if path is not None]
         # The source of a copy still exists and is its own file: it is withheld only by
@@ -436,6 +445,8 @@ def apply_ignore(
         )
         if any(builtin_excluded(path) for path in names):
             denied.update(withheld)
+            if file.omission_reason is None:
+                builtin_file_ids.add(file.file_id)
         if file.omission_reason is not None:
             # Its paths cannot be matched reliably: no name of it is a source until its
             # identity is resolved, also when an allowed file imports it.
@@ -447,4 +458,34 @@ def apply_ignore(
                 decisions.append(IgnoreDecision(file.file_id, pattern, path))
                 denied.update(withheld)
                 break
-    return IgnoreResult(tuple(decisions), frozenset(denied))
+    return IgnoreResult(tuple(decisions), frozenset(denied), frozenset(builtin_file_ids))
+
+
+def resolve_unknown_line_counts(
+    diff_map: DiffMap,
+    ignore: IgnoreResult,
+    *,
+    builtin_excluded: Callable[[str], bool] = lambda path: False,
+) -> DiffMap:
+    """Resolve completeness for collapsed records whose valid paths are excluded by policy."""
+    if not any(file.unknown_line_counts for file in diff_map.files):
+        return diff_map
+    unresolved = False
+    for file in diff_map.files:
+        if not file.unknown_line_counts:
+            continue
+        if file.omission_reason is not None:
+            unresolved = True
+            break
+        names = [path for path in (file.old_path, file.new_path) if path is not None]
+        excluded_by_policy = ignore.decision_for(file.file_id) is not None or any(
+            builtin_excluded(path) for path in names
+        )
+        if not excluded_by_policy:
+            unresolved = True
+            break
+    reasons = derive_incomplete_reasons(
+        file_count_mismatch=IncompleteReason.FILE_COUNT_MISMATCH in diff_map.incomplete_reasons,
+        unknown_line_counts=unresolved,
+    )
+    return with_inventory_completeness(diff_map, incomplete_reasons=reasons)

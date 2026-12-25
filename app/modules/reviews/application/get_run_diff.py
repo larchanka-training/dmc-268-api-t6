@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID
 
+from app.modules.reviews.application.diff_map import identity_or_path_omission
+from app.modules.reviews.application.pr_limits import MAX_DIFF_LINES as MAX_DIFF_LINES
 from app.modules.reviews.application.prompt_builder import ChangedFile, FileStatus
 from app.modules.reviews.application.vcs_diff import (
     VcsFile,
@@ -14,7 +16,6 @@ from app.modules.reviews.application.vcs_diff import (
     parse_file_patch,
 )
 
-MAX_DIFF_LINES = 3000
 # Characters in a stored provider name: the width of both name columns of a run's diff.
 MAX_STORED_NAME_LENGTH = 1024
 
@@ -32,6 +33,7 @@ class DiffSnapshot:
     omission_reason: str | None = None
     review_patch: str | None = None
     summary_only: bool = False
+    unknown_line_counts: bool = False
 
 
 def has_storable_provider_names(snapshot: DiffSnapshot) -> bool:
@@ -127,10 +129,10 @@ class StoreDiffSnapshot:
     ) -> list[DiffSnapshot]:
         """Store the diff; ``excluded`` names files the policy withholds from a model.
 
-        An excluded file keeps its UI patch and gets no model patch. It does not count
-        toward the summary-only threshold: 4 000 ignored lines next to 50 allowed ones
-        are an ordinary review of those 50. A proven empty file is not flagged either:
-        ``summary_only`` would cancel that proof.
+        Counted-allowed files determine the summary-only threshold: ignored files, proven
+        exclusions E and technical skips T do not enter it (4 000 uncounted lines next to
+        50 allowed ones are an ordinary review of those 50). A proven empty file is not
+        flagged either: ``summary_only`` would cancel that proof.
         """
         withheld = [excluded is not None and excluded(file) for file in files]
         summary_only = over_max_diff_lines(files, excluded=excluded)
@@ -177,9 +179,29 @@ def _normalize_snapshot(snapshot: DiffSnapshot) -> DiffSnapshot:
     )
 
 
-# Binary and generated files are exclusions and add nothing to the threshold. A text file
-# whose patch is missing or too large is incompleteness: its lines still count.
-_UNCOUNTED_OMISSIONS = frozenset({"binary", "generated"})
+# Proven exclusions E and technical skips T do not enter the counted-allowed LLM
+# threshold (CVS §2.2-§2.3). Incomplete text files (e.g. missing/truncated/malformed)
+# still count their lines.
+_UNCOUNTED_OMISSIONS = frozenset(
+    {
+        "binary",
+        "generated",
+        "empty_file",
+        "too_large",
+        "unsupported_change",
+        "unsupported_path",
+        "identity_unresolved",
+    }
+)
+
+
+def _is_uncounted_snapshot(file: DiffSnapshot) -> bool:
+    """Whether ``file`` is uncounted (E, T, or unknown line counts) outside counted allowed."""
+    if file.omission_reason in _UNCOUNTED_OMISSIONS or file.unknown_line_counts:
+        return True
+    if identity_or_path_omission(file.status, file.previous_filename, file.filename) is not None:
+        return True
+    return file.patch is not None and "\x00" in file.patch
 
 
 def over_max_diff_lines(
@@ -189,9 +211,9 @@ def over_max_diff_lines(
 ) -> bool:
     """Whether this change is over ``MAX_DIFF_LINES`` by the store's own counter.
 
-    With an exclusion predicate the counter is added and removed lines of the allowed
-    files. Without one it is the patch line count of files that have a patch. The
-    comparison is ``>``.
+    With an exclusion predicate the counter is added and removed lines of the counted
+    allowed files (exclusions E and technical skips T stay outside it). Without one it
+    is the patch line count of files that have a patch. The comparison is ``>``.
     """
     if excluded is None:
         return _total_line_count(files) > MAX_DIFF_LINES
@@ -200,15 +222,14 @@ def over_max_diff_lines(
 
 
 def _changed_line_count(files: list[DiffSnapshot]) -> int:
-    """Added and removed lines of the allowed changes by the counters of the VCS.
+    """Added and removed lines of counted-allowed changes by the counters of the VCS.
 
     Hunk headers and context lines of a patch are not changes, and a file whose patch
-    the provider did not send is not zero changes.
+    the provider did not send is not zero changes. Exclusions E and technical skips T
+    are excluded from the threshold (CVS §2.3).
     """
     return sum(
-        file.additions + file.deletions
-        for file in files
-        if file.omission_reason not in _UNCOUNTED_OMISSIONS
+        file.additions + file.deletions for file in files if not _is_uncounted_snapshot(file)
     )
 
 
@@ -244,7 +265,11 @@ def review_files_from_snapshots(
         ):
             omitted.append(snapshot.filename)
         else:
-            changed.append(
-                parse_file_patch(snapshot.filename, snapshot.status, snapshot.review_patch)
+            changed_file = parse_file_patch(
+                snapshot.filename, snapshot.status, snapshot.review_patch
             )
+            if changed_file.lines:
+                changed.append(changed_file)
+            else:
+                omitted.append(snapshot.filename)
     return tuple(changed), tuple(omitted)
