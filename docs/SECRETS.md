@@ -219,7 +219,8 @@ review-worker при старте с `RuntimeError`, в тексте котор�
 `GitLabRuntimeSettings` используется процессом `api` (self-service подключение из портала,
 #375), trusted CLI, webhook replay и review worker.
 Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и
-`GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission нуждается только в БД и digest webhook secret; keyring `gitlab.env` передаётся в
+`GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission
+нуждается только в БД и digest webhook secret; keyring `gitlab.env` передаётся в
 `api` для шифрования и расшифровки PAT при self-service подключении из портала (решение техлида
 29.10, #375). **Компромисс безопасности:** keyring с правом расшифровки доступен internet-facing
 `api` (и скрыт от логов); это тот же осознанный компромисс, что у `bitbucket.env` (раздел
