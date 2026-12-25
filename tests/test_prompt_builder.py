@@ -693,3 +693,68 @@ def test_public_conventions_renderer_preserves_exact_envelope() -> None:
         "</recommendations>\n"
         "</repo_conventions>"
     )
+
+
+def test_render_service_defaults_rejects_duplicate_check_ids() -> None:
+    from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
+
+    rule = ReviewRule(
+        name="Error Handling Standards",
+        include=("*.py",),
+        exclude=(),
+        checks=("Check 1", "Check 2", "Check 3", "Check 4"),
+    )
+    with pytest.raises(PolicyError) as exc_info:
+        PromptBuilder.render_service_defaults(
+            (rule, rule), defaults_checksum=DEFAULT_BACKEND_V1_CHECKSUM
+        )
+    assert exc_info.value.code is PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert exc_info.value.message == "Duplicate service defaults check ID 'E1'"
+
+
+def test_manifest_counts_multiline_retrieved_block_by_sum_of_range_lengths() -> None:
+    from app.modules.code_index.domain.enums import EdgeKind
+    from app.modules.reviews.application.context_provenance import LineRange, SourceRef, SourceRole
+    from app.modules.reviews.application.review_context import (
+        ContextLevel,
+        Representation,
+        RetrievedBlock,
+    )
+
+    block = RetrievedBlock(
+        block_id="ret-1",
+        level=ContextLevel.L3,
+        source=SourceRef(
+            role=SourceRole.RETRIEVED_EXCERPT,
+            repository_id=UUID(int=1),
+            revision="a" * 40,
+            path="app/helper.py",
+            blob_sha=None,
+            origin_paths=(),
+            side=None,
+            ranges=(LineRange(10, 14), LineRange(20, 21)),
+            reason="call_target",
+        ),
+        representation=Representation.EXACT_LINES,
+        text="a\nb\nc\nd\ne\nf\ng",
+        tokens=14,
+        index_commit_sha="b" * 40,
+        edge_kind=EdgeKind.IMPORTS,
+    )
+    context = ReviewContext(
+        system="SYSTEM",
+        rules=(),
+        agents_md=None,
+        conventions=RepoConventions((), ()),
+        pr_meta=PullRequestMeta("T", None, "u", "f", "main", (), 1, 1, 0, False, False),
+        changed_files=(),
+        omitted_files=(),
+        retrieved=(block,),
+        retrieved_section=True,
+    )
+    manifest = PromptBuilder().build_manifest(context, call_id=UUID(int=9), stage="review")
+    ret_block = manifest.get_block("ret-1")
+    assert ret_block is not None
+    assert ret_block.shown_ranges == ((10, 14), (20, 21))
+    assert ret_block.shown_line_count == 7
+    assert ret_block.shown_line_count != len(ret_block.shown_ranges)

@@ -33,9 +33,9 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     build_policy_snapshot,
 )
 from app.modules.reviews.application.process_run import ReviewRunProcessor
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_ignore import parse_review_ignore
@@ -126,7 +126,7 @@ def test_v2_run_and_persisted_snapshot_retain_their_prompt_after_v3_activation(
                     text("UPDATE repositories SET severity_threshold='critical' WHERE id=:repo_id"),
                     {"repo_id": REPO_A},
                 )
-                assert await seed_prompt_versions(session, legacy_assets) == 6
+                assert await seed_prompt_versions(session, legacy_assets) == 7
             async with factory() as session:
                 conventions_id = (
                     await session.scalars(
@@ -275,7 +275,7 @@ def _stage(factory: async_sessionmaker[AsyncSession]) -> ReviewContextStage:
             source_factory=lambda pins: Source(),
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=SourceTree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=SourceTree(), parser=Parser(), counter=LegacyTokenCounter()
         ),
     )
 

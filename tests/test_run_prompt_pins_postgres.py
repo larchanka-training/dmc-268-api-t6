@@ -31,10 +31,10 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     RunPolicyPins,
     build_policy_snapshot,
 )
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.rerun_run import RerunOutcome, create_rerun
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_ignore import parse_review_ignore
@@ -589,8 +589,8 @@ def test_historical_run_keeps_todays_pins_and_digest(env: Env) -> None:
         ),
         pytest.param(
             True,
-            "v7",
-            "b5cdaac4f6185a3986942755f18f2543e5be3b41452ca2a8e4ffc8c6d0a49af9",
+            "v8",
+            "5a41ece2cdaa7e38315be5fbc5251ee2060057722641f53d453d7b210cb354c9",
             id="full-seed",
         ),
     ],
@@ -632,7 +632,7 @@ def test_complete_pins_make_snapshot_ready_and_the_pinned_prompt_picks_the_path(
                 merge_base=vcs,
                 prepare_policy=prepare,
                 context_builder=lambda run: BuildReviewContext(
-                    source=SourceTree(), parser=Parser(), counter=EstimatedTokenCounter()
+                    source=SourceTree(), parser=Parser(), counter=LegacyTokenCounter()
                 ),
             )
             await stage.begin(run_id)

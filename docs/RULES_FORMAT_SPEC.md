@@ -38,10 +38,11 @@ v1.2 по [#140](https://github.com/larchanka-training/dmc-268-api-t6/issues/140
 `max_comments`, `review_event`, `wait_for_ci`. Они не заменяют Git-файл требований.
 `enabled` и фильтр веток проверяются по текущему состоянию при допуске run,
 включая rerun; они не закрепляются правилом неизменяемости policy snapshot.
-Порог severity и inline cap `max_comments` уже закрепляются для новых legacy runs
-в транзакции создания (#212, §7.2); историческая NULL-пара использует live fallback
-к Repository. Перенос порога после verifier остаётся целевым профилем #107
-(CVS §6.2); порог не меняет ignore.
+Порог severity и inline cap `max_comments` уже закрепляются для новых runs
+в транзакции создания (#212, §7.2). Эту пару из Run читают оба пути: legacy (≤ v3)
+и snapshot/verifier (v4 и новее). Историческая NULL-пара на обоих путях использует
+live fallback к Repository при каждой обработке, включая retry. Перенос порога
+после verifier остаётся целевым профилем #107 (CVS §6.2); порог не меняет ignore.
 
 Единственный специальный файл требований к ревью — `.review/rules.md` относительно
 корня проверяемого репозитория. Сервис также читает только корневой `AGENTS.md` как
@@ -405,8 +406,10 @@ Pipeline должен соблюдать порядок: закрепить ве
 magic PNG/JPEG/GIF/PDF/ZIP/ELF). Oversized blob без независимого доказательства
 получает too_large до blob-based binary-проверки; GitHub-удаление картинки без
 нового blob и независимого evidence — missing_patch/incomplete. Критерии и единое поле сохранённой
-классификации — CVS §9.2. Built-in generated matcher сохраняет собственную версию
-и семантику, его версия входит в `ignore_digest`.
+классификации — CVS §9.2. Built-in generated matcher (`is_generated_path`,
+`builtin-exclusions/v1`; классы и lock-файлы —
+[INC §7.2](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#72-сводная-таблица-всех-действующих-лимитов-и-изменений-ч3))
+сохраняет собственную версию и семантику, его версия входит в `ignore_digest`.
 
 Технические пропуски `unsupported_path`, `identity_unresolved`, `too_large`,
 `unsupported_change` не являются ignored; в целевом профиле #107 вместе с
@@ -441,8 +444,7 @@ empty-added (в т.ч. GitLab без tree-proof), `reason_variant_counts`, ус�
 Доказанные исключения и технические пропуски не расходуют LLM-бюджет и не входят
 в пороговый счётчик 3 000 строк; исходные счётчики VCS сохраняются в диагностике,
 неизвестные — `null`, не 0. 4 000 таких строк и 50 анализируемых дают обычное
-ревью 50 строк, с partial при техническом пропуске. Это целевой контракт #107:
-legacy main ещё учитывает `too_large` в пороге. `patch` сохраняется для UI,
+ревью 50 строк, с partial при техническом пропуске. `patch` сохраняется для UI,
 `review_patch` содержит только допустимый вход модели. Поздний фильтр после
 сохранения summary-only недостаточен.
 
@@ -459,8 +461,11 @@ legacy main ещё учитывает `too_large` в пороге. `patch` со�
 всегда читает оригинальный rules blob через tree/blob на commit исходного архива;
 архивная копия, включая изменённую `export-subst`, не задаёт политику (#207).
 Достоверное отсутствие даёт пустые пользовательские маски; built-ins сохраняются.
-Ошибка чтения (включая 404, усечённый или неоднозначный tree), типа, UTF-8, лимита или разбора
-завершает попытку RELEASED с `last_error_code=policy_*` без новой публикации;
+Терминальная ошибка чтения (включая 404, усечённый или неоднозначный tree), доступа,
+типа, UTF-8, лимита или разбора завершает попытку RELEASED с `last_error_code=policy_*`
+без новой публикации, а повторяемые сбои чтения (`policy_fetch_transient`,
+`policy_rate_limited`) — TRANSIENT с `retry_after` и backoff очереди
+([PIPELINE_SPEC §4.6, §5.2](PIPELINE_SPEC.md#46-очередь-indexrepo-142));
 fallback к пустой политике запрещён. Последняя публикация сохраняется, её нельзя
 объявить индексом нового HEAD. Контракт строк и стоимость чтения —
 [SD §7.4](SYSTEM_DESIGN.md#index-row-contract); применение ignore —
@@ -994,6 +999,19 @@ ignore, source hashes и целевой repository/PR/revision. Publication payl
 кандидата, который reviewer вообще не создал; оценка атак должна измерять и
 подавление настоящих дефектов.
 
+Текстовое исключение `.review/rules.md` (код, который правило разрешает в названной
+им области) reviewer в замере соблюдал ненадёжно: на подкорпусе rules с
+`mistral-small-4` и `review.system` v5 модель видит исключение и всё равно отмечает
+разрешённый код. Две редакции промпта с явным правилом применения исключения (у
+второй — один пилотный прогон) это не изменили
+([отчёт](test-plan/RULES_MD_TEST_REPORT.md#ab-v5-и-v6-на-исключениях-399-часть-1)).
+Другие формулировки и другие модели не проверялись. Техлид
+[признал](https://github.com/larchanka-training/dmc-268-api-t6/issues/399#issuecomment-6750262854)
+это ограничением. Текстовое исключение не гарантирует, что разрешённый код
+останется без находки. Файл, который не нужно ревьюить совсем, исключает машинный блок
+`review-ignore` (§4): он применяется без модели, с пределами из таблицы §2.1. Verifier
+(#217) в замере не участвовал.
+
 ### 8.4. Кэш и перенесённые инструкции
 
 Запись в БД, кэш-hit или наличие документа в base не повышают доверенность.
@@ -1027,7 +1045,8 @@ ignore в `.review/rules.md` на default branch или версии встро�
 
 Диагностика содержит `code`, `source_path`, `policy_base_sha`, безопасное `message`,
 nullable `line`, `column`, `pattern_index`, `limit`, `actual`, флаг
-`actual_is_lower_bound` (`true`, когда `actual` — лишь нижняя граница) и `retryable`.
+`actual_is_lower_bound` (`true`, когда `actual` — лишь нижняя граница), `retryable` и
+(когда ошибка называет маску) сокращённый безопасный `excerpt`.
 Строка/столбец — 1-based, столбец считается в Unicode scalars, не UTF-8 байтах.
 Для ошибки маски указывается её строка в документе и первый недопустимый символ;
 для duplicate block — второе открытие. Ошибка не выводит весь документ или секреты
@@ -1041,7 +1060,15 @@ nullable `line`, `column`, `pattern_index`, `limit`, `actual`, флаг
 ошибка сопоставления масок — в шаге, где сработал сопоставитель (`vcs.fetch_diff`,
 `context.build`). `message` диагностики — без указания места. Run хранит только
 `error_code` и безопасное сообщение с местом в `error_message`; отдельных колонок
-для полей диагностики нет.
+для полей диагностики нет. В публичном API `RunSession.policyDiagnostic` (#204)
+отдаёт ту же схему `RulesDiagnostic`, что и статус правил (`GET /api/repos/{id}/rules-status`):
+поля берутся из `response.error.diagnostic` трассы (без нового парсера), английский
+`message` собирается тем же форматтером, что у статуса правил, а при отсутствии
+записи трассы (например, фазы вне шагов трассировки ниже) используется безопасный
+fallback по `error_code` и `policy_error_detail(error_message)`; для прогонов без
+`policy_*` ошибки поле равно `null`. У исторических прогонов до #204 в трассе нет
+`excerpt`, поэтому их `policyDiagnostic` опускает `excerpt` до следующего прогона.
+Сырой `runs.error_message` API не отдаёт.
 
 `policy_base_sha` есть у каждой записанной ошибки политики run: ошибка, место
 которой базы не знает (например, проверка профиля исполнения или сохранённых
@@ -1195,6 +1222,11 @@ UI отображает активный base snapshot и редактор `.rev
 | `createRuleVersion` | В v2 не активирует пользовательский DB row; заменяется отдельной Git draft/change операцией, если продукт её реализует |
 | Просмотр исторической rule version | Чтение legacy rules для соответствующих старых runs; явно помечено как legacy |
 | Управление service defaults | Служебное версионирование/rollout с отдельными полномочиями; не пользовательский редактор правил |
+
+Симуляция ревью песочницы (`POST /api/repos/{repo_id}/rules-simulations`, #311) — отдельная
+операция, не `previewRuleVersion`: она вызывает LLM на вставленном коде с переданным текстом
+в роли `.review/rules.md`, не меняет правила репозитория и не создаёт обычный run; запрет
+«несохранённого preview» для обычного run на неё не распространяется.
 
 Публикация изменения правил в Git требует отдельного продукта/контракта операции:
 авторизация repository, ветка/commit, optimistic concurrency по исходному blob SHA,
@@ -1369,7 +1401,9 @@ adversarial corpus для review/conventions/verifier/repair/cache измеря�
 - `checked_paths` #170 против fully reviewed count;
 - список путей overview и его repack через run_url/overflow footer;
 - `policy_base_sha`/`diff_old_sha`, выбор `context.build`, restore по одной durable identity;
-- потерю changed patch и технический drop `unknown_path`;
+- потерю changed patch и технические drops `unknown_path`, `line_absent`,
+  `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`, `insufficient_context`
+  (канон текста — в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
 - маршрут snapshot по закреплённому v4/v5 и legacy-путь для v3 и ниже;
 - инварианты complete/partial;
 - fallback без достоверной classification, общий валидатор чтения, повреждённый JSON с warning по `run_id`,
@@ -1382,9 +1416,7 @@ adversarial corpus для review/conventions/verifier/repair/cache измеря�
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213;
-- остальные reflection coordinate drops, `evidence_not_shown` и verifier `insufficient_context` остаются за lifecycle #107/#130; их общее влияние на
-  coverage не объявляется реализованным в #213.
+- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 

@@ -10,6 +10,8 @@ numbers.
 from __future__ import annotations
 
 import asyncio
+import json
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -19,11 +21,28 @@ from app.modules.reviews.application.diff_map import (
     ChangeType,
     DiffMap,
     DiffSide,
+    IncompleteReason,
     PatchState,
     RowKind,
+    VcsProviderName,
+    build_diff_map,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, StoreDiffSnapshot
 from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
+from app.modules.reviews.application.prompt_builder import PullRequestMeta
+from app.modules.reviews.application.review_ignore import (
+    IgnoreMatcher,
+    apply_ignore,
+    parse_review_ignore,
+    resolve_unknown_line_counts,
+)
+from app.modules.reviews.application.run_coverage import (
+    CoverageStatus,
+    project_run_coverage,
+    read_context_coverage_pins,
+    restore_context_coverage,
+)
+from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsFile, VcsPullRequest
 
 _PATH = "src/q b/r.py"
 
@@ -109,3 +128,155 @@ def test_findings_diff_map_keeps_the_stored_name_for_a_bare_rename_line_in_a_hun
         resolve_anchor(diff_map, path=_PATH, start_line=None, line=2)
         == AnchorRejection.INCOMPLETE_DIFF
     )
+
+
+@pytest.mark.parametrize(
+    ("ignore_rules", "expected_reasons"),
+    [
+        pytest.param(
+            "",
+            ("file_count_mismatch", "unknown_line_counts"),
+            id="mismatch-and-unignored-collapsed",
+        ),
+        pytest.param(
+            "```review-ignore\nvendor/**\n```\n",
+            ("file_count_mismatch",),
+            id="mismatch-with-ignored-collapsed",
+        ),
+    ],
+)
+def test_build_resolve_and_diff_map_from_snapshots_preserve_digest(
+    ignore_rules: str,
+    expected_reasons: tuple[str, ...],
+) -> None:
+    repo_id = UUID(int=3)
+    head = "a" * 40
+    base = "b" * 40
+    old_sha = "c" * 40
+    collapsed = VcsFile(
+        "vendor/lib.go",
+        "modified",
+        "d" * 40,
+        None,
+        0,
+        0,
+        0,
+        None,
+        unknown_line_counts=True,
+    )
+    pull_request = VcsPullRequest(
+        locator=PullRequestLocator(17, "group/repo", 7),
+        head_sha=head,
+        base_sha=base,
+        meta=PullRequestMeta("MR", None, "dev", "feat", "main", (), 2, 0, 0, False, False),
+    )
+    initial = build_diff_map(
+        pull_request,
+        (collapsed,),
+        provider=VcsProviderName.GITLAB,
+        repository_id=repo_id,
+        diff_old_sha=old_sha,
+    )
+    ignore = apply_ignore(IgnoreMatcher(parse_review_ignore(ignore_rules)), initial)
+    resolved = resolve_unknown_line_counts(initial, ignore)
+    expected_enum = tuple(IncompleteReason(item) for item in expected_reasons)
+    assert resolved.incomplete_reasons == expected_enum
+
+    snapshots = [
+        DiffSnapshot(
+            collapsed.filename,
+            collapsed.patch,
+            collapsed.blob_sha,
+            collapsed.status,
+            unknown_line_counts=True,
+        )
+    ]
+    coverage = project_run_coverage(snapshots, resolved, ignore=ignore)
+    request = {"head_sha": head}
+    response = {
+        "diff": {
+            "digest": resolved.digest,
+            "diff_old_sha": old_sha,
+            "file_list_complete": resolved.file_list_complete,
+            "incomplete_reasons": [r.value for r in resolved.incomplete_reasons],
+        },
+        "coverage": json.loads(json.dumps(coverage.to_json())),
+    }
+
+    pins = read_context_coverage_pins(request, response, head_sha=head)
+    assert pins is not None
+    assert pins.incomplete_reasons == expected_enum
+
+    rebuilt = diff_map_from_snapshots(
+        repository_id=repo_id,
+        code_change_number=7,
+        head_sha=head,
+        base_sha=base,
+        diff_old_sha=pins.diff_old_sha,
+        snapshots=snapshots,
+        provider=VcsProviderName.GITLAB,
+        file_list_complete=pins.file_list_complete,
+        incomplete_reasons=pins.incomplete_reasons,
+    )
+    assert rebuilt.incomplete_reasons == expected_enum
+    assert rebuilt.digest == resolved.digest
+    restored = restore_context_coverage(request, response, snapshots=snapshots, diff_map=rebuilt)
+    assert restored.status is CoverageStatus.PARTIAL
+    assert restored.file_list_complete is False
+
+
+def test_legacy_unknown_line_counts_false_keeps_exact_digest() -> None:
+    snapshot = DiffSnapshot(
+        "src/app.py",
+        "@@ -1 +1 @@\n-old\n+new",
+        "d" * 40,
+        "modified",
+        additions=1,
+        deletions=1,
+        changes=2,
+        unknown_line_counts=False,
+    )
+    rebuilt = diff_map_from_snapshots(
+        repository_id=UUID(int=3),
+        code_change_number=7,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+        diff_old_sha=None,
+        snapshots=[snapshot],
+        file_list_complete=True,
+    )
+    [file] = rebuilt.files
+    expected_payload = {
+        "schema_version": 1,
+        "parser_version": "unified-hunks/v1",
+        "provider": "github",
+        "repository_id": str(UUID(int=3)),
+        "code_change_number": 7,
+        "policy_base_sha": "b" * 40,
+        "head_sha": "a" * 40,
+        "diff_old_sha": None,
+        "file_list_complete": True,
+        "incomplete_reasons": [],
+        "files": [
+            {
+                "file_id": file.file_id,
+                "old_path": "src/app.py",
+                "new_path": "src/app.py",
+                "provider_old_path": "src/app.py",
+                "provider_new_path": "src/app.py",
+                "change_type": "modified",
+                "blob_sha": "d" * 40,
+                "additions": 1,
+                "deletions": 1,
+                "patch_state": "complete",
+                "patch_digest": file.patch_digest,
+                "omission_reason": None,
+            }
+        ],
+    }
+    expected_digest = sha256(
+        json.dumps(
+            expected_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+    ).hexdigest()
+    assert rebuilt.digest == expected_digest

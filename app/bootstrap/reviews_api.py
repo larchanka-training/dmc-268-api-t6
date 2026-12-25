@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from typing import Annotated, cast
+from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -116,8 +117,16 @@ from app.modules.reviews.application.project_github_pull_request import ProjectG
 from app.modules.reviews.application.publish_cancellation_signals import (
     PublishCancellationSignals,
 )
-from app.modules.reviews.application.repository_badge import BadgeRun, GetRepositoryBadge
+from app.modules.reviews.application.repository_badge import (
+    BadgeRun,
+    GetPullRequestBadge,
+    GetRepositoryBadge,
+)
 from app.modules.reviews.application.rerun_run import RerunUnitOfWork
+from app.modules.reviews.application.rules_simulation import (
+    CreateRulesSimulation,
+    GetRulesSimulation,
+)
 from app.modules.reviews.application.run_events import (
     InMemoryRunUpdateHub,
     RunAccessRepository,
@@ -148,6 +157,9 @@ from app.modules.reviews.infrastructure.repository_badge_queries import (
     SqlAlchemyRepositoryBadgeQueries,
 )
 from app.modules.reviews.infrastructure.rerun_store import SqlAlchemyRerunUnitOfWork
+from app.modules.reviews.infrastructure.rules_simulation_store import (
+    SqlAlchemyRulesSimulationUnitOfWork,
+)
 from app.modules.reviews.infrastructure.run_repository import (
     SqlAlchemyCancelRunUnitOfWork,
     SqlAlchemyRunRepository,
@@ -156,7 +168,11 @@ from app.modules.reviews.infrastructure.webhook_run_targets import (
     SqlAlchemyRunTriggerUnitOfWork,
 )
 from app.modules.reviews.infrastructure.webhook_runs import SqlAlchemyWebhookRunUnitOfWork
+from app.modules.workspaces.application.delete_workspace import DeleteWorkspace
 from app.modules.workspaces.application.link_github_installations import LinkGitHubInstallations
+from app.modules.workspaces.infrastructure.delete_workspace_store import (
+    SqlAlchemyDeleteWorkspaceUnitOfWork,
+)
 from app.modules.workspaces.infrastructure.github_installation_links import (
     SqlAlchemyGitHubInstallationLinkUnitOfWork,
 )
@@ -491,6 +507,24 @@ def get_rules_status(
     )
 
 
+def get_create_rules_simulation(
+    request: Request,
+    scope: Annotated[AuthScope, Depends(get_auth_scope)],
+) -> CreateRulesSimulation:
+    return CreateRulesSimulation(
+        partial(SqlAlchemyRulesSimulationUnitOfWork, _resources(request).session_factory, scope)
+    )
+
+
+def get_rules_simulation(
+    request: Request,
+    scope: Annotated[AuthScope, Depends(get_auth_scope)],
+) -> GetRulesSimulation:
+    return GetRulesSimulation(
+        partial(SqlAlchemyRulesSimulationUnitOfWork, _resources(request).session_factory, scope)
+    )
+
+
 def get_rerun_uow_factory(
     request: Request,
     scope: Annotated[AuthScope, Depends(get_auth_scope)],
@@ -533,14 +567,60 @@ class _NoRepositoryBadgeQueries:
     async def latest_succeeded_run(self, full_name: str) -> BadgeRun | None:
         return None
 
+    async def latest_succeeded_pull_run(self, full_name: str, number: int) -> BadgeRun | None:
+        return None
+
+
+def _badge_queries(
+    request: Request,
+) -> SqlAlchemyRepositoryBadgeQueries | _NoRepositoryBadgeQueries:
+    resources = getattr(request.app.state, "reviews_api_resources", None)
+    if resources is None:
+        return _NoRepositoryBadgeQueries()
+    session_factory = cast(ReviewsApiResources, resources).session_factory
+    return SqlAlchemyRepositoryBadgeQueries(session_factory)
+
 
 def get_repository_badge(request: Request) -> GetRepositoryBadge:
     """Anonymous on purpose (#454): the query itself answers for public repositories only."""
+    return GetRepositoryBadge(_badge_queries(request))
+
+
+def get_pull_request_badge(request: Request) -> GetPullRequestBadge:
+    """Anonymous, like the README badge: this pull request's verdict, or the neutral SVG."""
+    return GetPullRequestBadge(_badge_queries(request))
+
+
+class _UnconfiguredPaymentGateway:
+    """Fail-loud stub until full Stripe PaymentGateway integration (#372, ADR 0003 §5) lands."""
+
+    def ensure_configured(self) -> None:
+        raise NotImplementedError(
+            "Stripe subscription cancellation is not configured yet (deferred to #372)"
+        )
+
+    async def cancel_subscription(
+        self,
+        workspace_id: UUID,
+        *,
+        idempotency_key: str,
+        at_period_end: bool = False,
+    ) -> None:
+        raise NotImplementedError(
+            "Stripe subscription cancellation is not configured yet (deferred to #372)"
+        )
+
+
+def get_delete_workspace(
+    request: Request,
+) -> DeleteWorkspace:
     resources = getattr(request.app.state, "reviews_api_resources", None)
-    if resources is None:
-        return GetRepositoryBadge(_NoRepositoryBadgeQueries())
-    session_factory = cast(ReviewsApiResources, resources).session_factory
-    return GetRepositoryBadge(SqlAlchemyRepositoryBadgeQueries(session_factory))
+    if not isinstance(resources, ReviewsApiResources):
+        raise HTTPException(status_code=503, detail="Database is not configured")
+    return DeleteWorkspace(
+        uow_factory=partial(SqlAlchemyDeleteWorkspaceUnitOfWork, resources.session_factory),
+        payment_gateway=_UnconfiguredPaymentGateway(),
+    )
 
 
 def get_run_publisher(request: Request) -> RunMessagePublisher | None:

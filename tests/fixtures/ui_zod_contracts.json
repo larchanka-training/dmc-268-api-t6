@@ -1,7 +1,7 @@
 {
   "provenance": {
     "repository": "https://github.com/larchanka-training/dmc-268-ui-t6",
-    "commit": "5a90cce81efeb17a9f6a1dfa30236b09b65cfe55",
+    "commit": "c0d77d3f5a4941c78178763312e7aa15a588e927",
     "generator": "z.toJSONSchema (Zod 4)",
     "command": "DMC_268_UI_DIR=<ui checkout after pnpm install> node tests/generate_ui_zod_contracts.mjs"
   },
@@ -822,6 +822,10 @@
               "type": "null"
             }
           ]
+        },
+        "dataPurged": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -846,7 +850,8 @@
         "summary",
         "verdict",
         "severityCounts",
-        "budget"
+        "budget",
+        "dataPurged"
       ],
       "additionalProperties": false
     },
@@ -2402,7 +2407,10 @@
           }
         },
         "nextCursor": {
-          "type": "null"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

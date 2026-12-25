@@ -1858,6 +1858,22 @@ def test_reflection_pass_service_defaults_stable_id_and_legacy_slug_rejection() 
     assert exc_dup.value.message == "Duplicate service defaults check ID 'E1'"
     assert duplicate_model.call_count == 0
 
+    # Even with PromptBuilder bypassed, ReflectionPass._service_defaults_check_lines enforces it.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            PromptBuilder,
+            "render_service_defaults",
+            staticmethod(lambda *a, **kw: "<service_defaults/>"),
+        )
+        direct_model = FakeVerifierModel(response_e2)
+        with pytest.raises(PolicyError) as exc_direct:
+            asyncio.run(
+                ReflectionPass(direct_model).verify(candidates=(cand_e2,), context=context_dup)
+            )
+    assert exc_direct.value.error_code == "policy_snapshot_integrity_error"
+    assert exc_direct.value.message == "Duplicate service defaults check ID 'E1'"
+    assert direct_model.call_count == 0
+
 
 @pytest.mark.anyio
 async def test_reflection_pass_service_defaults_stable_id_and_foreign_rule_rejection() -> None:
@@ -2661,13 +2677,15 @@ def test_reflection_pass_rejects_attributed_insufficient_context_without_require
     assert model.call_count == 1
 
 
-@pytest.mark.parametrize("send_budget", [152, 151], ids=["exact", "one-over"])
+@pytest.mark.parametrize("send_budget", [124, 123], ids=["exact", "one-over"])
 def test_reflection_pass_final_budget_counts_system_and_user(
     reflection_boundary_context: ReviewContext,
     send_budget: int,
 ) -> None:
-    # counter/v1: SYSTEM is 2 tokens; this fixed user envelope is 150 tokens.
-    # Empty diff context prevents fitting from hiding the final one-token overflow.
+    # counter/v1: SYSTEM is 2 tokens; this fixed user envelope is 122 tokens.
+    # The empty diff does not show the candidate's file, so its evidence ref is omitted
+    # (previously kept, 150 user tokens, 152 with SYSTEM). Fitting cannot hide the
+    # final one-token overflow.
     snapshot = make_snapshot()
     snapshot = replace(
         snapshot,
@@ -2699,7 +2717,7 @@ def test_reflection_pass_final_budget_counts_system_and_user(
         }
     )
     verifier = ReflectionPass(model, system_prompt="SYSTEM")
-    if send_budget == 152:
+    if send_budget == 124:
         decisions = asyncio.run(verifier.verify(candidates=(candidate,), context=context))
         assert tuple(decision.status for decision in decisions) == ("insufficient_context",)
         assert model.call_count == 1
@@ -2709,7 +2727,7 @@ def test_reflection_pass_final_budget_counts_system_and_user(
         with pytest.raises(RunFailure) as error:
             asyncio.run(verifier.verify(candidates=(candidate,), context=context))
         assert error.value.error_code == "verification_context_overflow"
-        assert error.value.message == "Verifier prompt is 152 tokens, limit is 151"
+        assert error.value.message == "Verifier prompt is 124 tokens, limit is 123"
         assert model.call_count == 0
 
 
@@ -2958,3 +2976,67 @@ async def test_verifier_invalid_output_stays_terminal() -> None:
         await _verify_with_failure(LlmCallFailed(LlmErrorCode.INVALID_OUTPUT, "bad"))
 
     assert "verification_invalid_output" not in RETRYABLE_ERROR_CODES
+
+
+@pytest.mark.parametrize("status", ["supported", "contradicted", "insufficient_context"])
+def test_verifier_validates_evidence_refs_for_every_decision_status(status: str) -> None:
+    context = _query_context()
+    candidate = make_candidate("c-1", rule_name=None)
+    model = FakeVerifierModel(
+        {
+            "decisions": [
+                {
+                    "candidate_id": "c-1",
+                    "status": status,
+                    "reason": "Cites unshown line.",
+                    "evidence_refs": [
+                        {
+                            "block_id": file_block_id("app/query.py"),
+                            "start_line": 999,
+                            "end_line": 999,
+                        }
+                    ],
+                    "requirement_refs": [],
+                }
+            ]
+        }
+    )
+
+    with pytest.raises(VerificationInvalidOutputError, match="not shown in verifier manifest"):
+        asyncio.run(ReflectionPass(model).verify(candidates=(candidate,), context=context))
+
+
+@pytest.mark.parametrize(
+    ("block_id", "expected_role"),
+    [
+        ("c-1", "candidate"),
+        ("repo-conventions", "conventions"),
+    ],
+    ids=["candidate", "conventions"],
+)
+def test_verifier_rejects_candidate_and_conventions_as_evidence_refs(
+    block_id: str, expected_role: str
+) -> None:
+    context = replace(
+        _query_context(),
+        conventions=RepoConventions(("Use clean modules.",), ("Keep functions focused.",)),
+    )
+    candidate = make_candidate("c-1", rule_name=None)
+    model = FakeVerifierModel(
+        {
+            "decisions": [
+                {
+                    "candidate_id": "c-1",
+                    "status": "supported",
+                    "reason": "Cites non-code block.",
+                    "evidence_refs": [{"block_id": block_id, "start_line": 1, "end_line": 1}],
+                    "requirement_refs": [],
+                }
+            ]
+        }
+    )
+
+    with pytest.raises(VerificationInvalidOutputError) as exc_info:
+        asyncio.run(ReflectionPass(model).verify(candidates=(candidate,), context=context))
+    assert exc_info.value.error_code == "verification_invalid_output"
+    assert f"has non-code role '{expected_role}'" in str(exc_info.value)

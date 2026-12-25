@@ -20,7 +20,12 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.pool import NullPool
 
 from app.bootstrap.portal_auth import get_auth_scope
@@ -312,3 +317,44 @@ async def copy_seeded_run(
             "finished": finished_at,
         },
     )
+
+
+async def prepare(factory: async_sessionmaker[AsyncSession], origin: str, state: str) -> None:
+    """Mutate seeded ``RUN_ATTEMPTED`` row and installation origin state for guard/PG tests."""
+    async with factory.begin() as session:
+        await session.execute(
+            text(
+                "UPDATE runs SET origin_provider_installation_id=:origin,state=:state,"
+                "available_at=clock_timestamp()-interval '1 minute',"
+                "lease_until=clock_timestamp()-interval '1 minute',"
+                "cancellation_signal_requested_at=clock_timestamp() WHERE id=:id"
+            ),
+            {
+                "origin": None if origin == "unknown" else INSTALL_A,
+                "state": state,
+                "id": RUN_ATTEMPTED,
+            },
+        )
+        await session.execute(
+            text("UPDATE repositories SET enabled=true,installation_available=true WHERE id=:id"),
+            {"id": REPO_A},
+        )
+        if origin == "retired":
+            await session.execute(
+                text("UPDATE provider_installations SET deleted_at=clock_timestamp() WHERE id=:id"),
+                {"id": INSTALL_A},
+            )
+        elif origin == "repo_removed":
+            await session.execute(
+                text("UPDATE repositories SET installation_available=false WHERE id=:id"),
+                {"id": REPO_A},
+            )
+        elif origin == "rebound":
+            await session.execute(
+                text("UPDATE provider_installations SET external_id=29 WHERE id=:id"),
+                {"id": INSTALL_B},
+            )
+            await session.execute(
+                text("UPDATE repositories SET provider_installation_id=:origin WHERE id=:id"),
+                {"origin": INSTALL_B, "id": REPO_A},
+            )

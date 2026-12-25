@@ -267,7 +267,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: mypy
-        run: uv run mypy .
+        run: uv run mypy . .github/scripts/check_pr_hygiene.py
 
       - name: Unit tests (zero skips)
         # ReviewOutput schema and the gateway's answer parse path: 100% lines and branches (#33).
@@ -657,6 +657,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+
+  skylos-quality:
+    # Fails on new Skylos findings in the change only: the lines and functions a PR changes, or a
+    # push to main changes (#263). Not a required check yet; the tech lead adds it to ruleset main.
+    name: Skylos quality
+    # A manual run has no diff range to check.
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The diff base and the policy Skylos reads from it must be in the clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.12.11"
+          python-version: "3.13"
+
+      - name: Skylos gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          # A PR is checked out as its merge commit, whose first parent is the base it merges
+          # into; the event's base.sha can name an older tip of the base branch. A push to main
+          # is checked against the commit before the push.
+          if [[ "${EVENT_NAME}" == pull_request ]]; then
+            base="$(git rev-parse HEAD^1)"
+          else
+            base="${PUSH_BEFORE}"
+          fi
+          scripts/skylos_quality.sh "${base}" "${RUNNER_TEMP}/skylos"
+
+      - name: Upload Skylos report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skylos-report
+          path: ${{ runner.temp }}/skylos/
+          if-no-files-found: error
 
   openapi-lint:
     # The name is a required status check on main; keep it verbatim.
@@ -1088,6 +1135,8 @@ jobs:
           GITHUB_APP_BOT_LOGIN: ${{ vars.GH_APP_BOT_LOGIN }}
           # Public UI origin for links to individual Runs in review-worker check-run summaries.
           PORTAL_URL: ${{ vars.PORTAL_URL }}
+          # Public API origin for the PR-description badge image (#455). Empty skips the write.
+          API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
           # LLM gateway of the worker: the organization secret and endpoint variable;
           # models are repository variables (staging Environment may override).
           # The worker fetches ECB FX over outbound HTTPS at call time; no rate is bundled.
@@ -1109,7 +1158,7 @@ jobs:
         run: |
           # One opaque line of base64 so multi-line PEM values survive the SSH action and the shell;
           # deploy/scripts/env-file.sh decodes it on the host. Unset secrets are left out entirely.
-          names=(GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_WEBHOOK_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET AUTH_JWT_PRIVATE_KEY AUTH_JWT_PUBLIC_KEY GITHUB_APP_BOT_LOGIN PORTAL_URL LLM_API_KEYS LLM_BASE_URL LLM_MODEL LLM_FALLBACK_MODEL LLM_VERIFIER_MODEL LLM_VERIFIER_FALLBACK_MODEL GITLAB_CREDENTIAL_KEYS GITLAB_ACTIVE_KEY_ID GITLAB_ALLOWED_ORIGINS GITLAB_PRIVATE_ORIGINS GITLAB_WEBHOOK_INTAKE_ENABLED BITBUCKET_CREDENTIAL_KEYS BITBUCKET_ACTIVE_KEY_ID BITBUCKET_WEBHOOK_BASE_URL)
+          names=(GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_WEBHOOK_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET AUTH_JWT_PRIVATE_KEY AUTH_JWT_PUBLIC_KEY GITHUB_APP_BOT_LOGIN PORTAL_URL API_PUBLIC_URL LLM_API_KEYS LLM_BASE_URL LLM_MODEL LLM_FALLBACK_MODEL LLM_VERIFIER_MODEL LLM_VERIFIER_FALLBACK_MODEL GITLAB_CREDENTIAL_KEYS GITLAB_ACTIVE_KEY_ID GITLAB_ALLOWED_ORIGINS GITLAB_PRIVATE_ORIGINS GITLAB_WEBHOOK_INTAKE_ENABLED BITBUCKET_CREDENTIAL_KEYS BITBUCKET_ACTIVE_KEY_ID BITBUCKET_WEBHOOK_BASE_URL)
           bundle="$(
             for name in "${names[@]}"; do
               if [[ -n "${!name}" ]]; then

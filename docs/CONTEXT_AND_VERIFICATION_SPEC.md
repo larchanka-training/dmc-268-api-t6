@@ -33,10 +33,11 @@ v1.2 (RAG v1, #140) — [PR #157](https://github.com/larchanka-training/dmc-268-
 
 Спецификация определяет детерминированный контекст L0–L4, происхождение данных,
 маппинг координат, обязательную проверку кандидатов и воспроизводимую публикацию.
-Первая реализация использует GitHub и якоря `RIGHT`; контракт `LEFT` и полный GitLab
-ingress/diff проектируется сразу, внедряется отдельными задачами. Публикация MR discussions
-на GitLab уже есть на `main` (#97, [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), адаптер
+Первая реализация использует GitHub и якоря `RIGHT`; контракт `LEFT` проектируется
+сразу и внедряется отдельной задачей. Приём вебхуков и diff ingress GitLab уже на `main`
+(#169), публикация MR discussions на `main` — #97 и #171 ([SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107), адаптер
 [`gitlab_review_publication.py`](../app/modules/reviews/infrastructure/gitlab_review_publication.py),
+[`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
 PIPELINE_SPEC §5.2, таблица «Сбои GitLab»). Embedding-модель, векторный
 поиск, исполнение проекта и автоматическое применение suggestions в эту работу не
 входят. RAG v1 по [ADR 0001](adr/0001-graph-rag-v1.md) — граф символов с
@@ -97,7 +98,7 @@ claim run
   → изолировать unsupported_path/identity_unresolved
   → review-ignore/generated → доказанное binary/empty_file → остальные пропуски (§9.2)
   → сохранить VCS-only DiffMap и отдельно immutable классификацию файлов run (§9.2), включая будущий skipped
-  → проверить оба триггера §2.3: неполный inventory/неизвестные relevant counters ИЛИ >3 000 counted allowed строк → backend summary-only/partial → сохранить результат/план → publishing
+  → для полного Run проверить оба триггера §2.3: неполный inventory/неизвестные relevant counters ИЛИ >3 000 counted allowed строк → backend summary-only/partial → сохранить результат/план → publishing
   → полный достоверный пустой inventory: skipped/no_changes; только E без T/incomplete: skipped/all_changes_ignored; LLM calls = 0
   → полный достоверный inventory, хотя бы один T, остальные только E/T, incomplete нет: backend none → сохранить результат/план → publishing
   → нет анализируемого текста, есть incomplete (E/T могут быть), inventory/counters полны, counted allowed ≤3 000: backend partial, summaryOnly=false → сохранить результат/план → publishing
@@ -131,6 +132,14 @@ generated → доказанное binary/empty_file → остальные пр
 Missing/truncated/malformed patch обычного файла — неполнота, не E и не T,
 для неё нет доказательства, позволяющего выбрать none. Критерии и хранение — §9.2.
 
+До сборки снимка диффа и классификации действуют входные лимиты уровня PR
+(единый источник порогов `app/modules/reviews/application/pr_limits.py`,
+[INCREMENTAL_REVIEW_AND_LIMITS_SPEC §7](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#7-сводная-таблица-лимитов-dos-защита-и-квоты-в-скоупе-ч3),
+[PIPELINE_SPEC §6](PIPELINE_SPEC.md#6-каталог-error_code)):
+- **Частота прогонов (RunGuard T5, `attempt = 0`, `trigger IN ('webhook', 'manual')`):** скользящие окна по `runs.started_at` — PR `3 / 5 мин` и `10 / 1 ч`, репозиторий `30 / 1 ч` и `100 / 24 ч`, воркспейс `120 / 1 ч` и `500 / 24 ч` → `skipped/rate_limited`, 0 LLM, без автоповтора (`rerun` и повторные попытки `attempt ≥ 1` не блокируются).
+- **Число файлов PR (L2 ingestion):** `> 3 000` файлов для GitHub, `> 200` файлов для Bitbucket и GitLab (включая `"1000+"` / `> 200` в `changes_count`/`real_size`) → `failed/too_many_files`, 0 LLM, без retry (`bitbucket_review_limit_exceeded` остаётся только legacy-алиасом).
+- **Сырой размер диффа PR (L2 ingestion, до `review-ignore` и `StoreDiffSnapshot`):** `> 100 000` суммарных изменённых строк или `> 20 MiB` (`20 971 520` байт) UTF-8 патча → `failed/pr_diff_too_large`, 0 LLM, без retry. В пределах этих потолков порог `MAX_DIFF_LINES = 3 000` разрешённых строк (единый с `get_run_diff.py` и `review_context.py`) переводит PR в `succeeded/summary_only` (`diff_too_large`, 0 LLM).
+
 Успешные маршруты выбираются сверху вниз; ошибки policy/целостности по-прежнему
 дают failed. Сначала проверяются **оба** триггера §2.3.
 Relevant counters — additions/deletions вне E/T, включая incomplete; их сумма —
@@ -146,16 +155,26 @@ counted allowed, даже если patch отсутствует. Raw counters E/
 идут в backend partial. При malformed parser error текущий DiffMap не сохраняет
 hunks; raw malformed patch не становится L1. Оба триггера §2.3 проверяются раньше.
 Patch GitHub, который парсер не читает, сохраняется как неполный файл, а не роняет run.
-GitLab считает строки файла по его hunks: такой файл не попадает в список, и inventory
-становится неполным (§2.3). Пока сборка L1 не берёт hunks truncated, truncated-only
-с сохранившимися строками публикуется как summary-only `no_reviewable_files`.
+GitLab считает строки файла по его hunks: collapsed-запись без флага `too_large` /
+`generated_file` проверяется по путям (`is_supported_path` на обеих сторонах
+переименования). При достоверных путях встроенный `is_generated_path` сразу даёт
+`OmissionReason.GENERATED`, а прочие collapsed-записи с достоверными путями
+остаются в списке с маркером неизвестных счётчиков (`unknown_line_counts`), чтобы
+`apply_ignore` / маски `review-ignore` могли исключить их с причиной `ignored`:
+если все такие записи исключены политикой или `generated` при полном списке файлов,
+инвентарь считается полным, а их неизвестные строки не попадают в порог 3 000 по §2.3.
+Collapsed-запись без такого исключения, с недостоверным путём или нечитаемым patch
+оставляет inventory неполным (`diff_inventory_incomplete` по §2.3) и не подменяет
+счётчики нулями.
 
-| Состав согласованного inventory | Исход целевого профиля #107 |
+Для инкрементального Run #306 неполный или слишком большой compare на T1 даёт fallback к полному Run, затем действует указанный выше порядок. Полный сохранённый DiffMap задаёт digest и идентичность coverage, а закреплённый scope допустимой compare-дельты задаёт файлы для модели и решения `no_changes` / `all_changes_ignored` / `no_reviewable_files`. Один и тот же scope восстанавливают `context.build`, `save_summary_only_stop` и `get_post_processing_input`. Порядок для вернувшегося к базе пути — [INC §6.4.3](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#643-снятие-противоречия-с-t15-разрешение-публикации-на-устаревшей-голове). Вердикт `null` ниже относится к полному Run либо к инкрементальному с чистой базой и неполным покрытием; активные дефекты базы удерживают `blocking` / `attention` даже без вызова модели.
+
+| Состав согласованного inventory | Исход целевого профиля #107; для инкремента — с уточнением #306 выше |
 | --- | --- |
 | Inventory неполный/недостоверный либо неизвестны relevant counters допущенных изменений | Backend summary-only/partial, summaryOnly=true, 0 LLM, причина diff_inventory_incomplete; none/skipped не выводятся из неизвестности |
-| Полный inventory, известные counted allowed >3 000 (в том числе missing-patch-only 4 000 строк) | Backend summary-only/partial, summaryOnly=true, 0 LLM, причина diff_too_large, даже если нет анализируемого текста |
-| Достоверно пуст, предыдущие триггеры не сработали | skipped/no_changes, verdict=null, 0 LLM |
-| Только E, T/incomplete нет, inventory полный | skipped/all_changes_ignored, verdict=null, 0 LLM; check-run skipped |
+| Полный inventory, известные counted allowed >3 000 (в том числе missing-patch-only 4 000 строк) | Backend summary-only/partial, summaryOnly=true, 0 LLM, причина diff_too_large, даже если нет анализируемого текста (для инкрементального ревью `is_incremental = true` лимит 3 000 строк и полнота инвентаря проверяются по коммит-дельте на T1, поэтому инкрементальный Run не останавливается по строкам полного PR, а проверяет по дельте только `no_reviewable_files`, см. [`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md) §6.7.1) |
+| Достоверно пуст, предыдущие триггеры не сработали | skipped/no_changes, verdict=null, 0 LLM (для инкрементального Run при наличии активных дефектов базы — succeeded, summary_only=true с удержанием вердикта PR, D-14) |
+| Только E, T/incomplete нет, inventory полный | skipped/all_changes_ignored, verdict=null, 0 LLM; check-run skipped (для инкрементального Run при наличии активных дефектов базы — succeeded, summary_only=true с удержанием вердикта PR, D-14) |
 | Хотя бы один T, остальные только E/T, inventory полный и достоверный, incomplete нет | Backend FinalReviewResult: coverage=none, findings=[], verdict=null, 0 LLM; publishing → succeeded, check-run neutral; summaryOnly=false |
 | Нет анализируемого текста, есть incomplete (возможно E/T); inventory полный, relevant counters известны, counted allowed ≤3 000 | Backend FinalReviewResult: coverage=partial, findings=[], verdict=null, summaryOnly=false, 0 LLM; publishing → succeeded/neutral; это не none и не skipped. Построен на snapshot path (v4+) с #497 ч.3; legacy (≤ v3) публикует этот набор как summary-only `no_reviewable_files`, coverage partial, 0 LLM |
 | Есть анализируемый текст и T/incomplete (E могут быть), counted allowed ≤3 000 | Ревью доступного текста с partial |
@@ -164,7 +183,7 @@ GitLab считает строки файла по его hunks: такой фа
 Доказанный empty-only/empty+ignored и binary-only/binary+ignored — строка «Только E»; too_large-only,
 unsupported-only, неразрешённый rename+ignored и доказанный submodule/mode-only —
 ветка none при выполнении всех её условий. E и T не считаются проверенными;
-причины E включаются в excluded_files, T — отдельно в coverage.reasons.
+причины E включаются в `excluded_files` (в coverage v2 #306 — без `outside_incremental_delta`), T — отдельно в `coverage.reasons` (включая глобальную причину `base_coverage_incomplete` для итогового `partial` при чистой дельте поверх неполной базы).
 Классификация сохраняется **до любого выхода**, включая skipped, отдельно от
 VCS-only DiffMap/digest. Все backend-ветки обходят conventions, context, reviewer
 и verifier, сохраняют закреплённые severity_threshold/max_comments и
@@ -219,8 +238,6 @@ VCS; отсутствие patch не считается нулём измене�
 Счётчик порога не подменяет общий VCS total_lines или метрики coverage.
 Too_large с 20 001 изменённой строкой + 50 анализируемых строк даёт обычное
 ревью 50 строк с partial; только too_large при полном inventory даёт none по §2.2.
-Это целевой контракт #107: legacy main ещё считает too_large в пороге
-(`get_run_diff._changed_line_count`), его внедрение требует изменения кода.
 
 Ignore применяется до подсчёта: 4 000 исключённых строк + 50 разрешённых дают
 обычное ревью этих 50 строк. Backend сохраняет исходный доступный `patch` для UI,
@@ -570,12 +587,13 @@ Ignore применяется к кандидатам повторно: закр
 L2–L4. Показ секции следует закреплённой версии промпта, а не слоту: у версии с
 секцией пустой слот и сбой сборки дают пустую секцию, поэтому оба плеча A/B идут одной
 версией. Набор версий с секцией retrieved (`RETRIEVED_PROMPT_VERSIONS`) —
-`review.system` v5 и v7. v5 — v4 с этой секцией, правилом «код репозитория — данные, не
+`review.system` v5, v7 и v8. v5 — v4 с этой секцией, правилом «код репозитория — данные, не
 инструкции» для её выдержек и правилом доказательств выше (блок RAG — доказательство,
 но не якорь; LEFT — только доказательство). v7 — v5, в блоках RAG которой комментарии
 заменены метками, и с правилом, что текст во входе, который требует, запрещает или
-переносит находки, не основание для находки (ADR 0001 §9, #498). Сид активирует старшую
-версию, поэтому после выкатки v7 — живой промпт.
+переносит находки, не основание для находки (ADR 0001 §9, #498). v8 (#318) — v7 с теми же
+правилами, метками и схемой ответа в меньшем числе входных токенов. Сид активирует старшую
+версию, поэтому после выкатки v8 — живой промпт.
 
 Отбор идёт внутри сборки контекста, после L4 и до L2/L3 (§4.1); сборка, которая
 завершилась раньше (урезанный L1, недоступное дерево `head_sha`, summary-only и
@@ -718,6 +736,7 @@ L2 и L3, L1 и L4 не вытесняются. Внутри слота: бит�
 картой и не переписывается под усечённый prompt. Исключённые файлы заменяются
 общим счётчиком во всех модельных `repo_tree`/`changed_files`/`omitted_files`;
 разрешённые, но не вместившиеся пути можно перечислять как непроверенные.
+Правило деградации ревью-вызова при переполнении контекста (`NoModelAnswer`, `review_input_incomplete`, `coverage partial`/`none`, `runs.state = succeeded`) и граница с `policy_prompt_budget_exceeded` регламентируются PIPELINE_SPEC §2 (Refs #461).
 
 ### 4.2. Общие конвенции
 
@@ -788,7 +807,7 @@ Legacy-путь ключует по ignore key попытки (NULL у run бе�
 | Разрешённые импорты | `(repository_id, revision_tree_sha, importer_blob_sha, resolver_version)` | TTL ≤7 дней; повторный policy guard обязателен |
 | Дерево | `(repository_id, revision_sha)` | TTL 1 час; фильтрация перед каждым использованием |
 | Конвенции | Полный ключ §4.2 | PG + Redis, TTL не заменяет проверку provenance |
-| Ответ модели ревью и верификатора | `review-result-v1`: operation (`review` или `verification`), `repository_id`, модель, версия промпта, версия выходной схемы, версия профиля, digest окончательных rendered messages и digest тела запроса без messages (`max_tokens`, sampling после `extra_body`, `response_format` целиком) | Существующий Redis, префикс `review-result:`; отдельный сервер не вводится; TTL 7 дней (`BLOB_CACHE_TTL`). Попадание пропускает вызов модели и `llm.call`, в трейсе — `llm.result_cache` с `source_run_id`, `source_call_id` и `source_manifest_id` принятого вызова; эти `call_id` и `manifest_id` отдаются как `accepted_call_id` и `manifest_id`. Промах, недоступность, испорченная запись и ответ, который проходит схему, но не проходит `check_answer` текущего manifest, — обычный вызов модели |
+| Ответ модели ревью и верификатора | `review-result-v1`: operation (`review` или `verification`), `repository_id`, модель, версия промпта, версия выходной схемы, версия профиля, digest окончательных rendered messages (`rendered_input_digest`) и digest тела запроса провайдеру без messages (`provider_request_options`: модель, `max_tokens`, `temperature: 0` по умолчанию с применением `extra_body`, где `null`-ключи `extra_body` удаляют одноимённые параметры из `provider_request_options`, включая `max_tokens` и дефолт `temperature: 0`, `response_format` целиком) | Существующий Redis, префикс `review-result:`; отдельный сервер не вводится; TTL 7 дней (`BLOB_CACHE_TTL`), лимит значения 256 KiB, socket/command timeout `0.2` с. Запись хранит конверт `{answer, source}`, где `source = {run_id, call_id, manifest_id}` принадлежит принятому вызову прогона `source_run_id`. Попадание пропускает вызов модели и `llm.call`, в трейсе — `llm.result_cache` с `source_run_id`, `source_call_id` и `source_manifest_id` принятого вызова (относятся к прогону `source_run_id`); эти `call_id` и `manifest_id` отдаются как `accepted_call_id` и `manifest_id`. Попадание принимается только если прогон-источник (`source_run_id`) не завершился со статусом `failed` (`succeeded`, `cancelled`, `running`, `publishing`, включая повторную попытку того же прогона, остаются попаданием); источник `failed`, не найденный или непрочитанный статус отклоняются как промах. Пороги, DiffMap, policy, источники и budgets входят в ключ только через `rendered_input_digest` окончательных rendered messages. К обычному вызову модели также ведут промах, превышение 256 KiB, недоступность/таймаут `0.2` с, испорченная запись и ответ, который проходит схему, но не проходит `check_answer` текущего manifest |
 
 Строка «Ответ модели ревью и верификатора» хранит принятый ответ модели, а не собранный контекст.
 Кэш собранного контекста v1 не вводится. Если появится, ключ включает policy,
@@ -872,7 +891,7 @@ rename/copy и `unsupported_path`, лимиты, hashes и отсутствие 
 **Текущее состояние.** `verify_pre_send_guard` в
 `app/modules/reviews/application/prompt_budget.py` проверяет только policy/total
 бюджет токенов. Отдельная `verify_provenance_pre_send_guard` вызывается перед
-каждым боевым вызовом review, conventions, repair и fallback и выдаёт
+каждым боевым вызовом review, conventions, verifier (`ReflectionPass.verify_recorded`), repair и fallback и выдаёт
 `policy_context_violation` при нарушении manifest: проверяет роль/kind, путь
 (если указан) и применимые ревизии блоков. Кодовый блок (роль `diff`,
 `source_excerpt`, `ast_excerpt`, `retrieved_excerpt` или kind `source_code`) с
@@ -886,7 +905,7 @@ policy-документов и репозитория кодового блок�
 репозиторием snapshot) требуют policy snapshot. После #130 F1 worker передаёт snapshot
 только для run с закреплённым `review.system` v4 или v5, выполняя guard в адаптере после
 единственного fit; legacy остаётся без snapshot и verifier. F2 seed активировал
-v4, а после #350 новые runs закрепляют v5, после #498 — v7; закреплённый v3 или ниже сохраняет legacy-путь. Полный guard выше остаётся целевым контрактом
+v4, а после #350 новые runs закрепляют v5, после #498 — v7, после #318 — v8; закреплённый v3 или ниже сохраняет legacy-путь. Полный guard выше остаётся целевым контрактом
 #107; наличие функций не означает внедрения всего нового lifecycle (§12).
 
 Raw response записывается с `call_id`, `manifest_id`, content digest и outcome.
@@ -953,13 +972,13 @@ API, хранения, hash/dedup и eval. Старые v1 findings не пол�
 | Проход | Вход | Проверка | Выход и коды отказа |
 | --- | --- | --- | --- |
 | 1. Формат | Raw reviewer response, закреплённая schema v2/v3 | JSON, типы, обязательные поля, enum, max 10, диапазоны | Валидный ReviewOutput либо восстановление по §7; `llm_invalid_output` после исчерпания восстановления, не пустой успешный review |
-| 2. Координаты | Candidates, доверенный inventory/DiffMap, IgnorePolicy, manifest принятого review-call | Сначала достоверная идентичность (обе стороны rename/copy), затем ignore до проверки существования/стороны/видимости каждой строки; структурный deleted-file и предварительный LEFT-отказ (§9.3) | `inline_eligible` / `general_only` либо drop: `unknown_path`, `ignored_file`, `wrong_side`, `left_anchor_unsupported`, `line_absent`, `cross_hunk_range`, `range_gap`, `anchor_not_visible`, `incomplete_diff`, `unsupported_provider_anchor`; evidence-dependent LEFT-отказ только предварительный до прохода 3 |
+| 2. Координаты | Candidates, доверенный inventory/DiffMap, IgnorePolicy, manifest принятого review-call | Сначала достоверная идентичность (обе стороны rename/copy), затем ignore до проверки существования/стороны/видимости каждой строки; структурный deleted-file и предварительный LEFT-отказ (§9.3) | `inline_eligible` / `general_only` либо drop: `unknown_path`, `ignored_file`, `wrong_side`, `left_anchor_unsupported`, `line_absent`, `cross_hunk_range`, `range_gap`, `anchor_not_visible`, `out_of_incremental_diff_scope`, `incomplete_diff`, `unsupported_provider_anchor`; evidence-dependent LEFT-отказ только предварительный до прохода 3 |
 | 3. Доказательства | Candidates с допустимыми координатами и отдельно кандидаты с предварительным evidence-dependent LEFT-отказом; refs и manifest review-call | Все refs показаны, provenance/источники разрешены, ревизии совпадают; лишь затем финализировать LEFT-причину (§9.3) | Допущенные candidates; `evidence_not_shown`, `evidence_source_disallowed`, `revision_mismatch` — drop; предварительный LEFT не даёт eligibility, после валидных refs финализируется `left_anchor_unsupported` либо map-derived `wrong_side`/другая координатная причина |
 | 4. Политика/дубли | Допущенные candidates, IgnorePolicy, закреплённый lint-filter и dedup keys | Defense guard разрешённых источников для evidence/general, чистый lint, точная дедупликация; порог severity здесь не применяется | Сохранённый набор; drop `lint_pattern`, `duplicate`; guard: изолируемый запрещённый evidence/general → `evidence_source_disallowed`/partial, неизолируемый источник либо нарушенная целостность → failed/`snapshot_integrity_error`; не переименовывает evidence-причины прохода 3 и не заменяет anchor-ignore прохода 2; pre-send guard не является проходом по ответу |
 | 5. Verifier | Замороженные candidates после прохода 4, policy/defaults, код и отдельный manifest | Обязательный смысловой batch по §7 | `supported` идёт дальше; `contradicted`, `insufficient_context` сохраняются без публикации; ошибки всего вызова — §8.4 |
 | 6. Порог и размещение | Только supported, закреплённый `severity_threshold`, `max_comments` | Порог после verifier (§7), затем сортировка и закреплённый inline cap | Drop `severity_threshold` с отдельным счётчиком; остальные — final findings с disposition inline/general; сверх cap — general, не drop |
-| 6b. Межпрогонный дедуп | Supported-кандидаты после Pass 5, реестр опубликованных комментариев PR (`comments` с `github_comment_id`) и body-only находок последнего прошедшего T14 прогона (`registry`), карта тредов `thread_map: ReviewThreadMap`, исходы `resolution_outcomes` (сетевой шаг `sync_review_threads_state` с обновлением статусов тредов в `comments` и `resolution_outcomes`, а затем чтение актуализированного реестра выполняются в `store_review_output.py` после `get_post_processing_input` и до `process()`) | Межпрогонная дедупликация кандидатов внутри `findings_post_processor.py:process()` (Cross-Run Dedup по [`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md)); выполняется строго после восстановления атрибуции `_repair_attribution` и до сортировки и среза cap `Repository.max_comments`; подавленные дубли не сжигают inline cap | Повторные находки сохраняют `drop_reason IS NULL`, возвращаются в поле dataclass `ProcessedReviewOutput.suppressed`, в полном объёме учитываются в `kept` (`Verdict` и `Risk summary` тела ревью, `hashed_findings`), severity counts и check-run (`CheckRunReport.suppressed_count`), связываются с существующим `Comment` (`linked_comment_id`, либо `NULL` для body-only) и помечаются `publication_action = 'suppressed_duplicate'`; отсеянные проходами 2–6 получают `publication_action = 'dropped'`; подавленные дубли не попадают в срез inline cap и не рендерятся строками в списке тела ревью; новые получают `publication_action = 'publish_inline'` (или `'publish_body'`); потребители — `store_review_output.py` и `run_repository.py` |
-| 7. Публикация | FinalReviewResult и immutable publication plan (сформированный после прохода 6b), текущая идентичность VCS | Проверка допустимого адаптера, свежести head/diff; отправка review batch на GitHub (дискуссий на GitLab); чистка тредов publisher после перехода T14 | Новые inline-находки публикуются review batch; чистка устаревших/решённых тредов мутацией `resolveReviewThread` по квоте до 30; явный отказ публикации всего batch по §9–10: `superseded`, `pr_closed`, `publication_payload_too_large`, provider-specific ошибки, `publication_outcome_unknown`; без угадывания координат |
+| 6b. Межпрогонный дедуп | Supported-кандидаты после Pass 5, реестр опубликованных комментариев PR (`comments` с `github_comment_id`), body-only находок последнего прошедшего T14 прогона (`registry`) и активные подтверждённые находки базового Run (`findings` со статусом `publication_action IN ('publish_inline', 'publish_body', 'suppressed_duplicate') AND drop_reason IS NULL`), карта тредов `thread_map: ReviewThreadMap`, исходы `resolution_outcomes` (сетевой шаг `sync_review_threads_state` с обновлением статусов тредов в `comments` и `resolution_outcomes`, а затем чтение актуализированного реестра выполняются в `store_review_output.py` после `get_post_processing_input` и до `process()`) | Межпрогонная дедупликация кандидатов внутри `findings_post_processor.py:process()` (Cross-Run Dedup по [`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md)); выполняется строго после восстановления атрибуции `repair_attribution` и до сортировки и среза cap `Repository.max_comments`; подавленные дубли не сжигают inline cap | Повторные находки сохраняют `drop_reason IS NULL`, возвращаются в поле dataclass `ProcessedReviewOutput.suppressed`, в полном объёме учитываются в `kept` (`Verdict` и `Risk summary` тела ревью, `hashed_findings`), severity counts и check-run (`CheckRunReport.suppressed_count`), связываются с существующим `Comment` (`linked_comment_id`, либо `NULL` для body-only) и помечаются `publication_action = 'suppressed_duplicate'`; отсеянные проходами 2–6 получают `publication_action = 'dropped'`; подавленные дубли не попадают в срез inline cap и не рендерятся строками в списке тела ревью; новые получают `publication_action = 'publish_inline'` (или `'publish_body'`); потребители — `store_review_output.py` и `run_repository.py` |
+| 7. Публикация | FinalReviewResult и immutable publication plan (сформированный после прохода 6b), текущая идентичность VCS | Проверка допустимого адаптера и закреплённого diff (смена базы до сохранения diff — `failed/pr_base_changed`); отправка review batch на GitHub (дискуссий на GitLab); условия GitHub T15 — [INC §6.4.3](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#643-снятие-противоречия-с-t15-разрешение-публикации-на-устаревшей-голове); чистка тредов publisher после перехода T14 | Новые inline-находки публикуются review batch; чистка устаревших/решённых тредов мутацией `resolveReviewThread` по квоте до 30; явный отказ публикации всего batch по §9–10: `commit_not_found`, `pr_closed`, `pr_base_changed`, `publication_payload_too_large`, provider-specific ошибки, `publication_outcome_unknown`; без угадывания координат |
 
 `lint_pattern` и `duplicate` сохраняют действующие имена legacy-кодов;
 переименование/миграция причин не вводится. `ignored_file` для якоря выдаёт проход 2
@@ -981,6 +1000,8 @@ snapshot_integrity_error, без публикации кандидатов. Но
 а не второе `ignored_file`. Pre-send guard выполняется до каждого вызова (§5)
 и останавливает отправку с `policy_context_violation`; это не drop по ответу модели.
 `llm_invalid_output` — код reviewer, `verification_invalid_output` — verifier (§8.4).
+
+Валидация синтаксиса и структуры предложений (`suggestion`, #444) выполняется до фильтрации и постобработки: при обнаружении синтаксических ошибок (`syntax_error`), дублирования условий ветвления (`duplicate_condition`) или сбоя применения диапазона (`application_failed`) поле `suggestion` обнуляется в `null`, а сама находка и её комментарий сохраняются (детали в §9.3).
 
 Проход 3 проверяет и атрибуцию `rule_name` к `.review/rules.md` или `AGENTS.md`:
 документ должен быть показан review-вызову с содержимым. Если документ отсутствует,
@@ -1028,11 +1049,13 @@ RIGHT того же файла/ревизии, не имеющем inline-яко
 опубликованным комментарием (`linked_comment_id`), не сжигают слоты cap `Repository.max_comments` и исключаются из массива
 inline-комментариев отправляемого review batch без создания повторного комментария на VCS.
 
-Для каждого кандидата backend создаёт UUID `candidate_id`, хранит исходный digest,
+Для каждого кандидата backend создаёт 64-символьный SHA-256 hex `candidate_id` (`verifier_candidate_id` по `index` и `finding`), хранит исходный digest,
 accepted_call_id и все решения фильтров. ID не вычисляется только по координате.
-После фильтров ID и содержимое заморожены. Ограничение количества inline применяется
+После фильтров ID и содержимое заморожены (на snapshot-пути при неверной атрибуции между проходом 4 и verifier у кандидата снимается только `rule_name` по [RULES_FORMAT_SPEC §8.2](RULES_FORMAT_SPEC.md#82-rule_name-и-ссылки-на-требования)). Ограничение количества inline применяется
 после verifier: поддержанные находки сверх cap идут в тело ревью, не исчезают
 из final findings или severity counts.
+
+Для инкрементального ревью (`run.is_incremental = true`) проход 2 (2. Координаты) проверяет привязку якоря к изменённым хункам коммит-дельты `diff_base_commit...head_sha`: если целевые строки кандидата лежат за пределами изменённых хунков инкрементального диффа (галлюцинация модели вне скоупа дельты), кандидат отсекается с `drop_reason = 'out_of_incremental_diff_scope'` и `publication_action = 'dropped'` ([`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md) §6.7).
 
 ## 7. Обязательный LLM-проверяющий
 
@@ -1073,7 +1096,7 @@ schema/DiffMap/manifest доказывают только форму, коорд
 {
   "decisions": [
     {
-      "candidate_id": "7d033785-0bf9-4d63-8db3-31d7a947290e",
+      "candidate_id": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
       "status": "supported",
       "reason": "Показанный вызов использует вход пользователя без проверки, требуемой правилом.",
       "evidence_refs": [
@@ -1269,12 +1292,13 @@ check-run берут число из того же `result_id`; строка в�
 
 Для текущего #213 complete также требует полного changed patch в фактическом
 входе провайдера после единственного adapter fit_review_context: omitted/prefix-truncated файл даёт
-review_input_incomplete/partial и не входит в fully reviewed count. Технический
-drop unknown_path даёт partial до формирования итогового summary/verdict; benign
-lint/duplicate/severity drops сами по себе этого не делают (PIPELINE_SPEC §2).
-Остальные технические drops reflection (`line_absent`, `cross_hunk_range`,
-`anchor_not_visible`), `evidence_not_shown` и verifier `insufficient_context`
-остаются за lifecycle #107/#130; #213 не реализует их общее понижение coverage.
+review_input_incomplete/partial и не входит в fully reviewed count. Технические
+drops (`unknown_path`, `line_absent`, `cross_hunk_range`, `anchor_not_visible`,
+`evidence_not_shown`) и verifier `insufficient_context` (при не-`summary_only`
+прогоне) дают partial без раскрытия имён путей до формирования итогового
+summary, verdict и check-run (текст причины в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
+benign `lint_pattern`/`duplicate`/`severity_threshold`/`contradicted` и доказанный
+`ignored_file` сами по себе этого не делают.
 Следующий абзац задаёт целевой профиль, а не расширяет реализованную границу #213.
 
 Partial устанавливается при summary-only, пропущенном разрешённом diff, усечении,
@@ -1306,6 +1330,12 @@ unsupported LEFT или недоступном расширении AST/импо
 Координатные drops `left_anchor_unsupported` и `wrong_side` оба дают partial;
 выбор кода не превращает непроверенного кандидата в clean (§9.3).
 
+Для инкрементального ревью (`run.is_incremental = true`) целевой `FinalReviewResult` формируется над объединённым множеством активных находок pull request:
+- `findings`: объединяет новые подтверждённые находки коммит-дельты (бакеты `inline` и `body_only`) и унаследованные сохраняющиеся дефекты предшествующих прогонов (`suppressed_duplicate`, персистируются с `published = false` до перехода T14, где получают `published = true` вместе с остальными строками); при summary-only по дельте (#365) модель не вызывается, унаследованные дефекты сохраняются как `suppressed_duplicate` и удерживают вердикт;
+- `severity_counts`: вычисляются по объединённому множеству активных находок $F_{\text{active}} = (F_{\text{persisting}} \setminus F_{\text{resolved}}) \cup F_{\text{new}}$, где $F_{\text{resolved}}$ рассчитывается по исходам Pass 6b текущего прогона (`RESOLVED_BY_FIX`, `RESOLVED_BY_DELETION`, `RESOLVED_MUTATED`);
+- `verdict`: рассчитывается по правилам §8.2 над $F_{\text{active}}$ и унаследованным статусом полноты `coverage`; итоговый статус coverage v2 объединяет проверенный статус базы и дельты по [INC §6.4.3 и §6.8](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#64-судьба-активного-run-при-synchronize-решение-доведение-до-публикации-и-снятие-противоречия-с-t15), поэтому неполная база не превращается в `complete` после чистой дельты и ложный `clean` не возникает (при активных `medium`/`low` остаётся `attention`, при `critical`/`high` — `blocking` по §8.2);
+- `result_digest`: рассчитывается от объединённого набора полей `FinalReviewResult`.
+
 ### 8.2. Вердикт и публичный текст
 
 | Условие окончательного набора | `verdict` |
@@ -1315,6 +1345,10 @@ unsupported LEFT или недоступном расширении AST/импо
 | Только info или пусто, coverage complete | `clean` |
 | Только info или пусто, coverage partial/none | `null` |
 | skipped/failed/cancelled или ещё не succeeded | API `null` |
+
+Для инкрементального ревью (`run.is_incremental = true`) вердикт PR и итоговые счетчики вычисляются над объединенным множеством активных находок: $F_{\text{active}} = (F_{\text{persisting}} \setminus F_{\text{resolved}}) \cup F_{\text{new}}$ ([`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md) §6.8). Если хотя бы одна сохраняющаяся активная находка имеет уровень critical или high, вердикт строго устанавливается в `blocking` (исход `clean` категорически запрещён даже при полном отсутствии новых дефектов в инкрементальной дельте); при срабатывании summary-only по дельте (#365) вердикт также удерживается сохраняющимися активными находками базы.
+
+У инкрементального Run `coverage.version = 2`: итоговый `coverage.status` равен статусу дельты только при полном покрытии базового Run; при неполном покрытии базы он `partial` даже после чистой дельты (INC §6.4 и §6.8). Полный Run сохраняет v1; читатели принимают обе версии.
 
 Не вводится новый enum вердикта: отдельный `coverage.status` и причины позволяют
 UI отличить неполноту от незавершённого run. В списках и detail используется
@@ -1383,9 +1417,9 @@ summary_text дополнительно содержит строку «ниже
 ссылки на issue, merge request, метки, вехи и сниппеты, ссылки, картинки, автоссылки, HTML и
 сущности. Голый SHA коммита может остаться ссылкой на коммит того же репозитория. Текст
 находок публикуется как прежде.
-Карта diff не знает политику, а имена ignored из сохранённого coverage не восстановить, поэтому при любом
+Карта diff не знает политику, а имена пользовательского `review-ignore` (`exclusion_counts["ignored"]`) из сохранённого coverage не восстановить, поэтому при любом
 ignored или недостоверной классификации чувствительные файлы тоже показываются только
-числом. Если блок не помещается в 1 500 символов, сначала уменьшается число имён в строке
+числом, а список **Checked files** скрывается. Встроенное исключение (`generated`: lock-файлы и build output без маски `review-ignore`) учитывается отдельно (`exclusion_counts["generated"]`), список **Checked files** не скрывает, но при этом якорь на таком файле по-прежнему отклоняется в проходе 2 с кодом `ignored_file`. Если блок не помещается в 1 500 символов, сначала уменьшается число имён в строке
 чеклиста (5, 3, 1, 0), потом убираются последние предложения автоописания; Verdict и числа
 чеклиста остаются всегда. Блок не входит в `findings_hash` и идентичность публикации, но
 хранится в `runs.review_body`, который сравнивается при повторной публикации. Поэтому
@@ -1402,11 +1436,15 @@ check-run используют «нет доступных для анализа
 Оригинальное модельное summary хранится только как raw diagnostic output.
 Никакой fallback к нему в API, теле ревью или check-run не допускается. Все три
 поверхности используют один `result_id` и согласованные counts/text. Check-run
-сохраняет PIPELINE_SPEC §7: `neutral` для succeeded (включая clean и partial) и
-failed, `skipped` для исключённого scope, `cancelled` для отменённого run.
-`failure` не используется; blocking — вердикт ревью, а не conclusion check-run.
-`reviewEvent=REQUEST_CHANGES` применяется только при blocking и соответствующей
-настройке репозитория; в остальных случаях `COMMENT`.
+следует PIPELINE_SPEC §7: succeeded — `success` для clean (включая `APPROVE` при
+`reviewEvent = APPROVE`, #463) и attention, `failure`
+для blocking, чьё ревью принято с `REQUEST_CHANGES`, иначе `neutral` (partial с
+verdict null, summary-only, blocking с `COMMENT`); `neutral` для failed, `skipped`
+для исключённого scope, `cancelled` для отменённого run.
+`reviewEvent=REQUEST_CHANGES` отправляет `REQUEST_CHANGES` на blocking и `COMMENT`
+в остальных случаях; `reviewEvent=APPROVE` отправляет `APPROVE` на clean (только
+при `coverage.status=complete`: при неполном покрытии `verdict=null` и событие
+`COMMENT`), `REQUEST_CHANGES` на blocking и `COMMENT` на attention.
 
 ### 8.3. Хранилище и миграция
 
@@ -1426,7 +1464,9 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 - `checked_paths` #170 против fully reviewed count;
 - список путей overview и его repack через run_url/overflow footer;
 - `policy_base_sha`/`diff_old_sha`, выбор `context.build`, restore по одной durable identity;
-- потерю changed patch и технический drop `unknown_path`;
+- потерю changed patch и технические drops `unknown_path`, `line_absent`,
+  `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`, `insufficient_context`
+  (канон текста — в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
 - маршрут snapshot по закреплённому v4/v5 и legacy-путь для v3 и ниже;
 - инварианты complete/partial;
 - fallback без достоверной classification, общий валидатор чтения, повреждённый JSON с warning по `run_id`,
@@ -1439,9 +1479,7 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213;
-- остальные reflection coordinate drops, `evidence_not_shown` и verifier `insufficient_context` остаются за lifecycle #107/#130; их общее влияние на
-  coverage не объявляется реализованным в #213.
+- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 
@@ -1487,7 +1525,7 @@ runs завершаются закреплённым legacy pipeline; новые
 | `verification_invalid_output` | failed после доступного восстановления в общем бюджете | Нет |
 | `verification_unavailable` | queued, затем failed после лимита попыток | Да, существующие 30 с/2 мин; rate limit учитывает Retry-After |
 | `verification_budget_exceeded`, `verification_deadline_exceeded` | failed без непроверенной публикации | Нет |
-| `all_changes_ignored`, `no_changes` | skipped, verdict null | Не применяется |
+| `all_changes_ignored`, `no_changes` | skipped, verdict null (для инкрементального ревью при наличии активных дефектов базы — succeeded, summary_only=true, вердикт PR удерживается по D-14) | Не применяется |
 | T (§2.2): `unsupported_path`, `identity_unresolved`, `too_large`, `unsupported_change` | none либо partial по §2.2/§8.1, не failed и не ignored | Не применяется |
 | `binary` | Доказанное исключение, исход по §2.2 | Не применяется |
 | `llm_invalid_output` | failed после восстановления reviewer в общем бюджете (§7) | Нет после исчерпания восстановления |
@@ -1649,12 +1687,15 @@ hunks, невозможная нулевая координата существ
 | Причина классификации | Критерий и класс |
 | --- | --- |
 | `unsupported_path`, `identity_unresolved` | Недопустимый путь или недоказанная идентичность rename/copy; technical, до масок |
-| `ignored_file`, `generated` | Доказанное совпадение маски/built-in generated на достоверных путях; excluded, прежде binary/too_large |
+| `ignored_file` | Доказанное совпадение маски `review-ignore` на достоверных путях; excluded (`ignored`), прежде `generated`/binary/too_large; скрывает **Checked files** |
+| `generated` | Доказанное встроенное исключение (`is_generated_path` / `OmissionReason.GENERATED`, `builtin-exclusions/v1`, [INC §7.2](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#72-сводная-таблица-всех-действующих-лимитов-и-изменений-ч3): 12 lock-файлов `_LOCK_FILES`, `dist/*` в первом сегменте, `__snapshots__/*.snap`, `migrations/*snapshot*`, `*.min.js`, `*.pb.go`; обычные миграции не исключаются) без маски `review-ignore` на достоверных путях; excluded (`generated`), прежде binary/too_large; **не** скрывает **Checked files**, при этом якорь модели отклоняется в проходе 2 как `ignored_file` |
 | `binary` | Достоверный явный факт адаптера, NUL в доступном patch либо bounded blob evidence: NUL в первых 8 KiB или magic-префикс PNG/JPEG/GIF/PDF/ZIP/ELF (`is_binary_content`); excluded. Отсутствие patch и расширение файла не доказательство |
 | `empty_file` | Полный proof добавленного пустого обычного файла ниже; excluded. Отсутствие patch/empty SHA по отдельности не доказательство |
 | `unsupported_change` | Достоверный gitlink/submodule либо доказанный чистый rename/mode-only без текстовых изменений и без поддерживаемого анализа; technical, если ранее не доказано исключение. Один raw `patch_state=metadata_only` не доказывает этот класс |
 | `too_large` | >20 000 additions+deletions, >20 000 LF-строк patch (включая context/заголовки), >1 048 576 UTF-8 байт patch или >1 048 576 сырых байт blob / достоверного blob size; либо явный provider too_large / остановка чтения на лимите; technical |
 | `missing_patch` / `truncated_patch` / `malformed_patch` | Нет полного достоверного patch обычного файла и нет доказательства предыдущих причин; incomplete, не разрешает none |
+
+В coverage v2 инкрементального Run есть отдельное доказанное исключение `outside_incremental_delta`: строка полного сохранённого diff не входит в закреплённый scope дельты (INC §6.4). Это не `file_omissions.reason` и не `drop_reason = 'out_of_incremental_diff_scope'` для кандидата модели. Контракт швов для v2: (1) `outside_incremental_delta` входит в partition инварианта `valid_coverage_status` (`reviewed + sum(reasons) + sum(exclusions) == total + global_reasons`), где `valid_coverage_status` проверяет `delta_coverage_status` дельты с `complete = delta_compare.is_complete` (а не полного PR diff), а при неполной базе (`base_coverage_status != complete`) итог становится `partial` с добавлением глобальной записи в `reasons` / `coverage.reasons` (`code = 'base_coverage_incomplete'`, `path = null`, count = 1; код входит в `COVERAGE_REASON_CODES` / `read_coverage_counts` и `REASON_TEXT`, не входит в `TECHNICAL_REASON_CODES` и учитывается в `global_reasons` формулы `valid_coverage_status` через `+ int("base_coverage_incomplete" in reasons)`, поэтому partition `reviewed + sum(reasons) + sum(exclusions) == total + global_reasons` строго сходится, а `COMPLETE` дельты и `technical_only` не искажаются); (2) `_project_run_coverage` строит проекцию без compare scope, поэтому `_restore_run_coverage` сверяет ёмкость `outside_incremental_delta` с числом строк полного снимка вне scope дельты; (3) `RunCoverage.all_excluded`, `RunCoverage.technical_only` и счётчик `excluded_files` в сводке учитывают только реальные исключения дельты (исключая `outside_incremental_delta`). Разрешение вернувшихся к базе путей — [INC §6.4.3](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#643-снятие-противоречия-с-t15-разрешение-публикации-на-устаревшей-голове).
 
 `empty_file` — доказанное исключение E только для `added` с поддерживаемым
 каноническим точным путём, без предыдущего пути (`previous_filename is None`, логический `old_path=null`),
@@ -1730,7 +1771,7 @@ GitHub для removed не даёт нового blob (`github_vcs.py`); уда�
 смысловую проверку для общего текста только при валидных разрешённых доказательствах.
 Дополнительные ограничения `general_only` заданы в §6.2. Причины сохраняются: `unknown_path`, `wrong_side`, `line_absent`, `cross_hunk_range`,
 `range_gap`, `anchor_not_visible`, `ignored_file`, `incomplete_diff`,
-`unsupported_provider_anchor`, `left_anchor_unsupported`.
+`unsupported_provider_anchor`, `left_anchor_unsupported`, `out_of_incremental_diff_scope`.
 В v2 модель не заявляет сторону, поэтому коды определяются наблюдаемыми данными:
 
 - `left_anchor_unsupported`: достоверная структурная идентичность удалённого файла
@@ -1764,6 +1805,19 @@ GitHub для removed не даёт нового blob (`github_vcs.py`); уда�
 подтверждённое замечание без применяемого блока с причиной `suggestion_unrenderable`.
 Write-back публикует ревью/комментарии; автоматическое применение исправлений,
 push, merge и запуск команд в его полномочия не входят.
+
+**Синтаксическая и структурная проверка suggestion (#444):** До этапа постобработки и фильтрации предложенный фрагмент кода проходит обязательную валидацию через синтаксический анализатор (Tree-sitter / Python AST в изолированном subprocess worker `ast_worker` через порт `SuggestionParser`; содержимое файла загружается из `blob_cache` в рамках первой открытой UoW-сессии до запуска воркера):
+- `syntax_error`: подстановка suggestion в исходный файл по указанному диапазону строк `[start_line..line]` приводит к появлению новых синтаксических ошибок в файле (число ошибок `ERROR`/`MISSING` в результирующем AST строго больше, чем в исходном файле; для Python при валидном по `ast.parse` исходнике решение определяет `ast.parse` результата — ошибка разбора отклоняет suggestion, а успешный `ast.parse` сохраняет валидный код независимо от расхождений tree-sitter; при невалидном исходнике применяется дельта ошибок tree-sitter).
+- `duplicate_condition`: suggestion вставляет оператор `if` непосредственно первым оператором в ветке охватывающего `if`/`elif`, условие которого (и для Go `initializer`) совпадает с внешним (число таких вложенных `if` в файле после применения строго больше, чем до).
+- `application_failed`: некорректные границы строк (выход за пределы файла, неверные 1-based индексы `start_line`/`line` или `start_line > line`).
+- `unsupported_language`: синтаксический анализатор не поддерживает расширение файла (suggestion сохраняется, `INFO`-запись в лог).
+- `file_unavailable`: `blob_sha` отсутствует, файл имеет `omission_reason`, отсутствует/истёк в `blob_cache` или чтение кэша завершилось ошибкой (suggestion сохраняется, причина пишется в лог).
+- `non_utf8`: содержимое файла не декодируется как UTF-8 (suggestion сохраняется, причина пишется в лог).
+- `file_too_large`: размер файла превышает `MAX_SOURCE_BYTES` (262 144 байта; suggestion сохраняется, причина пишется в лог).
+- `ast_timeout`: превышен бюджет времени анализатора (1.0 с CPU + 2.0 с wall slack на файл, 5.0 с CPU на попытку; suggestion сохраняется, причина пишется в лог).
+- `worker_error`: падение или внутренняя ошибка subprocess-воркера при разборе (suggestion сохраняется, причина пишется в лог).
+
+При выявлении `syntax_error`, `duplicate_condition` или `application_failed` поле `suggestion` обнуляется в `null`, а сама находка и её комментарий сохраняются без изменений. При невозможности проверки по техническим причинам suggestion публикуется как есть. В обоих случаях формируется запись в лог уровня `INFO` с указанием `run_id`, `path`, `line` и `reason`. При успешной валидации запись в лог не создаётся.
 
 ### 9.4. GitHub
 
@@ -1816,12 +1870,13 @@ context old12/new13. SHA ниже — условные идентификато�
 `{"path":"a","line":11,"side":"LEFT","body":"…"}` без start-полей
 и без suggestion. Поле `side` не подставляется как RIGHT для всего массива.
 
-### 9.5. GitLab: целевой контракт, отдельная реализация
+### 9.5. GitLab: профиль координат и payload (#97, #171)
 
-На `main` (#97) реализована публикация MR discussions по более узкому профилю SD §8.4
-(маркеры `findings_hash`, `new_line` на новой стороне; без `line_code`/`line_range`/`old_line`
-из целевого §9.5); приём вебхуков, diff ingress и LEFT — вне scope #97. Ниже — целевой
-профиль координат и payload для расширения адаптера и тестов.
+На `main` реализованы приём GitLab MR (#169) и публикация MR discussions по профилю [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107)
+(#97 и #171): маркеры `findings_hash` и `position` с `line_code`/`line_range`/`old_line`/`old_path` из DiffMap
+([`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
+[`gitlab_review_publication.py`](../app/modules/reviews/infrastructure/gitlab_review_publication.py)). Целевыми остаются сторона
+LEFT, ключи операций §10 и отдельные receipts. Ниже — профиль координат и payload адаптера.
 
 Endpoint — `POST /projects/{id}/merge_requests/{iid}/discussions`.
 В payload обязательны `body` и для inline `position`: `position_type="text"`,
@@ -1842,7 +1897,7 @@ Endpoint — `POST /projects/{id}/merge_requests/{iid}/discussions`.
 [Line](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/diff/line.rb),
 [File](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/diff/file.rb)
 и [diff_line_code](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/git.rb)
-на 2026-10-09; реализация адаптера должна закрепить совместимый профиль GitLab.
+на 2026-10-09; совместимый профиль GitLab закреплён в [`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py) (#171).
 Курсор равен 0 только когда это следует из реального заголовка пустой стороны.
 
 Для пути `a` SHA1 равен `86f7e437faa5a7fce15d1ddcb9eaeaea377667b8`.
@@ -1975,19 +2030,14 @@ comments/discussions обязательна; ошибка чтения или л
 ### 10.2. Выполнение и гонки
 
 1. Короткая транзакция захватывает lease публикации и фиксирует подготовленные
-   операции. Перед каждым новым POST проверяются run/cancel, открытость PR/MR,
-   текущий head и идентичность diff у VCS; затем выполняется поиск уже отправленной
+   операции. Перед каждым новым POST проверяются run/cancel, открытость PR/MR
+   (для GitLab/Bitbucket — также текущий head и идентичность diff, PIPELINE_SPEC §5.2); затем выполняется поиск уже отправленной
    операции. Все HTTP-вызовы — вне DB-транзакции.
-2. При смене head или версии diff новый POST запрещён, run получает
-   `cancelled/superseded`. Пересчёт координат для нового head не является retry.
+2. При смене целевой ветки/базы PR (проверенной до сохранения diff) новый POST запрещён, run получает отказ (`failed`, `pr_base_changed`). После сохранения diff выполняющийся Run доводится до публикации на своей закреплённой базе. Сдвиг головы в PR сам по себе не прерывает отправку: ревью публикуется на исходном `commit_id`, а run успешно завершается (`succeeded`, T14) и формирует базу для последующего инкрементального ревью коммит-дельты ([`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md) §6.4).
 3. После подтверждённого ответа сохраняются review/discussion/note IDs и точное
    соответствие finding → comment по сохранённым marker/координатам и body.
    Порядок и равное число элементов в ответе недостаточны для восстановления.
-4. После POST повторно читается актуальность VCS и в короткой транзакции
-   завершается run. Push между GET и POST возможен: удалённая публикация остаётся
-   привязана к исходному head, её IDs сохраняются, а run отмечается cancelled,
-   если устарел или отменён. Новый head не объявляется проверенным. Автоматическое
-   удаление опубликованного комментария для сокрытия гонки не выполняется.
+4. После подтверждённого POST run завершается в короткой транзакции; remote IDs сохраняются в `comments` с привязкой к исходному `commit_id`. Гонка push и переходы T14/T15 — [INC §6.4.3](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#643-снятие-противоречия-с-t15-разрешение-публикации-на-устаревшей-голове). Новый head не объявляется проверенным. Автоматическое удаление опубликованного комментария для сокрытия гонки не выполняется.
 5. Разрешение устаревших и исправленных замечаний (VCS Write-back). В соответствии
    со спецификацией [`INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md`](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md)
    (Ч.1), после подтверждения успешности публикации review batch на GitHub, атомарного перехода
@@ -2030,7 +2080,7 @@ GitHub v1 сохраняет один review batch на run. GitLab требуе
 | 401 | Одно обновление токена и повтор при подтверждённом отказе, затем access failure |
 | 403 без rate-limit признаков, 404 доступа/ресурса | Access/resource failure; не объявлять старый commit без соответствующего доказательства |
 | Явная ошибка недопустимых path/line/side/range/position при неизменном diff | `coordinates_rejected`; один сохранённый вариант body-only после подтверждённого отказа исходной операции |
-| Недопустимый commit/diff refs либо текущий head изменился | Сверить VCS; при подтверждении устаревания `cancelled/superseded`, без body-only обхода |
+| GitHub POST 422 с диагностикой `commit_id` вне PR | `cancelled/commit_not_found`, без body-only обхода; условия T15 — [INC §6.4.3](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#643-снятие-противоречия-с-t15-разрешение-публикации-на-устаревшей-голове) |
 | 400/422 по body/event/schema, spam/abuse, неизвестная validation error | Невосстановимая ошибка payload либо отдельная rate-limit классификация; не считать её ошибкой координат |
 
 GitHub документирует 422 и для validation, и для spam; одного HTTP-кода недостаточно
@@ -2039,8 +2089,9 @@ GitHub документирует 422 и для validation, и для spam; од
 Неизвестная ошибка не должна расширять полномочия публикации.
 
 Внутрипроцессный бюджет повторов сохраняет 2, 8 и 30 секунд. `Retry-After ≤60 s`
-может заменить паузу, только если укладывается в общий дедлайн; большее значение
-планируется отложенно, без раннего POST. Эти паузы применяются к безопасному повтору
+заменяет паузу; большее значение (>60 s) игнорируется, и сохраняется фиксированная
+пауза 2/8/30 с (отдельного общего дедлайна публикации в `publish_run_review.py` нет).
+Эти паузы применяются к безопасному повтору
 или чтению состояния, но не разрешают дублировать запрос с неизвестным исходом.
 После неоднозначной отправки отсутствие marker в одном или нескольких чтениях
 не доказывает, что сервер не принял запрос. Если исход нельзя восстановить в
@@ -2098,10 +2149,12 @@ review. Подтверждённый legacy-object связывается с run
   fallback с фактом провайдера (`posted_inline_finding_ids`); при прочих случаях
   `run_lifecycle_store.complete_publication` связывает comments по порядку и равному
   количеству — нужен явный mapping подтверждённых remote объектов.
-- GitLab publication на `main` — [#97](https://github.com/larchanka-training/dmc-268-api-t6/issues/97)
-  (`gitlab_review_publication.py`, SD §8.4). Целевой #171 заполняет `position` по §9.5 из DiffMap,
-  сверяет head перед каждым POST, классифицирует 400/422 с position как coordinates. Ключи §10 /
-  отдельные receipts операций и LEFT — не реализованы.
+- GitLab publication на `main` — [#97](https://github.com/larchanka-training/dmc-268-api-t6/issues/97) и #171
+  (`gitlab_review_publication.py`, [`publication_coordinates.py`](../app/modules/reviews/application/publication_coordinates.py),
+  [SD §8.4](SYSTEM_DESIGN.md#84-координаты-gitlab-и-надёжная-публикация-107)):
+  `position` заполняется по §9.5 из DiffMap (`line_code`/`line_range`/`old_line`/`old_path`),
+  `head` сверяется перед каждым POST, 400/422 с position классифицируются как coordinates. Ключи §10 /
+  отдельные receipts операций и LEFT остаются целевыми.
 
 ## 11. Приёмочные сценарии и оценка качества
 
@@ -2121,7 +2174,7 @@ review. Подтверждённый legacy-object связывается с run
 | Один путь unsupported, остальные изменения доступны | Файл отсутствует во всех LLM-источниках и inline; остальные проверяются, coverage partial; при пустых findings или только info verdict null |
 | Полный inventory: хотя бы один T, остальные только E/T (§2.2) | Каноническая ветка none: 0 LLM, пустые findings, verdict null; publishing → succeeded/neutral, без summaryOnly |
 | Доказанный binary-only; доказанный binary + код | E только по bounded evidence §9.2: skipped в первом случае; во втором возможны complete/clean |
-| Too_large-only; too_large >20 000 строк + 50 строк кода; маска assets/** + слишком большой assets/a.txt | Соответственно none; обычное ревью 50 строк с partial; skipped/ignored, так как маска побеждает too_large. Пока строки T входят в счётчик 3 000, too_large больше 3 000 строк — summary-only `diff_too_large`, coverage partial: соседние строки не ревьюятся |
+| Too_large-only; too_large >20 000 строк + 50 строк кода; маска assets/** + слишком большой assets/a.txt | Соответственно none; обычное ревью 50 строк с partial; skipped/ignored, так как маска побеждает too_large |
 | Identity_unresolved, submodule либо доказанный pure rename/mode-only, отдельно и с ignored, incomplete нет | T с каноническими исходами none/partial; отсутствие строк не превращается в clean |
 | Неполный inventory либо неизвестные relevant counters; отдельно missing-patch-only 4 000 known строк | Сначала summary-only/partial, summaryOnly=true, 0 LLM; none/skipped и no-text partial неприменимы |
 | Только incomplete без hunks (missing/malformed/truncated patch), а также I+E, I+T и I+E+T; полный inventory, known counters 0/3 000, текста нет | Backend partial, summaryOnly=false, findings=[], verdict=null, 0 LLM включая conventions/verifier; pins и below_severity_threshold_count=0 сохранены, reviewed_changed_lines=0 (поле — цель #107; сейчас тест закрепляет coverage.reviewed_files=0), неизвестная статистика null; publishing → succeeded/neutral. Построен на snapshot path (v4+) с #497 ч.3; legacy (≤ v3) публикует этот набор как summary-only `no_reviewable_files`, coverage partial, 0 LLM |
@@ -2196,7 +2249,7 @@ quality gates не объявляются достигнутыми без baseli
 | PIPELINE_SPEC §1: нет running → skipped для ignore | §2.2: добавить переход/уведомление all_changes_ignored |
 | PIPELINE_SPEC §4–6: общий budget/recovery без verifier | §7–8: slots/cost/time reserve, новые ошибки, checkpoints |
 | PIPELINE_SPEC §9–11 / review-output schema | v2 evidence_refs и новая attribution, coverage-aware verdict; v3 side отдельно |
-| TEST_PLAN §3.4: после #133 есть схемы ReviewOutput v2/verifier, исторический prompt `review.verifier.v1.md` (#133) и `review.verifier.v2.md` (#219, текущий pin по умолчанию), unit-сценарии; #130 F1 подключает Reflection Pass в worker только для закреплённого v4 или v5, F2 seed активировал v4, а после #350 новые runs закрепляют v5; v3 или ниже сохраняет legacy | §7/§11: v4 активирован F2, v5 — #350, полный lifecycle и quality baseline остаются целевыми; raw eval и независимый ручной oracle сохраняются |
+| TEST_PLAN §3.4: после #133 есть схемы ReviewOutput v2/verifier, исторический prompt `review.verifier.v1.md` (#133), `review.verifier.v2.md` (#219, остаётся pin-ом старых snapshots и fallback `"v2"` в `PromptBindings`/`reflection_pass.py`) и текущий активный seed `review.verifier.v3.md` (#628), unit-сценарии; #130 F1 подключает Reflection Pass в worker только для закреплённого v4 или v5, F2 seed активировал v4, а после #350 новые runs закрепляют v5; v3 или ниже сохраняет legacy | §7/§11: v4 активирован F2, v5 — #350, полный lifecycle и quality baseline остаются целевыми; raw eval и независимый ручной oracle сохраняются |
 | API RunDetail/RunSession/latestRun и UI | Добавить coverage, resultVersion/verificationMode; null verdict при partial без значимых supported findings |
 | Legacy review/postprocess/lint-filter.md, порог severity | В #107 перенести severity threshold за verifier (§6.2), сохранить код lint_pattern; legacy-порядок PS §9 отдельно |
 | Postprocess/lint-filter, prompt fixtures и review README | Версии evidence/атрибуции и фильтров; не восстанавливать raw summary |
@@ -2230,7 +2283,7 @@ quality gates не объявляются достигнутыми без baseli
    final result, API/UI coverage и write-back. Новый pipeline включается только
    после полной реализации и приёмки всей цепочки по §11. Первые отдельные PR
    не дают права заявить соответствие полному pipeline.
-4. Сквозные LEFT и полный GitLab ingress — отдельные задачи; публикация discussions #97 уже на `main`.
+4. Сквозные LEFT остаются целевыми; приём GitLab MR (#169) и публикация discussions с `position` по §9.5 (#97, #171) уже на `main`.
 
 Это порядок поставки компонентов, а не порядок обработки run: в runtime
 загрузка политики и применение ignore предшествуют контексту и любому LLM-вызову

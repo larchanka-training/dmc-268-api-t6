@@ -12,6 +12,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from functools import partial
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
@@ -38,6 +39,11 @@ from app.modules.reviews.application.commit_prefix_limits import (
     MAX_COMMIT_MESSAGES,
     commit_prefix_incomplete,
 )
+from app.modules.reviews.application.diff_map import is_supported_path
+from app.modules.reviews.application.pr_limits import (
+    MAX_GITLAB_PR_FILES,
+    PrDiffSizeAccumulator,
+)
 from app.modules.reviews.application.prompt_builder import (
     FileStatus,
     PullRequestMeta,
@@ -58,23 +64,29 @@ from app.modules.reviews.application.vcs_diff import (
     PullRequestLocator,
     VcsFile,
     VcsPullRequest,
+    is_generated_path,
 )
 
 _LOGGER = logging.getLogger(__name__)
 _VCS_BYTES = 33554432
-_MAX_FILES = 200
+_MAX_FILES = MAX_GITLAB_PR_FILES
 
 
 class _InvalidResponse(Exception):
     pass
 
 
-class _UnreadablePatch(Exception):
-    """A file whose patch the parser cannot read: GitLab gives no line counts for it."""
+class _FileLimitExceeded(Exception):
+    pass
 
-    def __init__(self, path: str) -> None:
+
+class _UnknownLineCounts(Exception):
+    """A file whose line counts GitLab omitted (unreadable or collapsed patch)."""
+
+    def __init__(self, path: str, *, cause: Literal["unreadable", "collapsed"]) -> None:
         super().__init__(path)
         self.path = path
+        self.cause = cause
 
 
 def _object(value: JsonValue) -> dict[str, JsonValue]:
@@ -90,9 +102,19 @@ def _integer(value: JsonValue, *, maximum: int = 9223372036854775807, zero: bool
 
 
 def _count(value: JsonValue) -> int:
-    if not isinstance(value, str) or re.fullmatch(r"[0-9]{1,3}", value) is None:
+    if not isinstance(value, str):
         raise _InvalidResponse
-    return _integer(int(value), maximum=_MAX_FILES, zero=True)
+    overflow = re.fullmatch(r"([0-9]{1,19})\+", value)
+    if overflow is not None:
+        if int(overflow[1]) >= _MAX_FILES:
+            raise _FileLimitExceeded
+        raise _InvalidResponse
+    if re.fullmatch(r"[0-9]{1,19}", value) is None:
+        raise _InvalidResponse
+    parsed = int(value)
+    if parsed > _MAX_FILES:
+        raise _FileLimitExceeded
+    return parsed
 
 
 def _text(value: JsonValue, maximum: int = 4096, *, empty: bool = False) -> str:
@@ -351,32 +373,34 @@ class HttpGitLabVcsProvider:
         ) != (snapshot.head_sha, snapshot.start_sha, snapshot.base_sha):
             raise _InvalidResponse
         records = detail.get("diffs")
-        if (
-            not isinstance(records, list)
-            or len(records) != count
-            or _count(detail.get("real_size")) != count
-        ):
+        if isinstance(records, list) and len(records) > _MAX_FILES:
+            raise _FileLimitExceeded
+        real_size = _count(detail.get("real_size"))
+        if not isinstance(records, list) or len(records) != count or real_size != count:
             raise _InvalidResponse
         listed: list[VcsFile] = []
         names: set[str] = set()
+        diff_size = PrDiffSizeAccumulator()
         for record in records:
             try:
                 item = self._file(_object(record))
-            except _UnreadablePatch as unreadable:
+            except _UnknownLineCounts as missing:
                 # Its line counts are unknown, so the file is left out: the list no longer
                 # matches changes_count and the run is summary-only diff_inventory_incomplete
                 # (CVS §2.3), not a failed diff fetch. The warning tells it apart from a
                 # short page.
                 _LOGGER.warning(
-                    "GitLab patch unreadable, file left out project_id=%s iid=%s "
+                    "GitLab patch %s, file left out project_id=%s iid=%s "
                     "diff_version_id=%s path=%s",
+                    missing.cause,
                     snapshot.target_project_id,
                     snapshot.iid,
                     selected,
-                    unreadable.path,
+                    missing.path,
                 )
-                names.add(unreadable.path)
+                names.add(missing.path)
                 continue
+            diff_size.add(changes=item.changes, patch=item.patch)
             names.add(item.filename)
             listed.append(item)
         if len(names) != count:
@@ -429,13 +453,20 @@ class HttpGitLabVcsProvider:
         patch = data.get("diff")
         if patch is not None:
             patch = _text(patch, 8388608, empty=True) or None
-        reason = None
-        if _flag(data, "too_large"):
+        too_large = _flag(data, "too_large")
+        collapsed = _flag(data, "collapsed")
+        generated = _flag(data, "generated_file")
+        valid_paths = is_supported_path(new) and (not renamed or is_supported_path(old))
+        reason: OmissionReason | None = None
+        if too_large:
             reason = OmissionReason.TOO_LARGE
-        if _flag(data, "collapsed") and reason is None:
-            reason = OmissionReason.MISSING_PATCH
-        if _flag(data, "generated_file"):
+        if generated or (collapsed and valid_paths and is_generated_path(new)):
             reason = OmissionReason.GENERATED
+        unknown_line_counts = collapsed and reason is None
+        if unknown_line_counts and not valid_paths:
+            raise _UnknownLineCounts(new, cause="collapsed")
+        if unknown_line_counts:
+            patch = None
         additions = deletions = 0
         if patch is not None and reason is None:
             if len(patch.encode("utf-8")) > 1048576 or len(split_lf(patch)) > 20000:
@@ -444,7 +475,7 @@ class HttpGitLabVcsProvider:
                 try:
                     hunks = parse_hunks(split_lf(patch))
                 except UnifiedDiffError:
-                    raise _UnreadablePatch(new) from None
+                    raise _UnknownLineCounts(new, cause="unreadable") from None
                 additions = sum(row.kind == "added" for hunk in hunks for row in hunk.rows)
                 deletions = sum(row.kind == "removed" for hunk in hunks for row in hunk.rows)
         return VcsFile(
@@ -457,6 +488,7 @@ class HttpGitLabVcsProvider:
             additions + deletions,
             patch,
             omission_reason=reason,
+            unknown_line_counts=unknown_line_counts,
         )
 
     async def get_pull_request(
@@ -469,6 +501,11 @@ class HttpGitLabVcsProvider:
         self._locator(locator)
         try:
             return await self._prepare(checkpoint)
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse) as error:
             raise self._failure(error, "diff_fetch_failed") from None
 
@@ -489,7 +526,7 @@ class HttpGitLabVcsProvider:
             assert self._files is not None and self._snapshot is not None
             result: list[VcsFile] = []
             for item in self._files:
-                if item.status == "removed":
+                if item.status == "removed" or item.unknown_line_counts:
                     result.append(item)
                     continue
                 response = await self._read(
@@ -512,6 +549,11 @@ class HttpGitLabVcsProvider:
             await self._canonical(checkpoint, "diff_fetch_failed")
             self._resolved = tuple(result)
             return self._resolved
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse) as error:
             raise self._failure(error, "diff_fetch_failed") from None
 
@@ -571,6 +613,11 @@ class HttpGitLabVcsProvider:
                 raise RunCancelled("superseded")
             assert self._snapshot is not None
             return self._snapshot.base_sha
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse):
             raise MergeBaseUnavailable("GitLab merge base is unavailable") from None
 
@@ -627,5 +674,10 @@ class HttpGitLabVcsProvider:
                     break
             await self._canonical(checkpoint, code)
             return CommitMessagePrefix(tuple(messages), incomplete)
+        except _FileLimitExceeded:
+            raise RunFailure(
+                "too_many_files",
+                f"GitLab merge request exceeds the {_MAX_FILES}-file review limit",
+            ) from None
         except (GitLabRunHttpError, _InvalidResponse) as error:
             raise self._failure(error, code) from None

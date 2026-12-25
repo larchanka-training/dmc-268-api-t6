@@ -31,6 +31,7 @@ from app.modules.reviews.application.diff_map import (
     VcsProviderName,
     build_diff_map,
     diagnostic_text,
+    has_reviewable_hunks,
     is_supported_path,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, over_max_diff_lines
@@ -65,6 +66,7 @@ from app.modules.reviews.application.review_ignore import (
     IgnoreMatcher,
     IgnoreResult,
     apply_ignore,
+    resolve_unknown_line_counts,
     snapshot_ignore_policy,
 )
 from app.modules.reviews.application.review_path import ReviewBinding, snapshot_for_review
@@ -106,13 +108,7 @@ _RAG_BUILD_FAILED = "context_build_failed"
 # generated marker): an anchor on such a file is ``ignored_file`` (CVS §6.2 pass 2). A
 # binary or empty file is excluded too, yet an anchor on it is not proven ignored.
 _IGNORED_FILE_REASONS = frozenset({"ignored", "generated"})
-
-
-class EstimatedTokenCounter:
-    """Four characters per token, rounded up: an estimate until the model counter is wired."""
-
-    def count(self, text: str) -> int:
-        return -(-len(text) // 4)
+_BINARY_FILE_REASONS = frozenset({"binary"})
 
 
 def _service_excluded_names(
@@ -164,6 +160,17 @@ def policy_summary(snapshot: PolicySnapshot) -> dict[str, Any]:
     }
 
 
+def _diff_pins(diff_map: DiffMap) -> dict[str, Any]:
+    """Inventory pin fields recorded in ``context.build`` responses."""
+    pins: dict[str, Any] = {
+        "diff_old_sha": diff_map.diff_old_sha,
+        "file_list_complete": diff_map.file_list_complete,
+    }
+    if diff_map.incomplete_reasons:
+        pins["incomplete_reasons"] = [reason.value for reason in diff_map.incomplete_reasons]
+    return pins
+
+
 def _with_live_base(diff: dict[str, Any], pr_base_sha: str | None) -> dict[str, Any]:
     """The traced ``diff`` with the live base of a PR that left its pinned base.
 
@@ -190,18 +197,20 @@ def context_summary(
     for block in counted:
         tokens[block.level.value] += block.tokens
         tokens_by_role[block.source.role.value] += block.tokens
-    diff = _with_live_base(
-        {
-            "digest": diff_map.digest,
-            "files": len(diff_map.files),
-            "diff_old_sha": diff_map.diff_old_sha,
-            "file_list_complete": diff_map.file_list_complete,
-        },
-        pr_base_sha,
-    )
+    raw_diff: dict[str, Any] = {
+        "digest": diff_map.digest,
+        "files": len(diff_map.files),
+        **_diff_pins(diff_map),
+    }
+    diff = _with_live_base(raw_diff, pr_base_sha)
     return {
         "status": payload.status.value,
         "reason": payload.reason,
+        **(
+            {"degraded_error_codes": list(payload.degraded_error_codes)}
+            if payload.degraded_error_codes
+            else {}
+        ),
         "diff": diff,
         "reviewable_lines": payload.reviewable_lines,
         "ignored_files": payload.ignored_files,
@@ -412,6 +421,7 @@ class ReviewContextStage:
         self._payloads = payloads
         self._denied_paths: frozenset[str] = frozenset()
         self._ignored_file_paths: frozenset[str] = frozenset()
+        self._binary_file_paths: frozenset[str] = frozenset()
         self._snapshot: PolicySnapshot | None = None
         # The snapshot the review is given; None on the legacy path.
         self._snapshot_for_llm: PolicySnapshot | None = None
@@ -441,6 +451,11 @@ class ReviewContextStage:
         empty file is withheld as well but is not among them.
         """
         return self._ignored_file_paths
+
+    @property
+    def binary_file_paths(self) -> frozenset[str]:
+        """Names of proven binary changed files that policy masks did not ignore."""
+        return self._binary_file_paths
 
     @property
     def diff_old_sha(self) -> str | None:
@@ -556,6 +571,7 @@ class ReviewContextStage:
         """
         self._denied_paths = frozenset()
         self._ignored_file_paths = frozenset()
+        self._binary_file_paths = frozenset()
         self._diff_old_sha = None
         self._head_sha = None
         self._pr_base_sha = None
@@ -615,6 +631,9 @@ class ReviewContextStage:
         self._diff_old_sha = diff_map.diff_old_sha
         self._head_sha = diff_map.head_sha
         ignore = apply_ignore(matcher, diff_map, builtin_excluded=self._builtin_excluded)
+        diff_map = resolve_unknown_line_counts(
+            diff_map, ignore, builtin_excluded=self._builtin_excluded
+        )
         # The snapshot path counts an unsupported path and an unresolved identity as
         # technical skips; a legacy run keeps them incomplete (#130 F5, TL-Q3).
         coverage = project_run_coverage(
@@ -634,6 +653,9 @@ class ReviewContextStage:
         # names and every name of a file whose identity is unresolved.
         self._ignored_file_paths = _service_excluded_names(
             stored, coverage, reasons=_IGNORED_FILE_REASONS
+        )
+        self._binary_file_paths = _service_excluded_names(
+            stored, coverage, reasons=_BINARY_FILE_REASONS
         )
         # The effective exclusion: a mask of the repository, a built-in exclusion of any
         # name of the file, or a binary file. Decided here, so a skip never depends on the
@@ -659,7 +681,7 @@ class ReviewContextStage:
             # the run is published with the backend result (coverage none), not skipped.
             # A legacy run keeps its model calls. Stored summary_only rows are already
             # excluded here and stop in _summary_only_reason before any model call.
-            await self._record_without_text(run_id, snapshot, diff_map, coverage)
+            await self._record_without_text(run_id, snapshot, diff_map, classified_ignore, stored)
             raise NoReviewableText
         reason = self._summary_only_reason(diff_map, stored, coverage, ignore)
         if (
@@ -672,7 +694,7 @@ class ReviewContextStage:
             # be beside them) and no analysable text. Published like coverage none, with the
             # backend result (coverage partial), not as summary-only. A legacy run, or rows an
             # earlier attempt flagged, keep the summary-only stop below.
-            await self._record_without_text(run_id, snapshot, diff_map, coverage)
+            await self._record_without_text(run_id, snapshot, diff_map, classified_ignore, stored)
             raise NoReviewableText
         if reason is not None:
             # #313: incomplete inventory, the line flag, or residual no_reviewable_files.
@@ -714,14 +736,26 @@ class ReviewContextStage:
                 raise
             except Exception as exc:
                 if isinstance(exc, RunFailure) and (
-                    exc.error_code in {"deadline_exceeded", "bitbucket_review_limit_exceeded"}
+                    exc.error_code
+                    in {
+                        "deadline_exceeded",
+                        "bitbucket_review_limit_exceeded",
+                        "too_many_files",
+                        "pr_diff_too_large",
+                    }
                     or exc.rate_limited
                 ):
                     raise
                 _LOGGER.warning("Review context build failed run_id=%s", run_id, exc_info=True)
                 payload = None
+                error_payload: dict[str, str] = {
+                    "type": type(exc).__name__,
+                    "message": str(exc)[:1000],
+                }
+                if isinstance(exc, RunFailure):
+                    error_payload["code"] = exc.error_code
                 step.response = {
-                    "error": {"type": type(exc).__name__, "message": str(exc)[:1000]},
+                    "error": error_payload,
                     "coverage": coverage.to_json(),
                     "diff": _with_live_base(
                         {"digest": diff_map.digest, "diff_old_sha": diff_map.diff_old_sha},
@@ -790,7 +824,7 @@ class ReviewContextStage:
                 item in ignore.denied_paths or self._builtin_excluded(item) for item in names
             ):
                 ignored += 1
-            elif not file.anchorable:
+            elif not has_reviewable_hunks(file):
                 withheld += 1
             else:
                 allowed += 1
@@ -824,28 +858,46 @@ class ReviewContextStage:
         return False
 
     async def _record_without_text(
-        self, run_id: UUID, snapshot: PolicySnapshot, diff_map: DiffMap, coverage: RunCoverage
+        self,
+        run_id: UUID,
+        snapshot: PolicySnapshot,
+        diff_map: DiffMap,
+        ignore: IgnoreResult,
+        stored: list[DiffSnapshot],
     ) -> None:
         """Record ``context.build`` and its ``context_payloads`` row for a backend result.
 
         Coverage none (technical skips only) and no-text partial both end the attempt after
-        this record and before RAG, the build and every model call (CVS §2.2).
+        this record and before RAG, the build and every model call (CVS §2.2). When a
+        payload store is attached, stored ``review_patch`` values (such as empty-hunk
+        truncated rows) are cleared in the same transaction as ``context_payloads`` so
+        ``checked_paths`` never includes them; a stage without a payload store records the
+        rows it already holds.
         """
-        response = await self._record_nothing_to_review(
-            run_id,
-            snapshot,
-            diff_map.head_sha,
-            ContextStatus.NO_REVIEWABLE_TEXT,
-            digest=diff_map.digest,
-            files=len(diff_map.files),
-            coverage=coverage,
-            diff_map=diff_map,
-            ignored_files=sum(coverage.exclusion_counts.values()),
-        )
-        if self._payloads is not None:
-            # The attempt's one context.build is also its context_payloads row: a failed
-            # write, or a retired origin, ends the attempt before publishing.
-            await self._payloads.save_context_payload(run_id, response)
+
+        def summarize(rows: list[DiffSnapshot]) -> dict[str, Any]:
+            coverage = project_run_coverage(
+                rows,
+                diff_map,
+                ignore=ignore,
+                snapshot_path=self._snapshot_for_llm is not None,
+            )
+            return self._nothing_to_review_response(
+                ContextStatus.NO_REVIEWABLE_TEXT,
+                digest=diff_map.digest,
+                files=len(diff_map.files),
+                coverage=coverage,
+                diff_map=diff_map,
+                ignored_files=sum(coverage.exclusion_counts.values()),
+            )
+
+        if self._payloads is None:
+            response = summarize(stored)
+        else:
+            response = await self._payloads.save_without_text_payload(run_id, summarize)
+        request = {"head_sha": diff_map.head_sha, "policy_snapshot_id": str(snapshot.snapshot_id)}
+        async with traced_step(self._trace, run_id, "context.build", request) as step:
+            step.response = response
 
     async def _commit_summary_only(
         self,
@@ -860,9 +912,12 @@ class ReviewContextStage:
 
         The store marks, flushes, reloads and writes ``context_payloads`` in one
         transaction. Coverage is hashed from that reload, so publication does not guess
-        the pre-mark patch. A stage with no payload store records the rows it already
-        holds and leaves them unmarked: nothing durable can be rewritten.
+        the pre-mark patch. A payload store is required so a summary-only stop is never
+        dropped silently.
         """
+
+        if self._payloads is None:
+            raise RuntimeError("summary-only stop requires a payloads store")
 
         def summarize(rows: list[DiffSnapshot]) -> dict[str, Any]:
             marked = coverage_published_for_summary_only(
@@ -881,12 +936,10 @@ class ReviewContextStage:
                 diff_map=diff_map,
                 ignored_files=sum(marked.exclusion_counts.values()),
                 reason=reason,
+                summary_only_stop=True,
             )
 
-        if self._payloads is None:
-            response = summarize(stored)
-        else:
-            response = await self._payloads.save_summary_only_stop(run_id, summarize)
+        response = await self._payloads.save_summary_only_stop(run_id, summarize)
         request = {"head_sha": diff_map.head_sha, "policy_snapshot_id": str(snapshot.snapshot_id)}
         async with traced_step(self._trace, run_id, "context.build", request) as step:
             step.response = response
@@ -902,6 +955,7 @@ class ReviewContextStage:
         diff_map: DiffMap | None = None,
         ignored_files: int | None = None,
         reason: str | None = None,
+        summary_only_stop: bool = False,
     ) -> dict[str, Any]:
         """``context.build`` for a change the context is not built for.
 
@@ -909,14 +963,12 @@ class ReviewContextStage:
         every file as ignored. A change without reviewable text (#130 F5) and a summary-only
         stop (#313) pass ``diff_map``: the diff also names the old side and the inventory,
         and ``ignored_files`` counts the exclusions. ``reason`` overrides ``status`` when the
-        summary-only stop is not the status word itself.
+        summary-only stop is not the status word itself; ``summary_only_stop`` marks the stage
+        stop explicitly (#627).
         """
         known: dict[str, Any] = {"digest": digest, "files": files}
         if diff_map is not None:
-            known |= {
-                "diff_old_sha": diff_map.diff_old_sha,
-                "file_list_complete": diff_map.file_list_complete,
-            }
+            known |= _diff_pins(diff_map)
         response: dict[str, Any] = {
             "status": status.value,
             "reason": status.value if reason is None else reason,
@@ -924,6 +976,8 @@ class ReviewContextStage:
             "ignored_files": files if ignored_files is None else ignored_files,
             "blocks": [],
         }
+        if summary_only_stop:
+            response["summary_only_stop"] = True
         if coverage is not None:
             response["coverage"] = coverage.to_json()
         return response

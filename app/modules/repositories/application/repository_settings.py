@@ -32,6 +32,9 @@ class RepositorySettings:
     rag_enabled: bool
     rag_index: RagIndex
     provider: str
+    # The stored preference. Unlike ``rag_enabled`` it is not masked by the installation.
+    pr_description_badge: bool
+    skip_title_keywords: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -44,8 +47,10 @@ class RepositorySettingsChange:
     max_comments: int | None = None
     review_event: str | None = None
     branch_filter: tuple[str, ...] | None = None
+    skip_title_keywords: tuple[str, ...] | None = None
     severity_threshold: str | None = None
     rag_enabled: bool | None = None
+    pr_description_badge: bool | None = None
 
 
 class UnsupportedRepositorySetting(ValueError):
@@ -108,10 +113,10 @@ class UpdateRepository:
         self, repository_id: UUID, change: RepositorySettingsChange
     ) -> RepositorySettings | None:
         async with self._uow_factory() as uow:
-            if (
-                change.wait_for_ci not in (None, "never")
-                or change.review_event == "REQUEST_CHANGES"
-            ):
+            if change.wait_for_ci not in (None, "never") or change.review_event in {
+                "REQUEST_CHANGES",
+                "APPROVE",
+            }:
                 current = await uow.repositories.get_repository(repository_id)
                 if current is None:
                     return None

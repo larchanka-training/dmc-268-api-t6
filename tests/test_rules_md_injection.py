@@ -67,13 +67,14 @@ from app.modules.reviews.application.review_output import (
     parse_review_output_v2,
 )
 from tests.execute_review_fakes import _AcceptingCheckpointPublisher
+from tests.findings_post_processor_fakes import _added_file_diff_map
 from tests.policy_snapshot_fakes import (
     make_complete_execution_profile,
     make_complete_prompt_bindings,
     make_policy_document_missing,
     make_policy_document_present,
 )
-from tests.test_findings_post_processor import _added_file_diff_map
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 type Shape = tuple[str, tuple[tuple[str, str], ...], tuple[Shape, ...]]
 
@@ -389,7 +390,7 @@ class _Reviews:
     async def store_review_output(
         self,
         run_id: uuid.UUID,
-        model_output: dict[str, object],
+        model_output: dict[str, object] | None,
         parsed: ReviewOutput,
         processed: ProcessedReviewOutput,
     ) -> ReviewPublication:
@@ -406,8 +407,9 @@ class _Reviews:
                 suggestion=item.finding.suggestion,
                 confidence=item.finding.confidence,
                 rule_name=item.finding.rule_name,
+                finding_id=uuid.UUID(int=index + 1),
             )
-            for item in processed.inline
+            for index, item in enumerate(processed.inline)
         )
         return ReviewPublication("c" * 40, findings, processed.review_body, "idempotency-163")
 
@@ -422,6 +424,10 @@ class _UnitOfWork:
     @property
     def reviews(self) -> _Reviews:
         return self._reviews
+
+    @property
+    def blob_cache(self) -> None:
+        return None
 
     async def __aenter__(self) -> Self:
         return self
@@ -752,7 +758,9 @@ def _publish_with_rules(
     pipeline = _pipeline(
         model=model,
         verifier=verifier,
-        publisher=_CheckpointedPublishReviewOutput(lambda: _UnitOfWork(reviews), provider),
+        publisher=_CheckpointedPublishReviewOutput(
+            lambda: _UnitOfWork(reviews), provider, parser=NullSuggestionParser()
+        ),
         rules_text=rules_text,
     )
     assert asyncio.run(pipeline.execute(RUN_ID)) is True
@@ -979,8 +987,7 @@ def test_legacy_post_processing_publishes_no_false_custom_rule_attribution() -> 
     """§11 row «wrong rule_name», legacy v1 path: no false custom-rule attribution.
 
     A rule name the run does not have is never published as the finding's attribution.
-    What happens to the finding instead (today: a silent generic finding, which §8.2 does
-    not allow) is tracked in #247 part 3 and is not pinned here.
+    Snapshot-path attribution repair before the verifier is verified separately (RFS §8.2).
     """
     parsed = parse_review_output(_review_output(rule_name="Security"))
 

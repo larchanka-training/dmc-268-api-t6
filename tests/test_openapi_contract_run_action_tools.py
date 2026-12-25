@@ -31,6 +31,7 @@ RUN_ACTION_TOOLS = frozenset(
         "review.finalize",
         "review.publish_start",
         "github.publish_review",
+        "github.pr_description_badge",
         "gitlab.publish_review",
         "bitbucket.publish_review",
     }

@@ -61,16 +61,20 @@ class SourceRef:
 
 
 def hunk_source_refs(diff_map: DiffMap, file: DiffFile, hunk: DiffHunk) -> tuple[SourceRef, ...]:
-    """Provenance of one hunk of an anchorable file, one reference per side it has.
+    """Provenance of one hunk of a file with reviewable hunk lines, one ref per side.
 
     The new side is the head revision. The old side is given when the hunk removes lines
     and the old revision of the diff is known: removed text is never attributed to the
     head, and an unknown old revision is not presented as a confirmed source.
     """
-    from app.modules.reviews.application.diff_map import DiffSide, RowKind
+    from app.modules.reviews.application.diff_map import (
+        DiffSide,
+        RowKind,
+        has_reviewable_hunks,
+    )
 
-    if not file.anchorable:
-        raise ValueError("only a file with a complete diff has hunk provenance")
+    if not file.anchorable and not (has_reviewable_hunks(file) and hunk.rows):
+        raise ValueError("only a file with reviewable hunk lines has hunk provenance")
     refs: list[SourceRef] = []
     old_path, new_path = file.old_path, file.new_path
     if new_path is not None and hunk.new_count:

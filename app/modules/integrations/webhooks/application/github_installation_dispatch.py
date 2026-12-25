@@ -25,7 +25,11 @@ from app.modules.reviews.application.project_github_pull_request import (
     PullRequestProjectionStatus,
     PullRequestState,
 )
-from app.modules.reviews.application.trigger_from_delivery import CiTriggerEvent, RunTriggerOutcome
+from app.modules.reviews.application.trigger_from_delivery import (
+    CiTriggerEvent,
+    RunTriggerOutcome,
+    SkippedRunTriggerHandler,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _RUN_TRIGGER_PR_ACTIONS = frozenset({"reopened", "synchronize"})
@@ -339,10 +343,13 @@ class GitHubInstallationDeliveryDispatcher:
                     detail=_with_action(event.action, None),
                 )
             if self._pull_request_projector is None:
-                return InstallationDeliveryDispatchResult(
+                result = InstallationDeliveryDispatchResult(
                     status=InstallationDeliveryDispatchStatus.DEFERRED_KNOWN_EVENT,
                     detail=_with_action(event.action, None),
                 )
+                if await self._refresh_index_on_merge(event):
+                    result = _with_index_requested(result)
+                return result
             projection = await self._pull_request_projector.execute(event)
             result = self._projection_result(projection, event.action)
             # Before the early return: a merge into a repository with paused reviews
@@ -359,6 +366,10 @@ class GitHubInstallationDeliveryDispatcher:
                     )
                 outcome = await self._run_trigger.on_pr(event)
                 return self._trigger_result(outcome, result.status, event.action)
+            if event.action == "edited" and isinstance(self._run_trigger, SkippedRunTriggerHandler):
+                edited_outcome = await self._run_trigger.on_pr_edited(event)
+                if edited_outcome is not None:
+                    return self._trigger_result(edited_outcome, result.status, event.action)
             return result
         if isinstance(event, PushEvent):
             return await self._push_result(event)

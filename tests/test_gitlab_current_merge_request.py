@@ -182,6 +182,8 @@ def test_all_actions_fetch_current_state_instead_of_projecting_hook_state(
         "external_id",
         "iid",
         "action",
+        # Audit-only triggered_by actor for #447 post-skip rerun; never projects MR state/refs.
+        "actor_login",
     }
 
 

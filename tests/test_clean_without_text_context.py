@@ -11,16 +11,17 @@ import pytest
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
     ContextStatus,
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.run_failures import RunSkipped
+from tests.review_context_stage_support import Payloads
 from tests.run_coverage_fakes import code_snapshot, empty_snapshot
 from tests.test_prepare_policy_snapshot import Store, Uow
 from tests.test_review_context_stage import Parser, Policy, Repository, Runs, Trace, Vcs
@@ -47,7 +48,7 @@ def stage_for(
         if fail_build:
             raise RuntimeError("optional context enrichment failed")
         return BuildReviewContext(
-            source=Repository(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Repository(), parser=Parser(), counter=LegacyTokenCounter()
         )
 
     stage = ReviewContextStage(
@@ -60,6 +61,7 @@ def stage_for(
         ),
         context_builder=builder,
         trace=trace,
+        payloads=Payloads(snapshots=snapshots),
     )
     return stage, trace
 

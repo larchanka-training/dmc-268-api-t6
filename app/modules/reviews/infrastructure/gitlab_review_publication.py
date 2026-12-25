@@ -165,8 +165,6 @@ def _posted_inline_finding_ids(
 ) -> frozenset[UUID]:
     posted: set[UUID] = set()
     for finding in findings:
-        if finding.finding_id is None:
-            continue
         marker = _inline_marker(findings_hash, finding)
         if _note_id_for_marker(discussions, marker) is not None:
             posted.add(finding.finding_id)
@@ -219,16 +217,18 @@ class GitLabMergeRequestDiscussionGateway:
     ) -> SubmittedReview:
         prefix = f"/api/v4/projects/{project_id}/merge_requests/{submission.pr_number}"
         try:
-            version = await self._load_version(prefix, submission.commit_sha)
+            await self._require_current_head(prefix, submission.commit_sha)
             discussions = await self._discussions(f"{prefix}/discussions")
             summary = _summary_marker(submission.findings_hash)
             existing = _note_id_for_marker(discussions, summary)
             if existing is not None:
-                posted: frozenset[UUID] | None = None
-                if any(item.finding_id is not None for item in submission.findings):
-                    posted = _posted_inline_finding_ids(
+                posted: frozenset[UUID] | None = (
+                    _posted_inline_finding_ids(
                         discussions, submission.findings_hash, submission.findings
                     )
+                    if submission.findings
+                    else None
+                )
                 return SubmittedReview(existing, (), posted_inline_finding_ids=posted)
             pending = list(submission.findings)
             for finding in submission.findings:
@@ -267,13 +267,11 @@ class GitLabMergeRequestDiscussionGateway:
                 body=f"{submission.body}\n\n{summary}",
                 position=None,
             )
-            posted_inline: frozenset[UUID] | None = None
-            if any(finding.finding_id is not None for finding in submission.findings):
-                posted_inline = frozenset(
-                    finding.finding_id
-                    for finding in submission.findings
-                    if finding.finding_id is not None
-                )
+            posted_inline: frozenset[UUID] | None = (
+                frozenset(finding.finding_id for finding in submission.findings)
+                if submission.findings
+                else None
+            )
             return SubmittedReview(summary_id, (), posted_inline_finding_ids=posted_inline)
         except httpx.TransportError:
             raise PublishError("retryable", "GitLab publication request failed") from None

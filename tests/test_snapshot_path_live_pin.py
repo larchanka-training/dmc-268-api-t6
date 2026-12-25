@@ -42,11 +42,11 @@ from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.policy_snapshot import PolicySnapshot
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
 from app.modules.reviews.application.process_run import ReviewRunProcessor
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta, ReviewContext
 from app.modules.reviews.application.reflection_pass import ReflectionPass
 from app.modules.reviews.application.review_context import BuildReviewContext
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
 from app.modules.reviews.application.review_output import PublishedFinding
@@ -313,7 +313,7 @@ async def _exercise(
         merge_base=vcs,
         prepare_policy=prepare,
         context_builder=lambda run: BuildReviewContext(
-            source=Tree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Tree(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=trace,
     )
@@ -750,7 +750,7 @@ async def _prepare_conventions(
         merge_base=vcs,
         prepare_policy=prepare,
         context_builder=lambda run: BuildReviewContext(
-            source=Tree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Tree(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=trace,
     )

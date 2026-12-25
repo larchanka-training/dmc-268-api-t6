@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeGuard, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.common.application.unit_of_work import UnitOfWork
+from app.modules.reviews.application.ast_symbols import SuggestionParser
+from app.modules.reviews.application.suggestion_validator import (
+    preload_suggestion_blobs,
+    validate_review_suggestions,
+)
 from app.modules.reviews.application.verdict import SeverityThresholdValue
 
 if TYPE_CHECKING:
@@ -20,6 +26,7 @@ if TYPE_CHECKING:
         ProcessedFinding,
         ProcessedReviewOutput,
     )
+    from app.modules.reviews.application.get_run_file_lines import BlobCache
     from app.modules.reviews.application.policy_snapshot import CallManifest, PolicySnapshot
     from app.modules.reviews.application.prompt_builder import ChangedFile, PullRequestMeta
     from app.modules.reviews.application.run_coverage import RunCoverage
@@ -27,6 +34,34 @@ if TYPE_CHECKING:
 type Severity = Literal["critical", "high", "medium", "low", "info"]
 type Category = Literal["security", "correctness", "performance", "readability"]
 type Effort = Literal["none", "small", "medium", "large"]
+DropReason = Literal[
+    "lint_pattern",
+    "duplicate",
+    "severity_threshold",
+    "unknown_path",
+    "ignored_file",
+    "wrong_side",
+    "left_anchor_unsupported",
+    "line_absent",
+    "cross_hunk_range",
+    "range_gap",
+    "anchor_not_visible",
+    "incomplete_diff",
+    "unsupported_provider_anchor",
+    "evidence_not_shown",
+    "evidence_source_disallowed",
+    "revision_mismatch",
+    "insufficient_context",
+    "contradicted",
+]
+Bucket = Literal["inline", "body_only", "dropped"]
+_VALID_DROP_REASONS: frozenset[str] = frozenset(get_args(DropReason))
+_LOGGER = logging.getLogger(__name__)
+
+
+def _is_drop_reason(value: object) -> TypeGuard[DropReason]:
+    return isinstance(value, str) and value in _VALID_DROP_REASONS
+
 
 _STRICT = ConfigDict(extra="forbid", strict=True)
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -226,17 +261,22 @@ def validate_v2_coordinates(
     *,
     original_files: tuple[ChangedFile, ...],
     ignored_paths: frozenset[str] = frozenset(),
-) -> tuple[bool, str | None]:
+    binary_paths: frozenset[str] = frozenset(),
+) -> tuple[bool, DropReason | None]:
     """Validate finding coordinates against pre-fit hunks and post-fit visibility (CVS §6.2).
 
     ``ignored_paths``: the names of changed files the policy stage proved ignored. An anchor
     on one is ``ignored_file`` before any check of its line: their text is never shown.
+    ``binary_paths``: the names of proven non-ignored binary changed files. A binary anchor
+    has no lines on the diff and drops as ``line_absent`` (CVS §6.2), not ``unknown_path``.
     """
     line = finding.line
     start_line = finding.start_line
 
     if finding.path in ignored_paths:
         return False, "ignored_file"
+    if finding.path in binary_paths:
+        return False, "line_absent"
     orig_file = next((f for f in original_files if f.path == finding.path), None)
     if orig_file is None:
         return False, "unknown_path"
@@ -271,7 +311,7 @@ def validate_v2_attribution(
     *,
     pr_meta: PullRequestMeta | None = None,
     policy_snapshot: PolicySnapshot | None = None,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, DropReason | None]:
     """Validate that finding evidence and policy references exist in the call manifest.
 
     With ``policy_snapshot`` a policy document must also have content by the snapshot's
@@ -280,98 +320,46 @@ def validate_v2_attribution(
     for ref in finding.evidence_refs:
         block = manifest.get_block(ref.block_id)
         if block is None:
-            return (
-                False,
-                f"evidence_not_shown: evidence block '{ref.block_id}' not found in manifest",
-            )
+            return False, "evidence_not_shown"
         if block.source_role not in {
             "diff",
             "source_excerpt",
             "ast_excerpt",
             "retrieved_excerpt",
         }:
-            return (
-                False,
-                f"evidence_source_disallowed: evidence block '{ref.block_id}' "
-                f"has invalid role '{block.source_role}'",
-            )
+            return False, "evidence_source_disallowed"
         if block.revision is not None and pr_meta is not None:
-            if block.side == "LEFT":
-                expected_rev = pr_meta.diff_old_sha
-                if not expected_rev or block.revision != expected_rev:
-                    return (
-                        False,
-                        f"revision_mismatch: block LEFT revision '{block.revision}' "
-                        f"does not match PR diff_old_sha '{expected_rev}'",
-                    )
-            else:
-                expected_rev = pr_meta.head_sha
-                # Fail closed like LEFT (D7, #144): without a head no revision passes.
-                if not expected_rev or block.revision != expected_rev:
-                    return (
-                        False,
-                        f"revision_mismatch: block revision '{block.revision}' "
-                        f"does not match PR revision '{expected_rev}'",
-                    )
+            expected_rev = pr_meta.diff_old_sha if block.side == "LEFT" else pr_meta.head_sha
+            # Fail closed like LEFT (D7, #144): without a revision no block passes.
+            if not expected_rev or block.revision != expected_rev:
+                return False, "revision_mismatch"
         if not manifest.is_range_shown(ref.block_id, ref.start_line, ref.end_line):
-            return (
-                False,
-                f"evidence_not_shown: lines {ref.start_line}-{ref.end_line} "
-                f"not shown in block '{ref.block_id}'",
-            )
+            return False, "evidence_not_shown"
 
     # A policy document is citable only when the prompt showed it with content: an empty
     # document keeps a zero-line block in the manifest, a missing one has no block (#130).
     if finding.rule_name == ".review/rules.md":
         rules_blocks = [b for b in manifest.blocks if b.source_kind == "repository_rules"]
-        if not rules_blocks:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but no repository_rules in manifest",
-            )
-        if not any(b.shown_line_count > 0 for b in rules_blocks):
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but repository_rules shows no lines",
-            )
-        if policy_snapshot is not None and not policy_snapshot.has_custom_rules:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is '.review/rules.md' "
-                "but the document has no content",
-            )
+        if (
+            not rules_blocks
+            or not any(b.shown_line_count > 0 for b in rules_blocks)
+            or (policy_snapshot is not None and not policy_snapshot.has_custom_rules)
+        ):
+            return False, "evidence_source_disallowed"
     elif finding.rule_name == "AGENTS.md":
         agents_blocks = [
             b for b in manifest.blocks if b.source_kind == "project_conventions_document"
         ]
-        if not agents_blocks:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but no project_conventions_document in manifest",
-            )
-        if not any(b.shown_line_count > 0 for b in agents_blocks):
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but project_conventions_document shows no lines",
-            )
-        if policy_snapshot is not None and not policy_snapshot.has_agents_doc:
-            return (
-                False,
-                "evidence_source_disallowed: rule_name is 'AGENTS.md' "
-                "but the document has no content",
-            )
+        if (
+            not agents_blocks
+            or not any(b.shown_line_count > 0 for b in agents_blocks)
+            or (policy_snapshot is not None and not policy_snapshot.has_agents_doc)
+        ):
+            return False, "evidence_source_disallowed"
     elif finding.rule_name and finding.rule_name.startswith("service-defaults:"):
         has_defaults = any(b.source_role == "service_defaults" for b in manifest.blocks)
         if not has_defaults:
-            return (
-                False,
-                f"evidence_source_disallowed: rule_name is '{finding.rule_name}' "
-                "but no service_defaults in manifest",
-            )
+            return False, "evidence_source_disallowed"
 
     return True, None
 
@@ -407,7 +395,7 @@ class DroppedCandidateRecord:
     """One candidate finding dropped during pre-publication passes (CVS §6.2)."""
 
     finding: ReviewFinding | ReviewFindingV2 | Mapping[str, object]
-    drop_reason: str
+    drop_reason: DropReason
     position: int
 
 
@@ -483,6 +471,50 @@ def incomplete_review_paths(
     return tuple(incomplete)
 
 
+class NoModelAnswer(Mapping[str, object]):
+    """The backend result of a run that made no model call: a marker, never an answer.
+
+    A snapshot-path change without analysable text (coverage none, #130 F5, or no-text
+    partial, CVS §2.2), a summary-only stop (#365), or a review context overflow (Refs #461)
+    is finished without the review model. It is stored as any result, but nothing is parsed,
+    no ``llm.review_output`` is written, and the post-processor's backend summary is the only
+    one. Optional ``incomplete_paths`` mark unreviewed files in finalized coverage. Empty
+    as a mapping so downstream parsers treat it as an explicit marker rather than an answer.
+    """
+
+    def __init__(self, *, incomplete_paths: tuple[str, ...] = ()) -> None:
+        self.incomplete_paths = incomplete_paths
+
+    def __getitem__(self, key: str) -> object:
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+
+def empty_review_output(
+    context: FindingPostProcessingInput,
+    coverage: RunCoverage,
+) -> ReviewOutput:
+    """Construct an empty ReviewOutput for a run that produced no model answer."""
+    # Lazy import breaks circular dependency: review_output <-> findings_post_processor.py:17
+    from app.modules.reviews.application.findings_post_processor import summary_from_result
+
+    return ReviewOutput(
+        findings=[],
+        summary=summary_from_result(
+            (),
+            (),
+            coverage,
+            summary_reason=context.summary_reason if context.summary_only else None,
+            name_summary_only=context.summary_only,
+        ),
+    )
+
+
 def coerce_dropped_findings(
     run_id: UUID,
     raw_items: object,
@@ -510,7 +542,7 @@ def coerce_dropped_findings(
             raise InvalidReviewOutput(
                 f"Invalid dropped finding entry at index {idx} for run_id={run_id}"
             )
-        if not isinstance(d_reason, str) or not d_reason or not isinstance(pos, int):
+        if not _is_drop_reason(d_reason) or not isinstance(pos, int):
             raise InvalidReviewOutput(
                 f"Invalid dropped finding metadata at index {idx} for run_id={run_id}"
             )
@@ -553,6 +585,23 @@ def parse_review_output_v2(raw_output: Mapping[str, object] | str | bytes) -> Re
 
 
 @dataclass(frozen=True)
+class GitLabLineRangeEdge:
+    """One corner of a GitLab ``line_range`` (CONTEXT §9.5): code, row kind, old line."""
+
+    line_code: str
+    is_added: bool
+    old_line: int | None = None
+
+
+@dataclass(frozen=True)
+class GitLabLineRange:
+    """Both corners of a multiline GitLab discussion ``line_range``."""
+
+    start: GitLabLineRangeEdge
+    end: GitLabLineRangeEdge
+
+
+@dataclass(frozen=True)
 class PublishedFinding:
     """A persisted finding ready for the provider's inline-comment adapter."""
 
@@ -566,16 +615,10 @@ class PublishedFinding:
     suggestion: str | None
     confidence: float
     rule_name: str | None
+    finding_id: UUID
     gitlab_old_path: str | None = None
     gitlab_old_line: int | None = None
-    gitlab_old_line_only: bool = False
-    gitlab_line_range_start_code: str | None = None
-    gitlab_line_range_end_code: str | None = None
-    gitlab_line_range_start_is_added: bool | None = None
-    gitlab_line_range_end_is_added: bool | None = None
-    gitlab_line_range_start_old_line: int | None = None
-    gitlab_line_range_end_old_line: int | None = None
-    finding_id: UUID | None = None
+    gitlab_line_range: GitLabLineRange | None = None
     # A deleted-file/old-side Bitbucket anchor. New-side findings use ``line``.
     bitbucket_old_line: int | None = None
     bitbucket_anchor_valid: bool = True
@@ -583,9 +626,13 @@ class PublishedFinding:
     rule_link: str | None = None
 
 
+def _comment_prefix(title: str, body: str) -> str:
+    return f"**{title}**\n\n{body}"
+
+
 def comment_body(title: str, body: str, suggestion: str | None) -> str:
     """Inline comment text shared by GitHub reviews and GitLab discussions."""
-    text = f"**{title}**\n\n{body}"
+    text = _comment_prefix(title, body)
     if suggestion:
         text += f"\n\n```suggestion\n{suggestion}\n```"
     return text
@@ -603,17 +650,18 @@ def gitlab_comment_body(
     line: int,
 ) -> str:
     """GitLab discussion body; multiline ranges use ``suggestion:-(E-S)+0`` (§9.5)."""
-    text = f"**{title}**\n\n{body}"
-    if not suggestion:
-        return text
-    if start_line is None:
-        text += f"\n\n```suggestion\n{suggestion}\n```"
-        return text
+    if not suggestion or start_line is None:
+        return comment_body(title, body, suggestion)
+    text = _comment_prefix(title, body)
     span = line - start_line
     if span > _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN:
+        _LOGGER.warning(
+            "Dropped unrenderable suggestion: reason=suggestion_unrenderable span=%d limit=%d",
+            span,
+            _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN,
+        )
         return text
-    text += f"\n\n```suggestion:-{span}+0\n{suggestion}\n```"
-    return text
+    return f"{text}\n\n```suggestion:-{span}+0\n{suggestion}\n```"
 
 
 @dataclass(frozen=True)
@@ -641,6 +689,8 @@ class FindingPostProcessingInput:
     summary_only: bool = False
     # ``context.build`` reason for a summary-only run; the saved summary names it.
     summary_reason: str | None = None
+    # User-visible note when optional ``context.build`` degraded due to a VCS budget limit.
+    context_degradation_note: str | None = None
     # Set only for a GitHub repository: the one provider whose comments link to the rules (#465).
     github_repository_full_name: str | None = None
 
@@ -655,7 +705,7 @@ class ReviewOutputRepository(Protocol):
     async def store_review_output(
         self,
         run_id: UUID,
-        model_output: dict[str, object],
+        model_output: dict[str, object] | None,
         parsed: ReviewOutput,
         processed: ProcessedReviewOutput,
     ) -> ReviewPublication | None: ...
@@ -668,6 +718,9 @@ class ReviewOutputUnitOfWork(UnitOfWork, Protocol):
 
     @property
     def reviews(self) -> ReviewOutputRepository: ...
+
+    @property
+    def blob_cache(self) -> BlobCache | None: ...
 
 
 class ReviewOutputUnitOfWorkFactory(Protocol):
@@ -699,6 +752,71 @@ class ReviewOutputHandler(Protocol):
     ) -> bool: ...
 
 
+class _PostProcessingRepository(Protocol):
+    async def get_post_processing_input(
+        self, run_id: UUID
+    ) -> FindingPostProcessingInput | None: ...
+
+
+class _PostProcessingUnitOfWork(UnitOfWork, Protocol):
+    @property
+    def reviews(self) -> _PostProcessingRepository: ...
+
+    @property
+    def blob_cache(self) -> BlobCache | None: ...
+
+
+class _PostProcessingUnitOfWorkFactory(Protocol):
+    def __call__(self) -> _PostProcessingUnitOfWork: ...
+
+
+async def load_validated_review_output(
+    uow_factory: _PostProcessingUnitOfWorkFactory,
+    run_id: UUID,
+    parsed: ReviewOutput | None,
+    *,
+    parser: SuggestionParser,
+) -> tuple[FindingPostProcessingInput, ReviewOutput, RunCoverage] | None:
+    """Load context/blobs in one session, then validate suggestions outside DB transactions."""
+    from app.modules.reviews.application.run_coverage import (
+        CoverageItem,
+        CoverageStatus,
+        RunCoverage,
+    )
+
+    try:
+        async with uow_factory() as uow:
+            context = await uow.reviews.get_post_processing_input(run_id)
+            preloaded_blobs = (
+                await preload_suggestion_blobs(
+                    parsed,
+                    diff_map=context.diff_map,
+                    blob_cache=uow.blob_cache,
+                )
+                if context is not None and parsed is not None
+                else {}
+            )
+        if context is None:
+            return None
+        coverage = context.coverage or RunCoverage(
+            CoverageStatus.PARTIAL,
+            0,
+            reasons=(CoverageItem(None, "classification_unavailable"),),
+        )
+        if parsed is None:
+            parsed = empty_review_output(context, coverage)
+        validated = await validate_review_suggestions(
+            parsed,
+            diff_map=context.diff_map,
+            preloaded_blobs=preloaded_blobs,
+            parser=parser,
+            run_id=run_id,
+        )
+    finally:
+        await parser.aclose()
+    return context, validated, coverage
+
+
 class PublishReviewOutput:
     """Persist a validated model answer, then publish outside database transactions.
 
@@ -711,9 +829,12 @@ class PublishReviewOutput:
         self,
         uow_factory: ReviewOutputUnitOfWorkFactory,
         provider: ReviewProvider,
+        *,
+        parser: SuggestionParser,
     ) -> None:
         self._uow_factory = uow_factory
         self._provider = provider
+        self._parser = parser
 
     async def execute(
         self,
@@ -724,11 +845,6 @@ class PublishReviewOutput:
         severity_threshold: SeverityThresholdValue | None = None,
     ) -> bool:
         from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
-        from app.modules.reviews.application.run_coverage import (
-            CoverageItem,
-            CoverageStatus,
-            RunCoverage,
-        )
 
         effective_dropped_input = (
             dropped_findings
@@ -752,16 +868,22 @@ class PublishReviewOutput:
             raw_output.allowed_v2_rules if isinstance(raw_output, VerifiedReviewOutput) else None
         )
         pre_dropped = coerce_dropped_findings(run_id, effective_dropped_input)
-        parsed = parse_review_output(raw_output)
-        answer = _as_json_object(raw_output)
+        model_answer = not isinstance(raw_output, NoModelAnswer)
+        parsed = parse_review_output(raw_output) if model_answer else None
+        answer = _as_json_object(raw_output) if model_answer else None
 
         # Anchoring and custom-rule attribution are an immutable run boundary:
         # accepting caller data here would let a model response choose its own
         # hunk lines or valid rule names.
-        async with self._uow_factory() as uow:
-            context = await uow.reviews.get_post_processing_input(run_id)
-        if context is None:
+        loaded = await load_validated_review_output(
+            self._uow_factory,
+            run_id,
+            parsed,
+            parser=self._parser,
+        )
+        if loaded is None:
             return False
+        context, parsed, coverage = loaded
         threshold_to_use = (
             effective_threshold if effective_threshold is not None else context.severity_threshold
         )
@@ -778,15 +900,13 @@ class PublishReviewOutput:
             allowed_v2_rules=v2_rules_to_use,
             pre_dropped=pre_dropped,
             apply_severity_threshold=effective_threshold is None,
-            coverage=context.coverage
-            or RunCoverage(
-                CoverageStatus.PARTIAL,
-                0,
-                reasons=(CoverageItem(None, "classification_unavailable"),),
-            ),
+            coverage=coverage,
             summary_only=context.summary_only,
+            context_degradation_note=context.context_degradation_note,
             incomplete_paths=(
-                raw_output.incomplete_paths if isinstance(raw_output, VerifiedReviewOutput) else ()
+                raw_output.incomplete_paths
+                if isinstance(raw_output, (VerifiedReviewOutput, NoModelAnswer))
+                else ()
             ),
         )
         parsed = parsed.model_copy(update={"summary": processed.summary})

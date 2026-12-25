@@ -77,7 +77,11 @@ def _added_delivery() -> VerifiedGitHubDelivery:
 
 
 def _pull_request_delivery(
-    action: str, *, label: object = None, delivery_id: str = "delivery-label"
+    action: str,
+    *,
+    label: object = None,
+    delivery_id: str = "delivery-label",
+    sender: dict[str, object] | None = None,
 ) -> VerifiedGitHubDelivery:
     payload: dict[str, object] = {
         "action": action,
@@ -97,12 +101,18 @@ def _pull_request_delivery(
     }
     if label is not None:
         payload["label"] = label
+    if sender is not None:
+        payload["sender"] = sender
     return VerifiedGitHubDelivery(delivery_id, "pull_request", payload)
 
 
 @pytest.mark.parametrize(
     ("action", "expected_enqueue"),
-    [("synchronize", True), ("opened", False), ("edited", False)],
+    [
+        ("synchronize", True),
+        ("opened", False),
+        ("edited", False),
+    ],
 )
 def test_projected_pr_actions_recheck_current_head_only_on_synchronize(
     action: str, expected_enqueue: bool
@@ -1143,6 +1153,25 @@ def test_a_merge_the_index_does_not_take_leaves_the_detail_alone() -> None:
 
     assert result == InstallationDeliveryDispatchResult(
         InstallationDeliveryDispatchStatus.PROJECTED_PR, "action=closed projected"
+    )
+    assert refresh.calls == [(17, 101, _MERGE_SHA)]
+
+
+def test_a_merge_requests_an_index_update_even_without_a_pull_request_projector() -> None:
+    refresh = FakeIndexRefresh()
+    adapter = GitHubWebhookDispatchAdapter(
+        GitHubInstallationDeliveryDispatcher(
+            resolver=FakeInstallationResolver(),
+            onboarding=FakeOnboarding(),
+            index_refresh=refresh,
+        )
+    )
+
+    result = asyncio.run(adapter.execute(_merge_delivery().to_receipt()))
+
+    assert result == InstallationDeliveryDispatchResult(
+        InstallationDeliveryDispatchStatus.DEFERRED_KNOWN_EVENT,
+        "action=closed index=requested",
     )
     assert refresh.calls == [(17, 101, _MERGE_SHA)]
 

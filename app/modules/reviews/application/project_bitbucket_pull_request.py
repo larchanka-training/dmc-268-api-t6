@@ -18,7 +18,11 @@ from app.modules.integrations.bitbucket.application.request_credentials import (
     BoundBitbucketTarget,
 )
 from app.modules.reviews.application.determine_ci_eligibility import WebhookRunIdentity
-from app.modules.reviews.application.try_enqueue_webhook_run import EnqueueResult, EnqueueStatus
+from app.modules.reviews.application.try_enqueue_webhook_run import (
+    EnqueueResult,
+    EnqueueStatus,
+    SkippedRunReenterer,
+)
 
 _LOGGER = logging.getLogger(__name__)
 BITBUCKET_PUSH_BATCH_SIZE = 5
@@ -59,6 +63,7 @@ class BitbucketPullRequestCommand:
     number: int
     binding_generation: int
     webhook_generation: int
+    actor_login: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -276,22 +281,34 @@ class ProjectBitbucketPullRequest:
             await uow.lock_target(target, command.webhook_generation)
             projected = await uow.pull_requests.project(target, command.webhook_generation, current)
             await uow.commit()
-        if projected.state != "open" or not (projected.head_changed or projected.run_missing):
+        if projected.state != "open":
+            return BitbucketProjectionOutcome(projected, None)
+        identity = WebhookRunIdentity(
+            "bitbucket",
+            target.installation_id,
+            target.workspace_id,
+            target.repository_id,
+            projected.repository_external_id,
+            credential_generation=target.credential_generation,
+            repository_uuid=target.repository_uuid,
+            binding_generation=target.binding_generation,
+            webhook_generation=command.webhook_generation,
+        )
+        if not (projected.head_changed or projected.run_missing):
+            if isinstance(self._enqueuer, SkippedRunReenterer):
+                reentered = await self._enqueuer.reenter_skipped(
+                    projected.code_change_id,
+                    projected.head_sha,
+                    expected_identity=identity,
+                    triggered_by=command.actor_login,
+                )
+                if reentered is not None:
+                    return BitbucketProjectionOutcome(projected, reentered)
             return BitbucketProjectionOutcome(projected, None)
         enqueue = await self._enqueuer.execute(
             projected.code_change_id,
             projected.head_sha,
-            expected_identity=WebhookRunIdentity(
-                "bitbucket",
-                target.installation_id,
-                target.workspace_id,
-                target.repository_id,
-                projected.repository_external_id,
-                credential_generation=target.credential_generation,
-                repository_uuid=target.repository_uuid,
-                binding_generation=target.binding_generation,
-                webhook_generation=command.webhook_generation,
-            ),
+            expected_identity=identity,
         )
         return BitbucketProjectionOutcome(projected, enqueue)
 

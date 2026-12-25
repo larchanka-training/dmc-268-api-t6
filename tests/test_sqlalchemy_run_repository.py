@@ -19,8 +19,12 @@ from app.common.infrastructure.db.enums import (
     SeverityThreshold,
 )
 from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.application.diff_map import IncompleteReason, VcsProviderName
+from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.list_runs import RunCursor
+from app.modules.reviews.application.post_processing_diff_map import diff_map_from_snapshots
 from app.modules.reviews.infrastructure.run_repository import (
+    SqlAlchemyReviewOutputRepository,
     SqlAlchemyRunRepository,
     authorized_run,
 )
@@ -105,10 +109,12 @@ def test_sqlalchemy_run_repository_filters_and_orders_with_a_tied_timestamp_curs
         started_at=created_at,
         finished_at=None,
         error_code=None,
+        error_message=None,
         head_sha="a" * 40,
         created_at=created_at,
         trigger="webhook",
-        triggered_by=None,
+        triggered_by="octocat",
+        data_purged_at=None,
     )
     code_change = SimpleNamespace(
         external_number=5, title="Review me", web_url="https://example.test/pull/5"
@@ -140,12 +146,18 @@ def test_sqlalchemy_run_repository_filters_and_orders_with_a_tied_timestamp_curs
     assert items[0].usage.tokens_in == 12
     assert items[0].usage.tokens_out == 5
     assert items[0].usage.cost_usd == Decimal("0.25")
+    assert items[0].triggered_by == "octocat"
     assert items[0].head_sha == "a" * 40
     assert session.statement is not None
     compiled = session.statement.compile()
     sql = str(compiled)
+    lowered_sql = sql.lower()
     assert "runs.state =" in sql
     assert "repositories.full_name =" in sql
+    assert "coalesce(" in lowered_sql
+    assert "sum(usage_events.tokens_in)" in lowered_sql
+    assert "sum(usage_events.tokens_out)" in lowered_sql
+    assert "sum(usage_events.cost_usd)" in lowered_sql
     # One row comparison, the same order as ORDER BY: an index condition, not a filter (#456).
     assert "(runs.created_at, runs.id) <" in sql
     assert "ORDER BY runs.created_at DESC, runs.id DESC" in sql
@@ -166,10 +178,12 @@ def test_sqlalchemy_run_repository_gets_detail_with_one_summary_query() -> None:
         started_at=created_at,
         finished_at=None,
         error_code=None,
+        error_message=None,
         head_sha="a" * 40,
         created_at=created_at,
         trigger="rerun",
-        triggered_by=None,
+        triggered_by="octocat",
+        data_purged_at=None,
     )
     code_change = SimpleNamespace(
         external_number=5, title="Review me", web_url="https://example.test/pull/5"
@@ -186,15 +200,63 @@ def test_sqlalchemy_run_repository_gets_detail_with_one_summary_query() -> None:
     assert item.model is None
     assert item.action_count == 4
     assert item.trigger == "rerun"
+    assert item.triggered_by == "octocat"
     assert item.provider == "github"
     assert item.created_at == created_at
     assert session.statement is not None
     compiled = session.statement.compile()
     sql = str(compiled)
+    lowered_sql = sql.lower()
     assert "WHERE runs.id =" in sql
     assert "SELECT usage_events.model" in sql
     assert "SELECT count(*)" in sql
+    assert "coalesce(" in lowered_sql
+    assert "sum(usage_events.tokens_in)" in lowered_sql
+    assert "sum(usage_events.tokens_out)" in lowered_sql
+    assert "sum(usage_events.cost_usd)" in lowered_sql
     assert run.id in compiled.params.values()
+
+
+@pytest.mark.parametrize(
+    ("data_purged_at", "data_purged"),
+    [
+        pytest.param(datetime(2026, 11, 6, tzinfo=UTC), True, id="purged"),
+        pytest.param(None, False, id="not-purged"),
+    ],
+)
+def test_sqlalchemy_run_repository_maps_the_purge_marker_to_data_purged(
+    data_purged_at: datetime | None, data_purged: bool
+) -> None:
+    created_at = datetime(2026, 9, 24, tzinfo=UTC)
+    run = SimpleNamespace(
+        id=UUID("00000000-0000-0000-0000-000000000001"),
+        state=RunState.SUCCEEDED,
+        engine=Engine.FAST,
+        attempt=1,
+        cancel_requested=False,
+        started_at=created_at,
+        finished_at=created_at,
+        error_code=None,
+        error_message=None,
+        head_sha="a" * 40,
+        created_at=created_at,
+        trigger="webhook",
+        triggered_by=None,
+        data_purged_at=data_purged_at,
+    )
+    code_change = SimpleNamespace(
+        external_number=5, title="Review me", web_url="https://example.test/pull/5"
+    )
+    session = FakeSession([(run, code_change, "org/repo", None, 4, False, 0, 0, 0, "github")])
+    repository = SqlAlchemyRunRepository(
+        cast(async_sessionmaker[AsyncSession], FakeSessionFactory(session)),
+        allow_unscoped=True,
+    )
+
+    item = asyncio.run(repository.get_run(run.id))
+
+    assert item is not None
+    assert item.data_purged is data_purged
 
 
 def test_sqlalchemy_run_repository_cancels_only_the_locked_target_run() -> None:
@@ -378,6 +440,7 @@ def test_sqlalchemy_run_repository_reads_snapshots_for_the_run_head_sha() -> Non
                     changes=2,
                     omission_reason=None,
                     summary_only=False,
+                    unknown_line_counts=False,
                 ),
             ),
             (
@@ -394,6 +457,7 @@ def test_sqlalchemy_run_repository_reads_snapshots_for_the_run_head_sha() -> Non
                     changes=0,
                     omission_reason="generated",
                     summary_only=False,
+                    unknown_line_counts=False,
                 ),
             ),
         ]
@@ -719,6 +783,7 @@ def test_get_post_processing_input_returns_none_allowed_v2_rules_for_legacy_run(
         omission_reason=None,
         review_patch=review_patch,
         summary_only=False,
+        unknown_line_counts=False,
     )
 
     class FakeScalarsResult:
@@ -860,3 +925,311 @@ def test_prompt_input_without_repository_settings_preserves_the_all_fallback() -
     result = asyncio.run(repository.get_review_prompt_input(UUID(int=3), conventions))
     assert result is not None
     assert result.severity_threshold == "all"
+
+
+def test_sqlalchemy_run_repository_round_trips_unknown_line_counts_snapshots() -> None:
+    from app.modules.reviews.application.get_run_diff import DiffSnapshot
+    from app.modules.reviews.infrastructure.models import CodeChangeDiff
+
+    run_id = UUID("00000000-0000-0000-0000-000000000001")
+    code_change_id = UUID("00000000-0000-0000-0000-000000000002")
+    installation_id = UUID("00000000-0000-0000-0000-000000000003")
+    head_sha = "a" * 40
+    run_row = SimpleNamespace(
+        id=run_id,
+        code_change_id=code_change_id,
+        head_sha=head_sha,
+        origin_provider_installation_id=installation_id,
+        state=RunState.RUNNING,
+        diff_snapshotted_at=None,
+    )
+    repo_row = SimpleNamespace(
+        provider_installation_id=installation_id,
+        installation_available=True,
+    )
+    inst_row = SimpleNamespace(id=installation_id, deleted_at=None, provider="gitlab")
+
+    class StoreAndReadSession:
+        def __init__(self) -> None:
+            self.stored_rows: list[CodeChangeDiff] = []
+
+        async def execute(self, statement: Select[Any]) -> Any:
+            sql = str(statement.compile())
+            if "FROM code_change_diffs" in sql or "LEFT OUTER JOIN code_change_diffs" in sql:
+                rows = [(run_id, row) for row in self.stored_rows]
+                return SimpleNamespace(all=lambda: rows)
+            if "FOR UPDATE" in sql and "runs.id =" in sql:
+                return SimpleNamespace(one_or_none=lambda: (run_row, repo_row, inst_row))
+            return SimpleNamespace(one_or_none=lambda: None, all=list)
+
+        def add_all(self, rows: list[CodeChangeDiff]) -> None:
+            self.stored_rows.extend(rows)
+
+        async def flush(self) -> None:
+            return None
+
+    session = StoreAndReadSession()
+    repository = SqlAlchemyRunRepository(
+        allow_unscoped=True,
+        session=cast(AsyncSession, session),
+    )
+    input_snapshot = DiffSnapshot(
+        filename="vendor/collapsed.go",
+        patch=None,
+        blob_sha="d" * 40,
+        status="modified",
+        omission_reason="missing_patch",
+        unknown_line_counts=True,
+    )
+
+    stored = asyncio.run(
+        repository.store_diff_snapshots(run_id, code_change_id, head_sha, [input_snapshot])
+    )
+    assert len(session.stored_rows) == 1
+    assert session.stored_rows[0].unknown_line_counts is True
+    assert stored[0].unknown_line_counts is True
+
+    reloaded = asyncio.run(repository.get_run_diff(run_id))
+    assert reloaded == [input_snapshot]
+    assert reloaded is not None and reloaded[0].unknown_line_counts is True
+
+
+def test_get_post_processing_input_forwards_pinned_incomplete_reasons_over_snapshot_heuristic() -> (
+    None
+):
+    run_id = UUID(int=1)
+    repository_id = UUID(int=20)
+    head_sha = "c" * 40
+    base_sha = "b" * 40
+    post_input_row = (
+        [{"name": "Rule"}],
+        5,
+        SeverityThreshold.WARNING,
+        5,
+        SeverityThreshold.WARNING,
+        head_sha,
+        "group/repo",
+        "gitlab",
+    )
+    run_meta_row = (head_sha, base_sha, repository_id, 7, "gitlab")
+    diff_row = SimpleNamespace(
+        filename="vendor/lib.go",
+        patch=None,
+        blob_sha="d" * 40,
+        status="modified",
+        previous_filename=None,
+        additions=0,
+        deletions=0,
+        changes=0,
+        omission_reason=None,
+        review_patch=None,
+        summary_only=False,
+        unknown_line_counts=True,
+    )
+    pinned_diff_map = diff_map_from_snapshots(
+        snapshots=[
+            DiffSnapshot(
+                "vendor/lib.go",
+                None,
+                "d" * 40,
+                "modified",
+                additions=0,
+                deletions=0,
+                changes=0,
+                unknown_line_counts=True,
+            )
+        ],
+        provider=VcsProviderName.GITLAB,
+        repository_id=repository_id,
+        code_change_number=7,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        diff_old_sha=None,
+        file_list_complete=False,
+        incomplete_reasons=(IncompleteReason.FILE_COUNT_MISMATCH,),
+    )
+    context_row = (
+        {"head_sha": head_sha},
+        {
+            "diff": {
+                "digest": pinned_diff_map.digest,
+                "diff_old_sha": None,
+                "file_list_complete": False,
+                "incomplete_reasons": ["file_count_mismatch"],
+            },
+            "coverage": {
+                "version": 1,
+                "head_sha": head_sha,
+                "file_list_complete": False,
+                "diff_digest": pinned_diff_map.digest,
+            },
+        },
+        None,
+    )
+
+    class FakeScalarsResult:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def all(self) -> list[Any]:
+            return self._items
+
+    class MultiExecuteResult:
+        def __init__(
+            self, *, rows: list[tuple[Any, ...]] | None = None, scalars: list[Any] | None = None
+        ) -> None:
+            self._rows = rows or []
+            self._scalars = scalars or []
+
+        def one_or_none(self) -> tuple[Any, ...] | None:
+            return self._rows[0] if self._rows else None
+
+        def scalars(self) -> FakeScalarsResult:
+            return FakeScalarsResult(self._scalars)
+
+        def all(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    class MultiQueryFakeSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, statement: Any) -> MultiExecuteResult:
+            self.calls += 1
+            if self.calls == 1:
+                return MultiExecuteResult(rows=[post_input_row])
+            if self.calls == 2:
+                return MultiExecuteResult(scalars=[diff_row])
+            if self.calls == 3:
+                return MultiExecuteResult(rows=[context_row])
+            if self.calls == 4:
+                return MultiExecuteResult(rows=[run_meta_row])
+            return MultiExecuteResult()
+
+        async def scalar(self, statement: Any) -> Any:
+            return None
+
+    repository = SqlAlchemyReviewOutputRepository(
+        session=cast(AsyncSession, MultiQueryFakeSession())
+    )
+
+    post_input = asyncio.run(repository.get_post_processing_input(run_id))
+
+    assert post_input is not None
+    assert post_input.diff_map is not None
+    assert post_input.diff_map.file_list_complete is False
+    assert post_input.diff_map.incomplete_reasons == (IncompleteReason.FILE_COUNT_MISMATCH,)
+    assert post_input.diff_map.digest == pinned_diff_map.digest
+
+
+@pytest.mark.parametrize(
+    ("context_response", "expected_phrase"),
+    [
+        (
+            {"status": "review", "degraded_error_codes": ["bitbucket_request_budget_exceeded"]},
+            "Лимит запросов к Bitbucket",
+        ),
+        (
+            {
+                "error": {
+                    "type": "BitbucketRunHttpError",
+                    "code": "bitbucket_response_budget_exceeded",
+                }
+            },
+            "Исчерпан бюджет ответов Bitbucket",
+        ),
+    ],
+)
+def test_get_post_processing_input_surfaces_bitbucket_budget_note_in_review_body(
+    context_response: dict[str, object],
+    expected_phrase: str,
+) -> None:
+    from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
+    from app.modules.reviews.application.review_output import ReviewOutput, ReviewSummary
+    from app.modules.reviews.infrastructure.run_repository import SqlAlchemyReviewOutputRepository
+
+    run_id = UUID(int=1)
+    post_input_row = (
+        [{"name": "Rule"}],
+        None,
+        None,
+        5,
+        SeverityThreshold.WARNING,
+        "c" * 40,
+        "org/repo",
+        "bitbucket",
+    )
+    run_meta_row = ("c" * 40, "b" * 40, UUID(int=20), 7, "bitbucket")
+    diff_row = SimpleNamespace(
+        filename="app/main.py",
+        patch="@@ -1,1 +1,2 @@\n line1\n+added",
+        blob_sha="d" * 40,
+        status="modified",
+        previous_filename=None,
+        additions=1,
+        deletions=0,
+        changes=1,
+        omission_reason=None,
+        review_patch="@@ -1,1 +1,2 @@\n line1\n+added",
+        summary_only=False,
+        unknown_line_counts=False,
+    )
+
+    class _ScalarsResult:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def all(self) -> list[Any]:
+            return self._items
+
+    class _MultiResult:
+        def __init__(
+            self, *, rows: list[tuple[Any, ...]] | None = None, scalars: list[Any] | None = None
+        ) -> None:
+            self._rows = rows or []
+            self._scalars = scalars or []
+
+        def one_or_none(self) -> tuple[Any, ...] | None:
+            return self._rows[0] if self._rows else None
+
+        def scalars(self) -> _ScalarsResult:
+            return _ScalarsResult(self._scalars)
+
+    class _RepoSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, statement: Any) -> _MultiResult:
+            self.calls += 1
+            if self.calls == 1:
+                return _MultiResult(rows=[post_input_row])
+            if self.calls == 2:
+                return _MultiResult(scalars=[diff_row])
+            if self.calls == 3:
+                return _MultiResult(rows=[({"head_sha": "b" * 40}, context_response, None)])
+            if self.calls == 4:
+                return _MultiResult(rows=[run_meta_row])
+            return _MultiResult()
+
+    repo = SqlAlchemyReviewOutputRepository(session=cast(AsyncSession, _RepoSession()))
+    post_input = asyncio.run(repo.get_post_processing_input(run_id))
+    assert post_input is not None
+    assert post_input.context_degradation_note is not None
+    assert expected_phrase in post_input.context_degradation_note
+
+    processed = FindingsPostProcessor.from_default_patterns().process(
+        ReviewOutput(
+            findings=[],
+            summary=ReviewSummary(
+                problem="Проблем не обнаружено.",
+                done_well="Изменения локальны.",
+                effort="small",
+            ),
+        ),
+        diff_map=post_input.diff_map,
+        checked_paths=post_input.checked_paths,
+        rule_names=post_input.rule_names,
+        context_degradation_note=post_input.context_degradation_note,
+    )
+    assert "**Ограничение контекста:**" in processed.review_body
+    assert expected_phrase in processed.review_body

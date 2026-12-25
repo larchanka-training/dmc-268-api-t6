@@ -372,3 +372,61 @@ def test_app_removal_preserves_preference_and_partial_readd_requires_new_grants(
         )
         restored = client.get(f"/api/repos/{REPO_A}")
         assert restored.status_code == 200 and restored.json()["enabled"] is preference
+
+
+@pytest.mark.integration
+def test_skip_title_keywords_defaults_persists_clears_and_rejects_invalid_values(
+    env: Env,
+) -> None:
+    url = f"/api/repos/{REPO_A}"
+    invalid_cases = {
+        "more-than-20": {"skipTitleKeywords": [f"k{i}" for i in range(21)]},
+        "empty-after-trim": {"skipTitleKeywords": ["   "]},
+        "over-100-chars": {"skipTitleKeywords": ["a" * 101]},
+        "control-char": {"skipTitleKeywords": ["WIP\n"]},
+        "lone-surrogate": {"skipTitleKeywords": ["WIP\ud800"]},
+        "backtick": {"skipTitleKeywords": ["WIP`tag"]},
+        "casefold-duplicate": {"skipTitleKeywords": ["WIP", "wip"]},
+        "null": {"skipTitleKeywords": None},
+    }
+    with api(env, AuthScope(42, (WS_A,))) as (client, factory):
+        initial = client.get(url)
+        updated = client.patch(url, json={"skipTitleKeywords": ["  [skip review]  ", "WIP:"]})
+        reread = client.get(url)
+        stored_row = scalar(
+            factory,
+            "SELECT skip_title_keywords FROM repositories WHERE id=:id",
+            id=REPO_A,
+        )
+        rejected = {
+            name: client.patch(
+                url, content=json.dumps(body), headers={"Content-Type": "application/json"}
+            )
+            for name, body in invalid_cases.items()
+        }
+        after_rejected = scalar(
+            factory,
+            "SELECT skip_title_keywords FROM repositories WHERE id=:id",
+            id=REPO_A,
+        )
+        cleared = client.patch(url, json={"skipTitleKeywords": []})
+        cleared_row = scalar(
+            factory,
+            "SELECT skip_title_keywords FROM repositories WHERE id=:id",
+            id=REPO_A,
+        )
+
+    assert initial.status_code == 200
+    assert initial.json()["skipTitleKeywords"] == []
+    assert updated.status_code == 200
+    assert updated.json()["skipTitleKeywords"] == ["[skip review]", "WIP:"]
+    assert reread.status_code == 200
+    assert reread.json()["skipTitleKeywords"] == ["[skip review]", "WIP:"]
+    assert tuple(stored_row) == (["[skip review]", "WIP:"],)
+    assert {name: resp.status_code for name, resp in rejected.items()} == dict.fromkeys(
+        invalid_cases, 422
+    )
+    assert tuple(after_rejected) == (["[skip review]", "WIP:"],)
+    assert cleared.status_code == 200
+    assert cleared.json()["skipTitleKeywords"] == []
+    assert tuple(cleared_row) == ([],)

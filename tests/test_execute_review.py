@@ -446,6 +446,7 @@ def test_execute_review_run_excluded_file_does_not_reach_verifier() -> None:
         snapshot_for_llm: PolicySnapshot | None = None
         payload: ReviewContextPayload | None = None
         ignored_file_paths: frozenset[str] = frozenset()
+        binary_file_paths: frozenset[str] = frozenset()
 
         def excluded(self, path: str) -> bool:
             return path == "app/secret_credentials.env"

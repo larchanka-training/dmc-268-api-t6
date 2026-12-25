@@ -23,6 +23,7 @@ from app.modules.reviews.application.review_output import (
     comment_body,
     parse_review_output,
 )
+from tests.findings_post_processor_fakes import _added_file_diff_map
 from tests.review_output_fakes import (
     RUN_ID,
     InMemoryFinalization,
@@ -30,7 +31,7 @@ from tests.review_output_fakes import (
     RecordingProvider,
     RecordingRepository,
 )
-from tests.test_findings_post_processor import _added_file_diff_map
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 
 def valid_output() -> dict[str, object]:
@@ -139,10 +140,19 @@ def test_publish_valid_json_text_preserves_the_raw_object(encoded: str) -> None:
     text = json.dumps(value, indent=1)
     raw: str | bytes = text if encoded == "str" else text.encode("utf-8")
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, raw)) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, raw
+            )
+        )
+        is True
+    )
 
     assert repository.raw_objects == [value]
-    stored_finding = cast(list[dict[str, object]], repository.raw_objects[0]["findings"])[0]
+    raw_obj = repository.raw_objects[0]
+    assert raw_obj is not None
+    stored_finding = cast(list[dict[str, object]], raw_obj["findings"])[0]
     assert type(stored_finding["confidence"]) is int
     assert stored_finding["confidence"] == 1
     assert repository.marked == 1
@@ -156,7 +166,9 @@ def test_publish_mapping_preserves_the_raw_object() -> None:
     provider = RecordingProvider(units=factory.units)
     value = valid_output()
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, value))
+    assert asyncio.run(
+        PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(RUN_ID, value)
+    )
 
     assert repository.raw_objects == [value]
     assert provider.calls[0][0] == "a" * 40
@@ -174,7 +186,12 @@ def test_publish_without_durable_context_returns_false() -> None:
     provider = RecordingProvider()
 
     assert (
-        asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, valid_output())) is False
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, valid_output()
+            )
+        )
+        is False
     )
 
     assert repository.raw_objects == []
@@ -188,7 +205,12 @@ def test_publish_without_a_storable_result_returns_false() -> None:
     provider = RecordingProvider()
 
     assert (
-        asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, valid_output())) is False
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, valid_output()
+            )
+        )
+        is False
     )
 
     assert repository.raw_objects == [valid_output()]
@@ -235,7 +257,7 @@ def test_publish_snapshot_run_preserves_v2_rule_attribution() -> None:
         async def store_review_output(
             self,
             run_id: UUID,
-            model_output: dict[str, object],
+            model_output: dict[str, object] | None,
             parsed: ReviewOutput,
             processed: ProcessedReviewOutput,
         ) -> ReviewPublication | None:
@@ -248,7 +270,14 @@ def test_publish_snapshot_run_preserves_v2_rule_attribution() -> None:
     value = valid_output()
     cast(list[dict[str, object]], value["findings"])[0]["rule_name"] = ".review/rules.md"
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, value)) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, value
+            )
+        )
+        is True
+    )
     assert len(published_processed) == 1
     assert published_processed[0].inline[0].finding.rule_name == ".review/rules.md"
 
@@ -284,6 +313,7 @@ def test_store_review_output_preserves_allowed_v2_rules() -> None:
     class FakeUoW:
         def __init__(self) -> None:
             self.reviews = fake_repo
+            self.blob_cache = None
 
         async def __aenter__(self) -> FakeUoW:
             return self
@@ -316,6 +346,7 @@ def test_store_review_output_preserves_allowed_v2_rules() -> None:
         worker_id="test-worker",
         expected_attempt=1,
         run_url=lambda _: None,
+        parser=NullSuggestionParser(),
     )
     value = valid_output()
     cast(list[dict[str, object]], value["findings"])[0]["rule_name"] = ".review/rules.md"
@@ -359,6 +390,7 @@ def test_store_review_output_persists_dropped_findings_from_reflection_pass() ->
     class FakeUoW:
         def __init__(self) -> None:
             self.reviews = fake_repo
+            self.blob_cache = None
 
         async def __aenter__(self) -> FakeUoW:
             return self
@@ -396,6 +428,7 @@ def test_store_review_output_persists_dropped_findings_from_reflection_pass() ->
         worker_id="test-worker",
         expected_attempt=1,
         run_url=lambda _: None,
+        parser=NullSuggestionParser(),
     )
     value = VerifiedReviewOutput(
         valid_output(),
@@ -476,6 +509,7 @@ def test_store_review_output_appends_overflow_footer_with_run_url() -> None:
     class FakeUoW:
         def __init__(self) -> None:
             self.reviews = fake_repo
+            self.blob_cache = None
 
         async def __aenter__(self) -> FakeUoW:
             return self
@@ -547,6 +581,7 @@ def test_store_review_output_appends_overflow_footer_with_run_url() -> None:
         worker_id="test-worker",
         expected_attempt=1,
         run_url=lambda _: run_url,
+        parser=NullSuggestionParser(),
     )
     verified = VerifiedReviewOutput(
         payload,
@@ -616,6 +651,7 @@ def test_store_review_output_repacks_body_before_overflow_footer() -> None:
     class FakeUoW:
         def __init__(self) -> None:
             self.reviews = fake_repo
+            self.blob_cache = None
 
         async def __aenter__(self) -> FakeUoW:
             return self
@@ -688,6 +724,7 @@ def test_store_review_output_repacks_body_before_overflow_footer() -> None:
         worker_id="test-worker",
         expected_attempt=1,
         run_url=lambda _: run_url,
+        parser=NullSuggestionParser(),
     )
     verified = VerifiedReviewOutput(
         payload,
@@ -745,7 +782,7 @@ def test_publish_review_output_repacks_overflow_with_verifier_threshold() -> Non
         async def store_review_output(
             self,
             run_id: UUID,
-            model_output: dict[str, object],
+            model_output: dict[str, object] | None,
             parsed: ReviewOutput,
             processed: ProcessedReviewOutput,
         ) -> ReviewPublication:
@@ -824,7 +861,14 @@ def test_publish_review_output_repacks_overflow_with_verifier_threshold() -> Non
         severity_threshold="critical",
     )
 
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, verified)) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, verified
+            )
+        )
+        is True
+    )
 
     assert len(stored_processed) == 1
     body = stored_processed[0].review_body
@@ -872,6 +916,7 @@ def test_store_review_output_marks_degraded_body_in_postprocess_response(
     class FakeUoW:
         def __init__(self) -> None:
             self.reviews = fake_repo
+            self.blob_cache = None
 
         async def __aenter__(self) -> FakeUoW:
             return self
@@ -941,6 +986,7 @@ def test_store_review_output_marks_degraded_body_in_postprocess_response(
         worker_id="test-worker",
         expected_attempt=1,
         run_url=lambda _: run_url,
+        parser=NullSuggestionParser(),
     )
 
     assert asyncio.run(store.execute(RUN_ID, payload)) is True
@@ -1005,6 +1051,7 @@ def test_store_review_output_persists_dropped_findings_coercion_tail() -> None:
     class FakeUoW:
         def __init__(self) -> None:
             self.reviews = fake_repo
+            self.blob_cache = None
 
         async def __aenter__(self) -> FakeUoW:
             return self
@@ -1033,12 +1080,13 @@ def test_store_review_output_persists_dropped_findings_coercion_tail() -> None:
         worker_id="test-worker",
         expected_attempt=1,
         run_url=lambda _: None,
+        parser=NullSuggestionParser(),
     )
 
     # Corrupted drop record through store.execute raises InvalidReviewOutput with run_id
     corrupted_store_value = VerifiedReviewOutput(
         valid_output(),
-        dropped_findings=[{"finding": {"bad": 1}, "drop_reason": "x", "position": 0}],
+        dropped_findings=[{"finding": {"bad": 1}, "drop_reason": "duplicate", "position": 0}],
     )
     with pytest.raises(InvalidReviewOutput) as exc_info:
         asyncio.run(store.execute(RUN_ID, corrupted_store_value))
@@ -1048,9 +1096,10 @@ def test_store_review_output_persists_dropped_findings_coercion_tail() -> None:
     for bad_dropped in (
         "not-a-list",
         ["not-a-dict"],
-        [{"finding": "not-a-dict", "drop_reason": "x", "position": 0}],
+        [{"finding": "not-a-dict", "drop_reason": "duplicate", "position": 0}],
         [{"finding": {}, "drop_reason": "", "position": 0}],
-        [{"finding": {"bad": 1}, "drop_reason": "x", "position": 0}],
+        [{"finding": {"bad": 1}, "drop_reason": "unknown_reason", "position": 0}],
+        [{"finding": {"bad": 1}, "drop_reason": "duplicate", "position": 0}],
     ):
         with pytest.raises(InvalidReviewOutput) as exc_info:
             coerce_dropped_findings(RUN_ID, bad_dropped)
@@ -1097,12 +1146,12 @@ def test_publish_review_output_persists_dropped_findings() -> None:
         async def store_review_output(
             self,
             run_id: UUID,
-            model_output: dict[str, object],
+            model_output: dict[str, object] | None,
             parsed: ReviewOutput,
             processed: ProcessedReviewOutput,
         ) -> ReviewPublication | None:
             stored_processed.append(processed)
-            assert "_dropped_findings" not in model_output
+            assert model_output is not None and "_dropped_findings" not in model_output
             return self.publication
 
     repo = Repo(_context(), _publication())
@@ -1148,7 +1197,14 @@ def test_publish_review_output_persists_dropped_findings() -> None:
     )
     assert len(value) == 2
     assert set(value) == {"findings", "summary"}
-    assert asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, value)) is True
+    assert (
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, value
+            )
+        )
+        is True
+    )
     assert len(stored_processed) == 1
     assert len(stored_processed[0].dropped) == 2
     assert stored_processed[0].dropped[0].drop_reason == "evidence_not_shown"
@@ -1159,7 +1215,11 @@ def test_publish_review_output_persists_dropped_findings() -> None:
     raw_with_underscore = valid_output()
     raw_with_underscore["_dropped_findings"] = "not-a-list"
     with pytest.raises(InvalidReviewOutput):
-        asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, raw_with_underscore))
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, raw_with_underscore
+            )
+        )
 
     # Corrupted drop record through PublishReviewOutput.execute
     # raises InvalidReviewOutput with run_id
@@ -1168,5 +1228,234 @@ def test_publish_review_output_persists_dropped_findings() -> None:
         dropped_findings=[{"finding": {"bad": 1}, "drop_reason": "x", "position": 0}],
     )
     with pytest.raises(InvalidReviewOutput) as exc_info:
-        asyncio.run(PublishReviewOutput(factory, provider).execute(RUN_ID, corrupted_publish_value))
+        asyncio.run(
+            PublishReviewOutput(factory, provider, parser=NullSuggestionParser()).execute(
+                RUN_ID, corrupted_publish_value
+            )
+        )
     assert str(RUN_ID) in str(exc_info.value)
+
+
+def test_context_degradation_note_from_response_returns_none_for_unrelated_codes() -> None:
+    from app.modules.reviews.application.run_failures import context_degradation_note_from_response
+
+    assert context_degradation_note_from_response(None) is None
+    assert context_degradation_note_from_response({"error": {"code": "diff_fetch_failed"}}) is None
+    assert context_degradation_note_from_response({"degraded_error_codes": ["other"]}) is None
+
+
+@pytest.mark.parametrize(
+    ("response_payload", "expected_phrase"),
+    [
+        (
+            {
+                "error": {
+                    "type": "RunFailure",
+                    "message": "limit",
+                    "code": "bitbucket_request_budget_exceeded",
+                }
+            },
+            "Лимит запросов к Bitbucket",
+        ),
+        (
+            {"degraded_error_codes": ["bitbucket_response_budget_exceeded"]},
+            "Исчерпан бюджет ответов Bitbucket",
+        ),
+    ],
+)
+def test_publish_review_output_surfaces_bitbucket_budget_note(
+    response_payload: dict[str, object],
+    expected_phrase: str,
+) -> None:
+    from app.modules.reviews.application.run_failures import context_degradation_note_from_response
+
+    note = context_degradation_note_from_response(response_payload)
+    assert note is not None
+    ctx = FindingPostProcessingInput(
+        diff_map=_added_file_diff_map("app/example.py", 14),
+        checked_paths=frozenset({"app/example.py"}),
+        rule_names=frozenset(),
+        allowed_v2_rules=frozenset(),
+        context_degradation_note=note,
+    )
+
+    class CapturingRepo(RecordingRepository):
+        async def store_review_output(
+            self,
+            run_id: UUID,
+            model_output: dict[str, object] | None,
+            parsed: ReviewOutput,
+            processed: ProcessedReviewOutput,
+        ) -> ReviewPublication:
+            return ReviewPublication("a" * 40, (), processed.review_body, "stable-key")
+
+    provider = RecordingProvider()
+    repo = CapturingRepo(ctx, _publication())
+    assert (
+        asyncio.run(
+            PublishReviewOutput(
+                RecordingFactory(repo), provider, parser=NullSuggestionParser()
+            ).execute(RUN_ID, valid_output())
+        )
+        is True
+    )
+    published_body = provider.calls[0][1]
+    assert "**Ограничение контекста:**" in published_body
+    assert expected_phrase in published_body
+
+
+@pytest.mark.parametrize(
+    ("error_code", "expected_phrase"),
+    [
+        ("bitbucket_request_budget_exceeded", "Лимит запросов к Bitbucket"),
+        ("bitbucket_response_budget_exceeded", "Исчерпан бюджет ответов Bitbucket"),
+    ],
+)
+def test_store_review_output_surfaces_bitbucket_budget_note(
+    error_code: str,
+    expected_phrase: str,
+) -> None:
+    from app.modules.reviews.application.run_failures import context_degradation_note_from_response
+    from app.modules.reviews.application.store_review_output import (
+        PublishingGuard,
+        StoreReviewOutput,
+    )
+
+    note = context_degradation_note_from_response({"degraded_error_codes": [error_code]})
+    assert note is not None
+    ctx = FindingPostProcessingInput(
+        diff_map=_added_file_diff_map("app/example.py", 14),
+        checked_paths=frozenset({"app/example.py"}),
+        rule_names=frozenset(),
+        allowed_v2_rules=frozenset(),
+        context_degradation_note=note,
+    )
+
+    class FakeReviewRepo(InMemoryFinalization):
+        async def get_post_processing_input(self, run_id: UUID) -> FindingPostProcessingInput:
+            return ctx
+
+        async def lock_for_publishing(self, run_id: UUID) -> PublishingGuard:
+            return PublishingGuard(
+                state="running",
+                worker_id="test-worker",
+                cancel_requested=False,
+                head_sha="head_sha_123",
+                head_current=True,
+                repository_review_event="APPROVE",
+                attempt=1,
+            )
+
+    fake_repo = FakeReviewRepo()
+
+    class FakeUoW:
+        def __init__(self) -> None:
+            self.reviews = fake_repo
+            self.blob_cache = None
+
+        async def __aenter__(self) -> FakeUoW:
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> None:
+            pass
+
+        async def commit(self) -> None:
+            pass
+
+        async def rollback(self) -> None:
+            pass
+
+    class FakeQueue:
+        async def publish_review(self, pointer: Any) -> None:
+            pass
+
+    store = StoreReviewOutput(
+        cast(Any, lambda: FakeUoW()),
+        FakeQueue(),
+        worker_id="test-worker",
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    )
+    assert asyncio.run(store.execute(RUN_ID, valid_output())) is True
+    assert fake_repo.finalized_processed is not None
+    stored_body = fake_repo.finalized_processed.review_body
+    assert "**Ограничение контекста:**" in stored_body
+    assert expected_phrase in stored_body
+
+
+def test_context_degradation_note_from_response_joins_multiple_codes_with_single_tail() -> None:
+    from app.modules.reviews.application.run_failures import context_degradation_note_from_response
+
+    note = context_degradation_note_from_response(
+        {
+            "degraded_error_codes": ["bitbucket_request_budget_exceeded"],
+            "error": {"code": "bitbucket_response_budget_exceeded"},
+        }
+    )
+    assert note == (
+        "Лимит запросов к Bitbucket для ревью исчерпан. "
+        "Исчерпан бюджет ответов Bitbucket для одного прогона. "
+        "Часть дополнительного контекста репозитория в ревью не попала."
+    )
+
+
+def test_finalize_stored_review_body_repack_preserves_context_degradation_note() -> None:
+    from app.modules.reviews.application.findings_post_processor import (
+        FindingsPostProcessor,
+        finalize_stored_review_body,
+    )
+    from app.modules.reviews.application.run_failures import context_degradation_note_from_response
+
+    note = context_degradation_note_from_response(
+        {"error": {"code": "bitbucket_response_budget_exceeded"}}
+    )
+    assert note is not None
+    notes = [
+        {
+            "path": "app/example.py",
+            "line": 12,
+            "start_line": None,
+            "severity": "low",
+            "category": "correctness",
+            "title": f"Overflow {number}",
+            "body": "x" * 955,
+            "suggestion": None,
+            "confidence": 0.4,
+            "rule_name": None,
+        }
+        for number in range(1, 5)
+    ]
+    parsed = parse_review_output(
+        {
+            "findings": [*cast(list[dict[str, object]], valid_output()["findings"]), *notes],
+            "summary": valid_output()["summary"],
+        }
+    )
+    processed = FindingsPostProcessor.from_default_patterns().process(
+        parsed,
+        diff_map=_added_file_diff_map("app/example.py", 14),
+        checked_paths=frozenset({"app/example.py"}),
+        rule_names=frozenset(),
+        allowed_v2_rules=frozenset(),
+        context_degradation_note=note,
+    )
+    assert processed.omitted_body_only_count > 0
+    repacked = finalize_stored_review_body(
+        parsed,
+        processed,
+        checked_paths=frozenset({"app/example.py"}),
+        severity_threshold="all",
+        below_threshold=0,
+        run_url="https://ui.test/runs/00000000-0000-0000-0000-000000000408",
+    )
+    assert len(repacked.review_body) <= 4000
+    assert repacked.omitted_body_only_count > processed.omitted_body_only_count
+    assert "**Ограничение контекста:**" in repacked.review_body
+    assert "Исчерпан бюджет ответов Bitbucket" in repacked.review_body
+    assert "Часть дополнительного контекста репозитория в ревью не попала." in repacked.review_body

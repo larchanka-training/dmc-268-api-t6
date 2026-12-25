@@ -428,6 +428,26 @@ def test_busy_goes_to_the_30s_queue_with_the_same_attempt_confirmed_before_the_a
             ),
             "10m",
         ),
+        (1, BuildOutcome(BuildStatus.TRANSIENT, error_code="policy_fetch_transient"), "30s"),
+        (
+            1,
+            BuildOutcome(
+                BuildStatus.TRANSIENT,
+                error_code="policy_fetch_transient",
+                retry_after=timedelta(seconds=90),
+            ),
+            "2m",
+        ),
+        (1, BuildOutcome(BuildStatus.TRANSIENT, error_code="policy_rate_limited"), "2m"),
+        (
+            1,
+            BuildOutcome(
+                BuildStatus.TRANSIENT,
+                error_code="policy_rate_limited",
+                retry_after=timedelta(seconds=121),
+            ),
+            "10m",
+        ),
     ],
     ids=[
         "first",
@@ -437,6 +457,10 @@ def test_busy_goes_to_the_30s_queue_with_the_same_attempt_confirmed_before_the_a
         "retry-after-121s",
         "retry-after-5s-not-limited",
         "one-day",
+        "policy-fetch-transient",
+        "policy-fetch-transient-retry-after",
+        "policy-rate-limited",
+        "policy-rate-limited-121s",
     ],
 )
 def test_a_transient_outcome_is_retried_with_the_next_attempt(
@@ -672,6 +696,41 @@ def test_an_unexpected_error_republishes_with_x_attempt_and_the_third_goes_to_th
     with caplog.at_level(logging.ERROR):
         third, _ = queue.deliver(
             delivery(queue, message, headers=dict(queue.main.published[-1][0].headers)),
+            RuntimeError("database is down"),
+        )
+    assert third.nacked == [False] and not third.acked
+    assert len(queue.main.published) == 2
+    assert "routing to DLQ code_index.dlq" in caplog.text
+
+
+@pytest.mark.parametrize("value", [0, -1, "two", float("inf")], ids=["0", "-1", "two", "inf"])
+def test_unexpected_error_with_invalid_or_infinite_attempt_uses_normal_retry_budget(
+    value: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    message = body()
+    queue = Queue()
+
+    with caplog.at_level(logging.WARNING):
+        first, _ = queue.deliver(
+            delivery(queue, message, headers={"x-attempt": value}),
+            RuntimeError("database is down"),
+        )
+    [(copy, routing_key)] = queue.main.published
+    assert first.acked and first.nacked == []
+    assert routing_key == "index.repo"
+    assert copy.headers["x-attempt"] == 1
+    assert wire(copy) == message
+    if isinstance(value, (str, float)):
+        assert "Invalid retry header" in caplog.text
+
+    second, _ = queue.deliver(
+        delivery(queue, wire(copy), headers=dict(copy.headers)), RuntimeError("database is down")
+    )
+    assert second.acked and queue.main.published[-1][0].headers["x-attempt"] == 2
+
+    with caplog.at_level(logging.ERROR):
+        third, _ = queue.deliver(
+            delivery(queue, wire(copy), headers=dict(queue.main.published[-1][0].headers)),
             RuntimeError("database is down"),
         )
     assert third.nacked == [False] and not third.acked

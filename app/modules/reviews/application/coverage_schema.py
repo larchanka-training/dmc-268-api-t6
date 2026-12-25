@@ -9,6 +9,8 @@ from enum import StrEnum
 
 from app.modules.reviews.application.diff_map import ChangeType, is_supported_path
 
+_TECHNICAL_CANDIDATE_DROP_TEXT = "не удалось подтвердить замечание в доступном контексте"
+
 REASON_TEXT = {
     "classification_unavailable": "нет достоверного сохранённого покрытия",
     "diff_inventory_incomplete": "список изменённых файлов неполон",
@@ -23,9 +25,24 @@ REASON_TEXT = {
     "summary_only": "краткий обзор без проверки всех строк",
     "review_input_incomplete": "модель получила не весь patch",
     "unknown_path": "не удалось сопоставить замечание с доступным diff",
+    "line_absent": _TECHNICAL_CANDIDATE_DROP_TEXT,
+    "cross_hunk_range": _TECHNICAL_CANDIDATE_DROP_TEXT,
+    "anchor_not_visible": _TECHNICAL_CANDIDATE_DROP_TEXT,
+    "evidence_not_shown": _TECHNICAL_CANDIDATE_DROP_TEXT,
+    "insufficient_context": _TECHNICAL_CANDIDATE_DROP_TEXT,
 }
 COVERAGE_REASON_CODES = frozenset(REASON_TEXT)
 COVERAGE_EXCLUSION_CODES = frozenset({"ignored", "binary", "generated", "empty_file"})
+TECHNICAL_DROP_COVERAGE_CODES = frozenset(
+    {
+        "line_absent",
+        "cross_hunk_range",
+        "anchor_not_visible",
+        "evidence_not_shown",
+        "insufficient_context",
+    }
+)
+GLOBAL_TECHNICAL_DROP_CODES = TECHNICAL_DROP_COVERAGE_CODES | frozenset({"unknown_path"})
 # CVS §2.2 T: a technical skip, a file without text the review could check. A complete
 # inventory of T and exclusions only has coverage none. Only the snapshot path classifies
 # an unsupported path or an unresolved identity so (#130 F5); see ``project_run_coverage``.
@@ -128,7 +145,7 @@ def valid_coverage_status(
     global_reasons = (
         int("classification_unavailable" in reasons)
         + reasons.get("diff_inventory_incomplete", 0)
-        + reasons.get("unknown_path", 0)
+        + sum(reasons.get(code, 0) for code in GLOBAL_TECHNICAL_DROP_CODES)
     )
     return reviewed + sum(reasons.values()) + sum(exclusions.values()) == total + global_reasons
 

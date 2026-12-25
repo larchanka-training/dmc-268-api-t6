@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from app.modules.reviews.application.findings_post_processor import ProcessedReviewOutput
+from app.modules.reviews.application.get_run_file_lines import BlobCache
 from app.modules.reviews.application.review_output import (
     FindingPostProcessingInput,
     PublishedFinding,
@@ -85,7 +86,7 @@ class InMemoryFinalization:
 class RecordingRepository:
     context: FindingPostProcessingInput | None
     publication: ReviewPublication | None
-    raw_objects: list[dict[str, object]] = field(default_factory=list)
+    raw_objects: list[dict[str, object] | None] = field(default_factory=list)
     marked: int = 0
 
     async def get_post_processing_input(self, run_id: UUID) -> FindingPostProcessingInput | None:
@@ -95,7 +96,7 @@ class RecordingRepository:
     async def store_review_output(
         self,
         run_id: UUID,
-        model_output: dict[str, object],
+        model_output: dict[str, object] | None,
         parsed: ReviewOutput,
         processed: ProcessedReviewOutput,
     ) -> ReviewPublication | None:
@@ -114,6 +115,7 @@ class RecordingUnitOfWork:
     reviews: RecordingRepository
     commits: int = 0
     active: bool = False
+    blob_cache: BlobCache | None = None
 
     async def __aenter__(self) -> RecordingUnitOfWork:
         self.active = True

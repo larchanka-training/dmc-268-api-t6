@@ -4,12 +4,17 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from app.common.domain.run_enums import Engine, RunStatus
 from app.modules.reviews.application.finding_side import Side
 from app.modules.reviews.application.get_metrics_summary import MetricsRange
 from app.modules.reviews.application.review_output import Category, Effort, Severity
+from app.modules.reviews.application.rules_simulation import (
+    RulesSimulationMode,
+    RulesSimulationRejectionCode,
+    RulesSimulationStatus,
+)
 from app.modules.reviews.application.run_trigger import RunTrigger
 from app.modules.reviews.application.verdict import Verdict
 
@@ -47,6 +52,34 @@ class RunUsageDto(ApiDto):
     cost_usd: float
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+def _is_not_true(value: object) -> bool:
+    # CONTRACT: only the bool True is shown; False and None are omitted, not sent.
+    return value is not True
+
+
+class RulesDiagnosticDto(ApiDto):
+    """RULES_FORMAT_SPEC §9 in camelCase; ``limit``, ``actual``, ``patternIndex`` and
+    ``excerpt`` are omitted, not null, when the error has none. ``actualIsLowerBound`` is
+    sent only as ``true``, when ``actual`` is only a lower bound (such as the bytes of a blob
+    read that stopped past the cap); an exact ``actual`` goes without it. ``message`` is
+    English; the UI shows its own text for a ``code`` it knows (#341)."""
+
+    code: str
+    message: str
+    line: int | None
+    column: int | None
+    retryable: bool
+    limit: int | None = Field(default=None, exclude_if=_is_none)
+    actual: int | None = Field(default=None, exclude_if=_is_none)
+    actual_is_lower_bound: bool | None = Field(default=None, exclude_if=_is_not_true)
+    pattern_index: int | None = Field(default=None, exclude_if=_is_none)
+    excerpt: str | None = Field(default=None, exclude_if=_is_none)
+
+
 class RunSessionDto(ApiDto):
     id: UUID
     provider: Literal["github", "gitlab", "bitbucket"]
@@ -59,6 +92,7 @@ class RunSessionDto(ApiDto):
     started_at: UtcDatetime | None
     finished_at: UtcDatetime | None
     error_code: str | None
+    policy_diagnostic: RulesDiagnosticDto | None = None
     model: str | None
     action_count: int
     summary_only: bool
@@ -162,6 +196,7 @@ class RunDetailDto(RunSessionDto):
     verdict: Verdict | None
     severity_counts: SeverityCountsDto
     budget: RunBudgetDto | None
+    data_purged: bool
 
 
 class LatestRunDto(ApiDto):
@@ -240,3 +275,48 @@ class MetricsSummaryDto(ApiDto):
     totals: MetricsTotalsDto
     series: list[MetricsDayDto]
     workspaces: list[WorkspaceDailyBudgetDto]
+
+
+class RulesSimulationCreateDto(ApiDto):
+    """The pasted code or diff and the text that takes the role of ``.review/rules.md``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: RulesSimulationMode
+    path: str
+    # The 64 KiB limit is checked by the use case: a schema error would echo the value.
+    content: str = Field(min_length=1)
+    rules_md: str
+
+
+class RulesSimulationDto(ApiDto):
+    id: UUID
+    repository_id: UUID
+    mode: RulesSimulationMode
+    path: str
+    status: RulesSimulationStatus
+    error_code: str | None
+    created_at: UtcDatetime
+    finished_at: UtcDatetime | None
+
+
+class RulesSimulationConflictDto(ApiDto):
+    detail: Literal["active_simulation_exists"]
+    id: UUID
+
+
+class RulesInputDiagnosticDto(ApiDto):
+    code: str
+    message: str
+    line: int | None
+    column: int | None
+    retryable: bool
+    limit: int | None
+    actual: int | None
+
+
+class RulesSimulationRejectionDto(ApiDto):
+    detail: RulesSimulationRejectionCode
+    limit: int | None
+    actual: int | None
+    diagnostics: list[RulesInputDiagnosticDto]

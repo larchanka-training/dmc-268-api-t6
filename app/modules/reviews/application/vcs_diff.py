@@ -12,6 +12,7 @@ from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.commit_prefix_limits import (
     CommitMessagePrefix as CommitMessagePrefix,
 )
+from app.modules.reviews.application.pr_limits import PrDiffSizeAccumulator
 from app.modules.reviews.application.prompt_builder import (
     ChangedFile,
     DiffLine,
@@ -101,6 +102,7 @@ class VcsFile:
     size: int | None = None
     omission_reason: OmissionReason | None = None
     git_mode: str | None = None
+    unknown_line_counts: bool = False
 
 
 class OmissionReason(StrEnum):
@@ -218,6 +220,10 @@ class FetchVcsReviewInput:
                 f"pinned={expected_base_sha} live={pull_request.base_sha}",
             )
         files = await self._provider.get_diff(pull_request, checkpoint=self._checkpoint)
+        # Defense-in-depth L2 guard for providers/fakes that do not accumulate during pagination.
+        diff_size = PrDiffSizeAccumulator()
+        for file in files:
+            diff_size.add(changes=file.changes, patch=file.patch)
         changed: list[ChangedFile] = []
         omitted: list[VcsFileOmission] = []
         failed_blob_shas: set[str] = set()
@@ -295,6 +301,8 @@ def _known_omission(file: VcsFile) -> OmissionReason | None:
         return OmissionReason.GENERATED
     if file.omission_reason is not None:
         return file.omission_reason
+    if file.unknown_line_counts:
+        return OmissionReason.MISSING_PATCH
     if file.patch is not None and "\x00" in file.patch:
         return OmissionReason.BINARY
     if (
@@ -329,6 +337,7 @@ def is_empty_addition_candidate(file: VcsFile) -> bool:
 
     return (
         file.status == "added"
+        and not file.unknown_line_counts
         and is_supported_path(file.filename)
         and file.previous_filename is None
         and file.blob_sha == GIT_EMPTY_BLOB_SHA

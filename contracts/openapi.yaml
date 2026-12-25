@@ -38,7 +38,9 @@ info:
     `BitbucketHTTPValidationError`: rejected `input` and `ctx` are omitted, and
     `loc` preserves declared field names and array indices while replacing
     submitted object keys outside the declared schema with `<unknown field>`.
-    This keeps Bitbucket credentials out of its 422 response.
+    This keeps Bitbucket credentials out of its 422 response. The rules simulation
+    operations redact theirs the same way (`RedactedHTTPValidationError`): their
+    bodies hold pasted code and rules.
 
     **Extensions.** `x-service` names the logical service that owns an operation (one FastAPI
     app today, see Origin and CORS).
@@ -64,8 +66,8 @@ tags:
     description: Workspace-scoped Bitbucket Cloud repository connection management.
   - name: rules
     description: >-
-      The `.review/rules.md` status of a repository; the planned DB rule set operations are
-      replaced (RULES_FORMAT_SPEC §10).
+      The `.review/rules.md` status of a repository and rules playground simulations; the
+      planned DB rule set operations are replaced (RULES_FORMAT_SPEC §10).
   - name: metrics
     description: Usage totals, a daily series, and workspace daily budgets.
   - name: badges
@@ -307,7 +309,10 @@ paths:
       x-service: portal-api
       responses:
         "200":
-          description: One entry per changed file.
+          description: >-
+            One entry per changed file. A run whose diff text the retention job has cleared
+            (`dataPurged` on the run detail) still lists its files, each with `patch: null`; a
+            purged run that had no files returns `[]`.
           content:
             application/json:
               schema:
@@ -477,6 +482,45 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "503":
           description: Authentication is not configured.
+  /api/workspaces/{workspace_id}:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: deleteWorkspace
+      tags: [workspaces]
+      summary: Delete workspace
+      description: Permanently delete a workspace, cancel subscriptions, and forfeit balance (Owner only).
+      x-service: portal-api
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteWorkspaceRequest"
+      responses:
+        "204":
+          description: Workspace deleted successfully.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Forbidden - only workspace owner can delete workspace.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          description: The body failed validation, or the name does not match (`workspace_name_mismatch`).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/HTTPValidationError"
+                  - $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Database is not configured.
   /api/workspaces/{workspace_id}/bitbucket/discovery:
     parameters:
       - name: workspace_id
@@ -518,17 +562,26 @@ paths:
       tags: [bitbucket]
       summary: List active Bitbucket repository bindings in one portal workspace
       description: >-
-        Returns all active bindings for this workspace. The response's `nextCursor` is always
-        null; internal binding scans use bounded pages without exposing a public cursor.
+        Returns up to 100 active bindings in deterministic order. Pass the opaque, workspace-bound
+        `nextCursor` as `cursor` for the next page. A null `nextCursor` means there are no more
+        bindings. A malformed or foreign-workspace cursor returns 400; an unsupported cursor
+        version returns 409.
       x-service: portal-api
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 1024 }
       responses:
         "200":
-          description: Active bindings; secrets are omitted.
+          description: One page of active bindings; secrets are omitted.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BitbucketConnectionList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/BitbucketConflict" }
         "422": { $ref: "#/components/responses/BitbucketValidationFailed" }
         "503": { $ref: "#/components/responses/BitbucketUnavailable" }
     post:
@@ -729,8 +782,8 @@ paths:
       summary: Change review settings of one repository
       description: >-
         For Bitbucket Cloud, waitForCi accepts only never and reviewEvent accepts only
-        COMMENT. The recognized waitForCi values auto/always and reviewEvent value
-        REQUEST_CHANGES return 422 with an HTTPValidationError detail array: the
+        COMMENT. The recognized waitForCi values auto/always and reviewEvent values
+        REQUEST_CHANGES/APPROVE return 422 with an HTTPValidationError detail array: the
         item's loc is [body, waitForCi] or [body, reviewEvent], its type is
         value_error, and its msg is the safe code
         bitbucket_wait_for_ci_unsupported or bitbucket_review_event_unsupported.
@@ -757,7 +810,7 @@ paths:
         "422":
           description: >-
             Request validation failure. Bitbucket Cloud rejects waitForCi auto/always
-            with bitbucket_wait_for_ci_unsupported and reviewEvent REQUEST_CHANGES
+            with bitbucket_wait_for_ci_unsupported and reviewEvent REQUEST_CHANGES or APPROVE
             with bitbucket_review_event_unsupported.
           content:
             application/json:
@@ -857,6 +910,123 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "503":
+          description: Authentication is not configured.
+  /api/repos/{repo_id}/rules-simulations:
+    parameters:
+      - $ref: "#/components/parameters/RepoId"
+    post:
+      operationId: createRulesSimulation
+      tags: [rules]
+      summary: Simulate a review of pasted code under pasted rules (rules playground)
+      description: |
+        Accepts pasted code (`mode: code`: the file `path` whole, as added) or a unified diff of
+        that one file (`mode: diff`: lines of its right side) and `rulesMd`, which takes the role
+        of `.review/rules.md` next to the service defaults; an empty `rulesMd` means the service
+        defaults only. The simulation is a separate operation, not `previewRuleVersion`: it
+        calls the model, changes no rules of the repository and creates no run, check run or
+        provider call (RULES_FORMAT_SPEC §10). The answer is `202` with the stored simulation;
+        its result is read with `getRulesSimulation`. Visibility is the same as
+        `getRepository`: a repository of another Workspace is 404.
+
+        **Not executed yet.** Until #311 Part 4 no worker takes a simulation: it stays
+        `queued` and is `failed` with `deadline_exceeded` 10 minutes after its creation.
+
+        Every refusal comes before any model call and stores nothing:
+        - `422` `path_invalid`: `path` is not a canonical repository path (no empty, `.` or `..`
+          segment, no leading `/`, no backslash or control character, at most 1 024 UTF-8 bytes
+          and 128 segments);
+        - `422` `content_invalid`: `content` holds U+0000 or a lone surrogate;
+        - `422` `content_too_large`: `content` is over 65 536 UTF-8 bytes, with `limit` and
+          `actual`;
+        - `422` `rules_invalid`: `rulesMd` breaks the format or `policy-limits/v1`
+          (RULES_FORMAT_SPEC §3.3: 65 536 bytes, encoding, control characters, the
+          `review-ignore` block and its masks, and the 12 000-token budget of the rendered
+          rules, counted with `counter/v2`), with one §9 diagnostic;
+        - `422` `HTTPValidationError` for a malformed body, without the rejected values;
+        - `409` `active_simulation_exists` with the `id` of the caller's `queued` or `running`
+          simulation: one at a time per user. A simulation not finished 10 minutes after its
+          creation is `failed` with `deadline_exceeded` and no longer counts as active.
+
+        Neither the pasted code nor the rules are quoted in a response, a log or an error:
+        a diagnostic names a line and a column, never the text there. The body may take up to
+        512 KiB (64 KiB of code and 64 KiB of rules with room for JSON escapes); a larger one is
+        `413`.
+      x-service: portal-api
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RulesSimulationCreate"
+      responses:
+        "202":
+          description: The simulation is stored as `queued`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RulesSimulation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The caller already has an active simulation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RulesSimulationConflict"
+        "413":
+          description: The request body exceeds 512 KiB. It is refused while being read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "422":
+          description: The input is refused, or the body is malformed.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/RulesSimulationRejection"
+                  - $ref: "#/components/schemas/RedactedHTTPValidationError"
+        "503":
+          description: Authentication is not configured.
+  /api/rules-simulations/{simulation_id}:
+    parameters:
+      - name: simulation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getRulesSimulation
+      tags: [rules]
+      summary: Status of a rules playground simulation
+      description: |
+        A simulation of the caller in a repository the caller can still see; another user's
+        simulation, or one whose repository is no longer visible, is 404. A `queued` or
+        `running` simulation not finished 10 minutes after `createdAt` is answered, and
+        stored, as `failed` with `errorCode: deadline_exceeded`. `errorCode` is set only for
+        `failed`.
+      x-service: portal-api
+      responses:
+        "200":
+          description: The simulation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RulesSimulation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: The simulation id is not a UUID; the rejected value is not echoed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RedactedHTTPValidationError"
         "503":
           description: Authentication is not configured.
   /api/repos/{repo_id}/rules:
@@ -960,14 +1130,17 @@ paths:
       tags: [metrics]
       summary: Totals, a daily series, and workspace daily budgets
       description: >-
-        Runs, verdicts, findings, and spend for repositories the caller can see.
-        An unknown or invisible `repo` is an empty summary, not 404. `repo` does not
-        filter the workspace list.
+        Runs, verdicts, findings, and spend over the inclusive UTC window `[now - range, now]`
+        for repositories the caller can see. An unknown or invisible `repo` returns an empty
+        summary, not 404. `repo` does not filter the `workspaces` list, and
+        `workspaces[].spentTodayUsd` sums all `usage_events` of each accessible workspace since
+        `00:00:00Z` UTC without filtering by `repo` or repository visibility.
       x-service: portal-api
       parameters:
         - name: range
           in: query
           required: false
+          description: Lookback window ending at `now` (`24h`, `7d`, or `30d`).
           schema:
             type: string
             enum: [24h, 7d, 30d]
@@ -1048,6 +1221,68 @@ paths:
             image/svg+xml:
               schema:
                 type: string
+  /api/badges/github/{owner}/{repo}/pulls/{number}.svg:
+    get:
+      operationId: getGithubPullRequestBadge
+      tags: [badges]
+      summary: The status of one GitHub pull request's latest review as an SVG image
+      description: |
+        Public, for a pull request description. It shows the verdict of the last run that
+        succeeded (by finish time) of this pull request, not of the repository. `clean` is
+        "passed", `attention` is "attention", `blocking` is "blocking". The repository must be
+        connected through the GitHub App and stored as public, confirmed within the last 72
+        hours, the same rule as `GET /api/badges/github/{owner}/{repo}.svg`.
+
+        A number that is not an integer from 1 to 2147483647 (PostgreSQL int4, the type of
+        the stored pull request number) is rejected with the same JSON 422 as any other bad
+        path value, before a database comparison.
+
+        One neutral "no data" answer, with the same status, type, headers and body as that
+        badge, covers every other case: an unknown, private or unconfirmed repository, no
+        succeeded run of this pull request, a run without a verdict, a name GitHub cannot
+        have, and an API started without its database. The pull request number does not
+        appear in the SVG. Nothing from the address reaches the markup.
+      x-service: portal-api
+      x-issue: "#455"
+      security: []
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: number
+          in: path
+          required: true
+          description: >
+            The pull request number, before the `.svg` suffix of the path. An integer from 1 to
+            2147483647. Anything else, including a non-integer, is 422 and is not looked up.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2147483647
+      responses:
+        "200":
+          description: The badge, with `<title>` and `aria-label` as its text alternative.
+          headers:
+            Cache-Control:
+              description: >-
+                Nothing is cached on the application side, so a new verdict reaches the badge within
+                this time.
+              schema:
+                type: string
+                const: public, max-age=300
+          content:
+            image/svg+xml:
+              schema:
+                type: string
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/agent/instructions:
     get:
       operationId: getAgentInstructions
@@ -1488,7 +1723,8 @@ components:
         while the run is `running`. T8 atomically writes `review.publish_start`, changes the state
         to `publishing`, renews the lease, and notifies subscribers; the queue publish follows
         commit. `github.publish_review`, `gitlab.publish_review`, or `bitbucket.publish_review`
-        follows in `publishing`. Historical traces can have `llm.verify` and final
+        follows in `publishing`. `github.pr_description_badge` records the pull request
+        description badge after publication succeeds. Historical traces can have `llm.verify` and final
         `review.postprocess` at T8 without `review.finalize` or `review.publish_start`
         (docs/PIPELINE_SPEC.md §2).
       enum: [queued, running, publishing, succeeded, failed, cancelled, skipped]
@@ -1540,8 +1776,14 @@ components:
       enum: [auto, always, never]
     ReviewEvent:
       type: string
-      description: GitHub review event used when publishing a `blocking` review.
-      enum: [COMMENT, REQUEST_CHANGES]
+      description: >-
+        GitHub review event policy (#463): `COMMENT` (default) posts `COMMENT`; `REQUEST_CHANGES`
+        posts `REQUEST_CHANGES` on `blocking` verdicts and `COMMENT` otherwise; `APPROVE` posts
+        `APPROVE` on complete-coverage `clean` verdicts, `REQUEST_CHANGES` on `blocking`, and
+        `COMMENT` on `attention` or incomplete coverage. GitLab stores `APPROVE` and
+        `REQUEST_CHANGES` but publishes standard MR discussions without provider review events;
+        Bitbucket rejects both with `bitbucket_review_event_unsupported`.
+      enum: [COMMENT, REQUEST_CHANGES, APPROVE]
     SeverityThreshold:
       type: string
       description: >-
@@ -1610,6 +1852,7 @@ components:
         - usage
         - triggeredBy
         - errorCode
+        - policyDiagnostic
       properties:
         id:
           type: string
@@ -1667,12 +1910,25 @@ components:
           $ref: "#/components/schemas/RunUsage"
         triggeredBy:
           type: [string, "null"]
-          description: GitHub login that started the run; null when the actor is unknown.
+          description: >-
+            Actor login that initiated the run: GitHub webhook sender (or latest matching
+            `pull_request.synchronize`/`push` receipt sender for CI/sweep-triggered GitHub runs
+            with the same `headSha`), or portal user login on manual `rerun` (`null` when the
+            profile is absent). For GitLab and Bitbucket webhook runs this is `null`, except
+            automatic re-entry (`rerun`) after a `title_keyword_matched` skip (#447), which
+            records the webhook actor login. Also `null` when receipts are purged or unattributed.
         errorCode:
           type: [string, "null"]
           description: >-
             Code from docs/PIPELINE_SPEC.md §6: the failure reason when `status` is `failed`,
             the termination reason when it is `cancelled` or `skipped`; null otherwise.
+        policyDiagnostic:
+          anyOf:
+            - $ref: "#/components/schemas/RulesDiagnostic"
+            - type: "null"
+          description: >-
+            Structured policy failure diagnostic (`RulesDiagnostic`, RULES_FORMAT_SPEC §9) when
+            `status` is `failed` with a `policy_*` `errorCode`; null for all other runs.
       additionalProperties: false
     RunDetail:
       type: object
@@ -1697,11 +1953,13 @@ components:
         - usage
         - triggeredBy
         - errorCode
+        - policyDiagnostic
         - findings
         - summary
         - verdict
         - severityCounts
         - budget
+        - dataPurged
       properties:
         id:
           type: string
@@ -1759,12 +2017,25 @@ components:
           $ref: "#/components/schemas/RunUsage"
         triggeredBy:
           type: [string, "null"]
-          description: GitHub login that started the run; null when the actor is unknown.
+          description: >-
+            Actor login that initiated the run: GitHub webhook sender (or latest matching
+            `pull_request.synchronize`/`push` receipt sender for CI/sweep-triggered GitHub runs
+            with the same `headSha`), or portal user login on manual `rerun` (`null` when the
+            profile is absent). For GitLab and Bitbucket webhook runs this is `null`, except
+            automatic re-entry (`rerun`) after a `title_keyword_matched` skip (#447), which
+            records the webhook actor login. Also `null` when receipts are purged or unattributed.
         errorCode:
           type: [string, "null"]
           description: >-
             Code from docs/PIPELINE_SPEC.md §6: the failure reason when `status` is `failed`,
             the termination reason when it is `cancelled` or `skipped`; null otherwise.
+        policyDiagnostic:
+          anyOf:
+            - $ref: "#/components/schemas/RulesDiagnostic"
+            - type: "null"
+          description: >-
+            Structured policy failure diagnostic (`RulesDiagnostic`, RULES_FORMAT_SPEC §9) when
+            `status` is `failed` with a `policy_*` `errorCode`; null for all other runs.
         findings:
           type: array
           description: Published findings, ordered by severity.
@@ -1789,6 +2060,15 @@ components:
             - $ref: "#/components/schemas/RunBudget"
             - type: "null"
           description: Null before the first LLM call.
+        dataPurged:
+          type: boolean
+          description: >-
+            True once the retention job has cleared the run's stored diff text and contexts,
+            90 days after `finishedAt` of a run in a terminal state by default
+            (`RUN_DATA_RETENTION_DAYS`). Context payloads with the `summary_only` status stay.
+            `verdict`, `findings`, `severityCounts` and `summaryOnly` stay as they were, and
+            `/diff` still lists the run's files, each with `patch: null`. It does not depend on
+            `summaryOnly` or on the number of files: a cleared run that had no files lists none.
       additionalProperties: false
     FindingView:
       type: object
@@ -1957,7 +2237,8 @@ components:
             `policy.load`, `vcs.fetch_diff`, `context.build`, `context.rag`,
             `llm.repo_conventions`, `llm.call`, `llm.result_cache`, `llm.review_output`,
             `review.finalize`, `review.publish_start`, `github.publish_review`,
-            `gitlab.publish_review`, and `bitbucket.publish_review`. Snapshot runs also write
+            `github.pr_description_badge`, `gitlab.publish_review`, and `bitbucket.publish_review`.
+            Snapshot runs also write
             `review.postprocess`, `llm.verify`, and `context.manifest`. The candidate
             `review.postprocess` precedes verifier `llm.verify`; `review.finalize` precedes T8,
             and `review.publish_start` is the T8 marker. A `context.manifest` step precedes each
@@ -2053,6 +2334,8 @@ components:
             non-null `patch` does not mean the model reviewed the file. Null when no provider
             patch is available for the file (for example a binary or oversized file), in any
             run. `patch` does not tell a summary-only run apart: read `summaryOnly` on the run.
+            Null for every file once the run's diff text has been cleared after the retention
+            period: read `dataPurged` on the run detail.
       additionalProperties: false
     FileSlice:
       type: object
@@ -2256,7 +2539,7 @@ components:
         connections:
           type: array
           items: { $ref: "#/components/schemas/BitbucketConnectionItem" }
-        nextCursor: { type: "null" }
+        nextCursor: { type: [string, "null"] }
       additionalProperties: false
     BitbucketCredentialRotateRequest:
       type: object
@@ -2285,9 +2568,11 @@ components:
         - maxComments
         - reviewEvent
         - branchFilter
+        - skipTitleKeywords
         - severityThreshold
         - installationAvailable
         - ragEnabled
+        - prDescriptionBadge
         - ragIndex
       properties:
         id:
@@ -2329,6 +2614,17 @@ components:
             type: string
             minLength: 1
             maxLength: 255
+        skipTitleKeywords:
+          type: array
+          description: >-
+            Literal substrings matched case-insensitively (`casefold`) against the pull request
+            title to skip auto-review (SD §6.1, #447); `[]`, the default, skips no pull requests.
+            Internal spaces are preserved; leading and trailing whitespace is trimmed on write.
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
         severityThreshold:
           $ref: "#/components/schemas/SeverityThreshold"
         installationAvailable:
@@ -2344,6 +2640,13 @@ components:
             Whether reviews of the repository may use the RAG code index (#145). Like `enabled`,
             the stored preference AND `installationAvailable`; the preference is false by default
             and repository onboarding never turns it on.
+        prDescriptionBadge:
+          type: boolean
+          description: >-
+            Whether a published GitHub review inserts one badge at the start of the pull request
+            description (#455). The stored preference, false by default; onboarding never turns
+            it on. Unlike `ragEnabled` it is not combined with `installationAvailable`. A private
+            repository or one whose visibility is unknown still gets no edit.
         ragIndex:
           $ref: "#/components/schemas/RagIndex"
           readOnly: true
@@ -2382,6 +2685,20 @@ components:
             type: string
             minLength: 1
             maxLength: 255
+        skipTitleKeywords:
+          type: array
+          description: >-
+            Replaces the title-keyword skip list; `[]` clears it. Leading and trailing whitespace
+            is trimmed before checking the 1..100-character length limit; internal spaces are
+            allowed (for example `[skip review]`). Rejected with 422: more than 20 items, an item
+            empty after trimming or longer than 100 characters after trimming, a control/format/line
+            separator character (`Cc`/`Cf`/`Zl`/`Zp`), lone surrogate or backtick, or a casefold
+            duplicate.
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
         severityThreshold:
           $ref: "#/components/schemas/SeverityThreshold"
         ragEnabled:
@@ -2389,6 +2706,11 @@ components:
           description: >-
             Stores the RAG preference; the response's `ragEnabled` is it AND
             `installationAvailable`.
+        prDescriptionBadge:
+          type: boolean
+          description: >-
+            Stores the preference for a badge in the pull request description. The response
+            returns the same stored value.
       additionalProperties: false
     LatestRun:
       type: object
@@ -2629,6 +2951,135 @@ components:
             The offending mask, cut to 80 characters with `...`; backticks become `'` and control
             characters `?`.
       additionalProperties: false
+    RulesSimulationCreate:
+      type: object
+      description: >-
+        Pasted code or a one-file diff and the text that takes the role of `.review/rules.md`.
+      required: [mode, path, content, rulesMd]
+      properties:
+        mode:
+          $ref: "#/components/schemas/RulesSimulationMode"
+        path:
+          type: string
+          description: Repository-relative path of the pasted file; it names the language.
+        content:
+          type: string
+          minLength: 1
+          description: At most 65 536 UTF-8 bytes, checked after parsing (`content_too_large`).
+        rulesMd:
+          type: string
+          description: Empty means the service defaults only.
+      additionalProperties: false
+    RulesSimulationMode:
+      type: string
+      description: "`code`: the file whole, as added; `diff`: a unified diff of that file."
+      enum: [code, diff]
+    RulesSimulation:
+      type: object
+      description: A simulation as stored; the pasted code and rules are never returned.
+      required: [id, repositoryId, mode, path, status, errorCode, createdAt, finishedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        repositoryId:
+          type: string
+          format: uuid
+        mode:
+          $ref: "#/components/schemas/RulesSimulationMode"
+        path:
+          type: string
+        status:
+          type: string
+          description: "`queued` and `running` are active; `succeeded` and `failed` are final."
+          enum: [queued, running, succeeded, failed]
+        errorCode:
+          type: [string, "null"]
+          description: Set only for `failed`; `deadline_exceeded` after 10 minutes.
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: [string, "null"]
+          format: date-time
+      additionalProperties: false
+    RulesSimulationConflict:
+      type: object
+      description: The caller's active simulation, which a new one waits for.
+      required: [detail, id]
+      properties:
+        detail:
+          type: string
+          const: active_simulation_exists
+        id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    RulesSimulationRejection:
+      type: object
+      description: >-
+        An input refused before any model call. `limit` and `actual` are set for
+        `content_too_large`; `diagnostics` holds one entry for `rules_invalid`.
+      required: [detail, limit, actual, diagnostics]
+      properties:
+        detail:
+          type: string
+          enum: [path_invalid, content_invalid, content_too_large, rules_invalid]
+        limit:
+          type: [integer, "null"]
+          minimum: 0
+        actual:
+          type: [integer, "null"]
+          minimum: 0
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/RulesInputDiagnostic"
+      additionalProperties: false
+    RulesInputDiagnostic:
+      type: object
+      description: >-
+        One RULES_FORMAT_SPEC §9 diagnostic of `rulesMd`: `code` is a `policy_*` code, `message`
+        has no location and quotes nothing of the rules, `line` and `column` are 1-based (the
+        column in Unicode scalars) and null when the problem has no position.
+      required: [code, message, line, column, retryable, limit, actual]
+      properties:
+        code:
+          type: string
+          minLength: 1
+        message:
+          type: string
+        line:
+          type: [integer, "null"]
+          minimum: 1
+        column:
+          type: [integer, "null"]
+          minimum: 1
+        retryable:
+          type: boolean
+          description: >-
+            RULES_FORMAT_SPEC §9 `retryable`, as in `RulesDiagnostic`. Always false here: a
+            refused `rulesMd` stays refused until the text changes.
+        limit:
+          type: [integer, "null"]
+          minimum: 0
+        actual:
+          type: [integer, "null"]
+          minimum: 0
+      additionalProperties: false
+    RedactedHTTPValidationError:
+      type: object
+      description: >-
+        A request validation error of a route whose body holds pasted code or secrets: rejected
+        values and context are omitted, and submitted object keys outside the schema are
+        `<unknown field>` in `loc`.
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            $ref: "#/components/schemas/BitbucketValidationError"
+      additionalProperties: false
     RulesStatus:
       description: The last read of `.review/rules.md`, told apart by `status`.
       oneOf:
@@ -2851,7 +3302,9 @@ components:
       additionalProperties: false
     MetricsSummary:
       type: object
-      description: Totals, a zero-filled UTC day series, and workspace daily budgets.
+      description: >-
+        Totals, zero-filled UTC day series from `start.date()` through `end.date()` inclusive,
+        and accessible workspace daily budgets for the current UTC day.
       required: [range, totals, series, workspaces]
       properties:
         range:
@@ -2891,6 +3344,7 @@ components:
         succeededAverageDurationSeconds:
           type: number
           minimum: 0
+          description: Average duration in seconds across succeeded runs in the window; 0 when none.
         tokensIn:
           type: integer
           minimum: 0
@@ -2900,6 +3354,7 @@ components:
         costUsd:
           type: number
           minimum: 0
+          description: Total LLM usage cost in USD summed across visible runs in the window.
       additionalProperties: false
     RunsByStatus:
       type: object
@@ -2929,6 +3384,9 @@ components:
       additionalProperties: false
     PullsByVerdict:
       type: object
+      description: >-
+        Per-pull-request latest terminal run verdict counts within the window, ordered per PR by
+        `finishedAt DESC NULLS LAST, id DESC`.
       required: [blocking, attention, clean, noVerdict]
       properties:
         blocking:
@@ -2963,25 +3421,31 @@ components:
       additionalProperties: false
     MetricsDay:
       type: object
+      description: One zero-filled UTC calendar day bucket in the requested window.
       required: [day, findingsByCategory, runCount, averageDurationSeconds, costUsd]
       properties:
         day:
           type: string
           format: date
+          description: UTC calendar date (`YYYY-MM-DD`).
         findingsByCategory:
           $ref: "#/components/schemas/FindingsByCategory"
         runCount:
           type: integer
           minimum: 0
+          description: Number of visible runs created on this UTC day (all states).
         averageDurationSeconds:
           type: number
           minimum: 0
+          description: Average duration in seconds of succeeded runs created on this UTC day; 0 when none.
         costUsd:
           type: number
           minimum: 0
+          description: Total LLM cost in USD across visible runs created on this UTC day.
       additionalProperties: false
     WorkspaceDailyBudget:
       type: object
+      description: Daily UTC spend and automatic pause status for one accessible workspace.
       required: [name, dailyBudgetUsd, spentTodayUsd, paused]
       properties:
         name:
@@ -2989,9 +3453,26 @@ components:
         dailyBudgetUsd:
           type: number
           minimum: 0
+          description: Configured daily UTC spend limit in USD; 0 means unlimited.
         spentTodayUsd:
           type: number
           minimum: 0
+          description: >-
+            Recorded LLM spend in USD across all `usage_events` of this accessible workspace
+            since `00:00:00Z` today, regardless of `repo` filter or per-repository visibility.
         paused:
           type: boolean
+          description: >-
+            True when `dailyBudgetUsd > 0` and remaining budget `dailyBudgetUsd - spentTodayUsd`
+            is strictly below `0.50` USD.
       additionalProperties: false
+    DeleteWorkspaceRequest:
+      type: object
+      required: [confirmation_name]
+      additionalProperties: false
+      properties:
+        confirmation_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Exact name of the workspace to confirm permanent deletion.

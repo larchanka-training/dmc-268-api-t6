@@ -17,6 +17,7 @@ from app.modules.reviews.application.bitbucket_status import (
     update_bitbucket_status,
 )
 from app.modules.reviews.application.check_runs import CheckRunGateway, RunProviderCheckpoint
+from app.modules.reviews.application.diff_map import VcsProviderName
 from app.modules.reviews.application.handle_review_run import (
     CheckRunReports,
     update_check_run,
@@ -32,6 +33,10 @@ _LOGGER = logging.getLogger(__name__)
 # Three in-process retries after the first try (§3): pauses 2 s, 8 s, 30 s.
 PUBLISH_RETRY_PAUSES = (timedelta(seconds=2), timedelta(seconds=8), timedelta(seconds=30))
 MAX_RETRY_AFTER = timedelta(seconds=60)
+# The GitHub publication trace is a contract: check_run_report reads the event back (§7).
+GITHUB_PUBLISH_TOOL = "github.publish_review"
+TRACE_REVIEW_EVENT = "review_event"
+TRACE_GITHUB_REVIEW_ID = "github_review_id"
 
 
 @dataclass(frozen=True)
@@ -222,6 +227,12 @@ class BitbucketPublicationResources(Protocol):
     ) -> AbstractAsyncContextManager[BitbucketPublicationGateway]: ...
 
 
+class PullRequestDescriptionBadge(Protocol):
+    """Best-effort edit of the pull request description after the review is published."""
+
+    async def execute(self, run_id: UUID) -> None: ...
+
+
 class ReviewPublicationStore(CheckRunReports, Protocol):
     async def finish(
         self,
@@ -283,7 +294,7 @@ def publication_route(provider: str, project_id: int) -> PublicationRoute | None
     if provider == "github":
         return PublicationRoute(
             gitlab=False,
-            tool="github.publish_review",
+            tool=GITHUB_PUBLISH_TOOL,
             error_prefix="github",
             writes_check_run=True,
             project_id=None,
@@ -306,11 +317,11 @@ def _moved_to_body_finding_ids(
     posted_inline: frozenset[UUID] | None,
 ) -> tuple[UUID, ...]:
     """Merge coordinate fallback with provider-reported inline markers (redelivery)."""
-    moved: set[UUID] = set(fallback_moved)
+    moved: dict[UUID, None] = dict.fromkeys(fallback_moved)
     if posted_inline is not None:
         for item in context_findings:
-            if item.finding_id is not None and item.finding_id not in posted_inline:
-                moved.add(item.finding_id)
+            if item.finding_id not in posted_inline:
+                moved[item.finding_id] = None
     return tuple(moved)
 
 
@@ -340,6 +351,7 @@ class PublishRunReview:
         gitlab_publications: GitLabPublicationResources | None = None,
         bitbucket_publications: BitbucketPublicationResources | None = None,
         bitbucket_statuses: BitbucketStatusGateway | None = None,
+        pr_badges: PullRequestDescriptionBadge | None = None,
     ) -> None:
         if gitlab_reviews is not None and gitlab_publications is not None:
             raise ValueError("Configure exactly one GitLab publication gateway")
@@ -354,6 +366,7 @@ class PublishRunReview:
         self._run_url = run_url
         self._sleep = sleep
         self._now = now
+        self._pr_badges = pr_badges
 
     async def execute(self, pointer: ReviewPublishPointer) -> None:
         async with self._uow_factory() as uow:
@@ -369,9 +382,9 @@ class PublishRunReview:
             else context.provider
         )
         installed = (
-            persisted_provider == "gitlab"
+            persisted_provider == VcsProviderName.GITLAB
             and self._gitlab_publications is not None
-            or persisted_provider == "bitbucket"
+            or persisted_provider == VcsProviderName.BITBUCKET
             and self._bitbucket_publications is not None
         )
         expected = context if installed else None
@@ -529,9 +542,7 @@ class PublishRunReview:
             if error.kind == "coordinates" and not coordinate_fallback_done:
                 coordinate_fallback_done = True
                 remaining = submission.findings if error.unposted is None else error.unposted
-                moved_to_body_finding_ids = tuple(
-                    finding_id for item in remaining if (finding_id := item.finding_id) is not None
-                )
+                moved_to_body_finding_ids = tuple(item.finding_id for item in remaining)
                 submission = replace(
                     submission,
                     body=move_inline_to_body(submission.body, remaining),
@@ -603,6 +614,20 @@ class PublishRunReview:
             await update_bitbucket_status(
                 self._bitbucket_statuses, pointer.run_id, self._run_url(pointer.run_id)
             )
+        if completed == "succeeded" and route.tool == GITHUB_PUBLISH_TOOL:
+            await self._insert_pr_description_badge(pointer.run_id)
+
+    async def _insert_pr_description_badge(self, run_id: UUID) -> None:
+        """The review is already stored. A badge failure must not change that outcome."""
+        badge = self._pr_badges
+        if badge is None:
+            return
+        try:
+            await badge.execute(run_id)
+        except Exception:
+            _LOGGER.exception(
+                "Pull request description badge failed after publication run_id=%s", run_id
+            )
 
     def _gateway_ready(self, run_id: UUID, route: PublicationRoute) -> bool:
         if route.bitbucket:
@@ -637,7 +662,7 @@ class PublishRunReview:
         request = {
             "head_sha": submission.commit_sha,
             "findings_hash": submission.findings_hash,
-            "review_event": submission.event,
+            TRACE_REVIEW_EVENT: submission.event,
             "inline_count": len(submission.findings),
             "try": try_no,
         }
@@ -672,7 +697,7 @@ class PublishRunReview:
             else:
                 assert self._reviews is not None
                 result = await self._reviews.submit_review(submission, checkpoint=checkpoint)
-                response = {"github_review_id": result.review_id}
+                response = {TRACE_GITHUB_REVIEW_ID: result.review_id}
         except PublishError as exc:
             result = exc
             response = {"error": {"http_status": exc.http_status, "message": str(exc)[:1000]}}
@@ -709,6 +734,6 @@ class PublishRunReview:
         if (
             finished
             and expected_publication is not None
-            and expected_publication.provider == "bitbucket"
+            and expected_publication.provider == VcsProviderName.BITBUCKET
         ):
             await update_bitbucket_status(self._bitbucket_statuses, run_id, self._run_url(run_id))

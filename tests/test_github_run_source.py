@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any, cast
 from uuid import uuid4
 
@@ -13,15 +14,18 @@ import pytest
 from app.modules.integrations.webhooks.infrastructure.github_installation_tree_provider import (
     StaticGitHubInstallationAccessTokenProvider,
 )
+from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.conventions import RepositoryFile
-from app.modules.reviews.application.vcs_diff import VcsMetadataProvider
+from app.modules.reviews.application.run_failures import RunFailure
+from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsMetadataProvider
 from app.modules.reviews.infrastructure.github_run_source import GitHubRunSource
 from tests.github_run_source_fakes import BASE, HEAD, LOCATOR, Blobs, Runs
+from tests.github_vcs_payload_fakes import _pull_payload
 
 
-def _source(tree: dict[str, Any], blobs: Blobs) -> GitHubRunSource:
+def _source(tree: dict[str, Any], blobs: Blobs, *, revision: str = HEAD) -> GitHubRunSource:
     def github(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == f"/repos/octo/repo/git/trees/{HEAD}"
+        assert request.url.path == f"/repos/octo/repo/git/trees/{revision}"
         return httpx.Response(200, json=tree)
 
     return GitHubRunSource(
@@ -37,6 +41,18 @@ def _source(tree: dict[str, Any], blobs: Blobs) -> GitHubRunSource:
 
 def _blob(path: str, sha: str, size: int = 10) -> dict[str, Any]:
     return {"path": path, "sha": sha, "type": "blob", "size": size}
+
+
+class _FailingBlobs(Blobs):
+    def __init__(self, failure: RunFailure) -> None:
+        super().__init__()
+        self.failure = failure
+
+    async def get_blob(
+        self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
+    ) -> bytes:
+        await checkpoint()
+        raise self.failure
 
 
 def test_truncated_tree_keeps_the_returned_part_and_warns(
@@ -80,6 +96,68 @@ def test_unreadable_or_binary_context_files_are_skipped_with_a_warning(
     assert "Skipping context file lost.py" in caplog.text
 
 
+def test_rate_limited_context_blob_stops_fetch_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    requested: list[str] = []
+
+    class LimitedBlobs(Blobs):
+        async def get_blob(
+            self, locator: PullRequestLocator, sha: str, *, checkpoint: RunProviderCheckpoint
+        ) -> bytes:
+            requested.append(sha)
+            if sha == "2" * 40:
+                raise RunFailure("diff_fetch_failed", retry_after=None, rate_limited=True)
+            return await super().get_blob(locator, sha, checkpoint=checkpoint)
+
+    tree = {
+        "tree": [
+            _blob("ok.py", "1" * 40),
+            _blob("limited.py", "2" * 40),
+            _blob("after.py", "3" * 40),
+        ]
+    }
+    source = _source(tree, LimitedBlobs({"1" * 40: b"print(1)\n", "3" * 40: b"print(3)\n"}))
+
+    async def scenario() -> tuple[RepositoryFile, ...]:
+        await source.fetch_tree(uuid4())
+        return await source.fetch_files(uuid4(), ("ok.py", "limited.py", "after.py"))
+
+    with caplog.at_level(logging.WARNING):
+        files = asyncio.run(scenario())
+
+    assert files == (RepositoryFile(path="ok.py", size=9, content="print(1)\n"),)
+    assert requested == ["1" * 40, "2" * 40]
+    assert "Stopping context file fetch after rate limit at limited.py" in caplog.text
+
+
+def test_non_rate_limited_run_failure_in_context_blob_propagates() -> None:
+    failure = RunFailure("deadline_exceeded")
+    source = _source({"tree": [_blob("code.py", "1" * 40)]}, _FailingBlobs(failure))
+
+    async def scenario() -> None:
+        await source.fetch_tree(uuid4())
+        await source.fetch_files(uuid4(), ("code.py",))
+
+    with pytest.raises(RunFailure) as caught:
+        asyncio.run(scenario())
+
+    assert caught.value is failure
+
+
+def test_rate_limited_agents_md_blob_propagates() -> None:
+    failure = RunFailure("diff_fetch_failed", retry_after=timedelta(seconds=60), rate_limited=True)
+    source = _source(
+        {"tree": [_blob("AGENTS.md", "2" * 40)]}, _FailingBlobs(failure), revision=BASE
+    )
+
+    with pytest.raises(RunFailure) as caught:
+        asyncio.run(source.fetch_agents_md(uuid4()))
+
+    assert caught.value is failure
+    assert caught.value.retry_after == timedelta(seconds=60)
+
+
 def test_conventions_tree_and_files_come_from_the_base_revision_when_asked() -> None:
     requested: list[str] = []
 
@@ -117,48 +195,46 @@ def test_conventions_tree_and_files_come_from_the_base_revision_when_asked() -> 
 
 def test_get_pull_request_meta_makes_zero_compare_requests() -> None:
     calls: list[str] = []
+    compare_calls: list[str] = []
 
     def github(request: httpx.Request) -> httpx.Response:
         calls.append(request.url.path)
-        if "/commits" in request.url.path:
-            return httpx.Response(200, json=[{"commit": {"message": "commit msg"}}])
         if "/compare" in request.url.path:
-            raise AssertionError("unexpected /compare request!")
+            compare_calls.append(request.url.path)
+            return httpx.Response(200, json={"merge_base_commit": {"sha": "c" * 40}})
+        if request.url.path.endswith("/commits"):
+            return httpx.Response(200, json=[{"commit": {"message": "commit msg"}}])
+        if request.url.path.endswith("/pulls/7"):
+            return httpx.Response(200, json=_pull_payload(changed_files=1, head_sha=HEAD))
         return httpx.Response(200, json={})
 
-    from app.modules.reviews.application.prompt_builder import PullRequestMeta
-    from app.modules.reviews.application.vcs_diff import VcsPullRequest
+    from app.modules.reviews.infrastructure.github_vcs import HttpGitHubVcsProvider
+    from app.modules.reviews.infrastructure.vcs_failures import ClassifiedVcsProvider
 
-    class FakeVcs:
-        async def get_pull_request(
-            self, locator: object, *, checkpoint: object = None
-        ) -> VcsPullRequest:
-            return VcsPullRequest(
-                locator=LOCATOR,
-                head_sha=HEAD,
-                base_sha=BASE,
-                meta=PullRequestMeta(
-                    "Title", None, "octo", "feature", "main", (), 1, 1, 0, False, False
-                ),
-            )
+    tokens = StaticGitHubInstallationAccessTokenProvider("token")
 
-        async def get_commit_messages(
-            self, locator: object, *, checkpoint: object = None
-        ) -> object:
-            from app.modules.reviews.application.vcs_diff import CommitMessagePrefix
-
-            return CommitMessagePrefix(("commit msg",), False)
-
-    source = GitHubRunSource(
-        client=httpx.AsyncClient(
+    async def scenario() -> httpx.AsyncClient:
+        async with httpx.AsyncClient(
             base_url="https://api.github.test", transport=httpx.MockTransport(github)
-        ),
-        token_provider=StaticGitHubInstallationAccessTokenProvider("token"),
-        vcs=cast(VcsMetadataProvider, FakeVcs()),
-        runs=Runs(),
-        run_id=uuid4(),
-    )
-    meta = asyncio.run(source.get_pull_request_meta(uuid4()))
-    assert meta is not None
-    assert not any("/compare" in call for call in calls)
-    assert meta.diff_old_sha is None
+        ) as client:
+            vcs = ClassifiedVcsProvider(HttpGitHubVcsProvider(client=client, token_provider=tokens))
+            source = GitHubRunSource(
+                client=client,
+                token_provider=tokens,
+                vcs=vcs,
+                runs=Runs(),
+                run_id=uuid4(),
+            )
+            meta = await source.get_pull_request_meta(uuid4())
+            assert meta is not None
+            assert LOCATOR.repository_full_name == "octo/repo"
+            assert meta.title == "Fix parser"
+            assert meta.commit_messages == ("commit msg",)
+            assert meta.diff_old_sha is None
+            return client
+
+    client = asyncio.run(scenario())
+    assert client.is_closed
+    assert "/repos/octo/repo/pulls/7" in calls
+    assert "/repos/octo/repo/pulls/7/commits" in calls
+    assert compare_calls == []

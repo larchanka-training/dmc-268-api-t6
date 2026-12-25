@@ -9,7 +9,9 @@ fit, a manifest per call, the review citing the diff and the L3 excerpt, the ver
 that excerpt, ``llm.verify`` and the publication input. A v3 run in the same composition
 stays on the legacy path. A retried v4 attempt keeps the snapshot and every pinned prompt
 while newer rows go live, and a provider failure after a model call sends the review to the
-fallback on a manifest row of its own. The v4 prompt shows no retrieved section. A run bound
+fallback on a manifest row of its own. A v4 or v5 run publishes with the threshold and cap
+the Repository had when the run was created, on its first attempt and on a retry, though the
+Repository changes both in between (#387). The v4 prompt shows no retrieved section. A run bound
 to the packaged ``review.system.v5.md`` (#144) always shows one: empty with RAG off; with a
 ready graph index the review shows and records the caller of the changed function, the
 verifier shows it again with the same index commit, and a retry before the accepted answer
@@ -30,9 +32,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -40,7 +41,6 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -71,9 +71,9 @@ from app.worker import (
 from tests.code_index_postgres import C1, C2, _build, _enable, _Index
 from tests.github_vcs_payload_fakes import _pull_payload
 from tests.llm_gateway_fakes import FALLBACK, PRIMARY, completion
-from tests.portal_postgres import REPO_A, REPO_B, Env, portal_schema
+from tests.portal_postgres import REPO_A, REPO_B, Env
 from tests.prompt_assets_fakes import _live_assets, _packaged, _seed, _up_to
-from tests.publication_settings_postgres import _insert, _ready
+from tests.publication_settings_postgres import _insert, _ready, _settings
 from tests.rag_review_context_fakes import (
     _GREET_PATCH,
     _MODELS,
@@ -132,15 +132,6 @@ _EVIDENCE = [{"block_id": file_block_id(_PATH), "start_line": _ADDED_LINE, "end_
 _ROTATED = "---\nkey: review.conventions\nversion: 99\n---\nA rotated conventions prompt.\n"
 _ROTATED_REVIEW = "---\nkey: review.system\nversion: 98\n---\nA rotated review prompt.\n"
 _ROTATED_VERIFIER = "---\nkey: review.verifier\nversion: 97\n---\nA rotated verifier prompt.\n"
-
-
-@pytest.fixture
-def env() -> Iterator[Env]:
-    url = os.environ.get("TEST_DATABASE_URL")
-    if url is None:
-        pytest.skip("set TEST_DATABASE_URL to run the snapshot path end to end")
-    with portal_schema(url, None) as schema:
-        yield schema
 
 
 @dataclass
@@ -414,6 +405,7 @@ async def _scenario(
     verifier_kinds: tuple[str, ...] = ("verifier",),
     files: tuple[dict[str, Any], ...] | None = None,
     redeliveries: int = 0,
+    settings: tuple[tuple[str, int], ...] = (),
     on_review: Callable[[UUID], None] | None = None,
     prior_attempts: int = 0,
     checkpoint_retry: bool = False,
@@ -429,9 +421,18 @@ async def _scenario(
     the composition; ``review_kind`` and ``verifier_kinds``: how the review and the verifier
     calls answer; ``files``: the changed files GitHub lists, the service and its test when
     ``None``; ``redeliveries``: how many more times the worker takes the run once it is due
-    again."""
+    again; ``settings``: the Repository's publication pair (threshold, cap) before the run is
+    created, then one before each time the worker takes the run."""
+    pairs = iter(settings)
+
+    async def next_pair() -> None:
+        pair = next(pairs, None)
+        if pair is not None:
+            await _settings(factory, *pair)
+
     await _ready(factory)
     await _seed(factory, _live_assets() if seeded_after is None else _up_to(_packaged(), version))
+    await next_pair()
     async with factory.begin() as session:
         run_id = await _insert(session)
         if prior_attempts:
@@ -546,6 +547,7 @@ async def _scenario(
             gateway=build_gateway(llm, llm_client, factory),
             attempt_deadline=timedelta(minutes=10),
         )
+        await next_pair()
         outcomes.append(await process.handle_run.execute(run_id))
         if retry or checkpoint_retry:
             if checkpoint_retry:
@@ -595,10 +597,12 @@ async def _scenario(
                             },
                         )
                 await _make_due(session, run_id)
+            await next_pair()
             outcomes.append(await process.handle_run.execute(run_id))
         for _ in range(redeliveries):
             async with factory.begin() as session:
                 await _make_due(session, run_id)
+            await next_pair()
             outcomes.append(await process.handle_run.execute(run_id))
     actions: dict[str, list[tuple[Any, Any]]] = {}
     tools: list[str] = []
@@ -711,6 +715,7 @@ def _observe(
     verifier_kinds: tuple[str, ...] = ("verifier",),
     files: tuple[dict[str, Any], ...] | None = None,
     redeliveries: int = 0,
+    settings: tuple[tuple[str, int], ...] = (),
     on_review: Callable[[UUID], None] | None = None,
     prior_attempts: int = 0,
     checkpoint_retry: bool = False,
@@ -760,6 +765,7 @@ def _observe(
                 verifier_kinds=verifier_kinds,
                 files=files,
                 redeliveries=redeliveries,
+                settings=settings,
                 on_review=on_review,
                 prior_attempts=prior_attempts,
                 checkpoint_retry=checkpoint_retry,

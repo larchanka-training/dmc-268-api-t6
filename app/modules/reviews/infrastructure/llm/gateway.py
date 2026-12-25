@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
 from xml.sax.saxutils import escape
 
+from app.common.domain.run_enums import RunStatus
 from app.modules.reviews.application.llm import (
     EngineName,
     FxProvenance,
@@ -77,6 +78,7 @@ from app.modules.reviews.application.review_result_cache import (
     ReviewResultModel,
     ReviewResultOperation,
     ReviewResultSource,
+    ReviewResultSourceState,
     review_result_cache_key,
     review_result_entry,
     stored_review_result,
@@ -302,6 +304,7 @@ class LlmGateway:
         fx_provider: FxQuoteProvider | None = None,
         manifest_store: ManifestStore | None = None,
         result_cache: ReviewResultCache | None = None,
+        source_run_state: ReviewResultSourceState | None = None,
     ) -> None:
         self._settings = settings
         self._checkpoint = checkpoint
@@ -318,6 +321,9 @@ class LlmGateway:
         self._manifests = manifest_store
         # Accepted review and verifier answers. None leaves every call on the provider.
         self._result_cache = result_cache
+        # Wired alongside result_cache by build_gateway (#628); direct callers may pass None
+        # only when testing hit/miss paths without run-status rejection.
+        self._source_run_state = source_run_state
         # run_id -> calls of its current attempt; conventions and review share it.
         self._attempts: OrderedDict[UUID, _AttemptCalls] = OrderedDict()
 
@@ -360,12 +366,11 @@ class LlmGateway:
         )
         state = _AttemptState()
         attempt = self._attempt_calls(context)
-        # One cancellation check, then the result cache, before budget, FX, a call slot,
-        # the manifest, or the provider. A hit must not be refused for a call that will
-        # not happen.
-        await self._checkpoint(context)
         cache_key = self._review_result_key(task, context, primary)
         if cache_key is not None:
+            # One cancellation check before the result cache, before budget, FX, a call
+            # slot, the manifest, or the provider; uncached paths run it inside _call.
+            await self._checkpoint(context)
             cached = await self._cached_review_result(task, context, primary, cache_key)
             if cached is not None:
                 return cached
@@ -601,10 +606,11 @@ class LlmGateway:
         """A re-validated hit, or None when the entry cannot be used."""
         assert self._result_cache is not None
         try:
-            stored = await self._result_cache.get(cache_key)
+            stored = await self._result_cache.get(cache_key, run_id=context.run_id)
         except Exception as error:
             logger.warning(
-                "review result cache get failed error_type=%s",
+                "review result cache get failed run_id=%s error_type=%s",
+                context.run_id,
                 type(error).__name__,
                 extra={"run_id": str(context.run_id), "operation": task.operation},
             )
@@ -616,6 +622,8 @@ class LlmGateway:
             self._reject_cached_entry(context, task, "envelope")
             return None
         answer, source = unpacked
+        if not await self._source_run_allows_hit(task, context, source):
+            return None
         try:
             validated = task.validate(json.dumps(answer, ensure_ascii=False))
         except Exception as error:
@@ -649,6 +657,45 @@ class LlmGateway:
             accepted_manifest=task.base_manifest,
             accepted_manifest_id=source.manifest_id,
         )
+
+    async def _source_run_allows_hit(
+        self,
+        task: StructuredTask,
+        context: RunCallContext,
+        source: ReviewResultSource,
+    ) -> bool:
+        """Reject cached hits when source run status is ``failed``, missing, or unreadable."""
+        if self._source_run_state is None:
+            return True
+        base_extra = {
+            "run_id": str(context.run_id),
+            "source_run_id": str(source.run_id),
+            "operation": task.operation,
+        }
+        try:
+            source_state = await self._source_run_state(source.run_id)
+        except Exception as error:
+            error_type = type(error).__name__
+            logger.warning(
+                "review result cache source state unavailable "
+                "run_id=%s source_run_id=%s error_type=%s",
+                context.run_id,
+                source.run_id,
+                error_type,
+                extra={**base_extra, "error_type": error_type},
+            )
+            return False
+        if source_state is None or source_state == RunStatus.FAILED:
+            logger.warning(
+                "review result cache hit rejected by source run state "
+                "run_id=%s source_run_id=%s source_state=%s",
+                context.run_id,
+                source.run_id,
+                source_state,
+                extra={**base_extra, "source_state": source_state},
+            )
+            return False
+        return True
 
     def _cached_answer_passes_manifest(
         self,
@@ -702,12 +749,14 @@ class LlmGateway:
                     cast(dict[str, Any], output),
                     ReviewResultSource(run_id=run_id, call_id=call_id, manifest_id=manifest_id),
                 ),
+                run_id=run_id,
             )
         except Exception as error:
             logger.warning(
-                "review result cache set failed error_type=%s",
+                "review result cache set failed run_id=%s error_type=%s",
+                run_id,
                 type(error).__name__,
-                extra={"error_type": type(error).__name__},
+                extra={"run_id": str(run_id), "error_type": type(error).__name__},
             )
 
     def _attempt_calls(self, context: RunCallContext) -> _AttemptCalls:

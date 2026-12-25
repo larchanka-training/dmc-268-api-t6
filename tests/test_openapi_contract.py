@@ -268,6 +268,8 @@ REPOSITORY = RepositorySettings(
     installation_available=True,
     rag_enabled=False,
     rag_index=RagIndex(RagIndexStatus.DISABLED, None, None, 0, 0, None),
+    pr_description_badge=False,
+    skip_title_keywords=(),
 )
 
 
@@ -834,6 +836,72 @@ def _contract_mismatches(
     return mismatches
 
 
+# The API already returns these fields (#455, #204, #447). ui main's Zod schema, and therefore the
+# honest snapshot at UI_CONTRACT_COMMIT, does not. The mirror compares the rest. When a UI
+# commit adds the field, regenerate the snapshot and delete the name here.
+_API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
+    "Repository": frozenset({"prDescriptionBadge", "skipTitleKeywords"}),
+    "RepositoryUpdate": frozenset({"prDescriptionBadge", "skipTitleKeywords"}),
+    "RunSession": frozenset({"policyDiagnostic"}),
+    "RunDetail": frozenset({"policyDiagnostic"}),
+}
+
+
+# The API already accepts these enum values (#463). ui main's Zod snapshot at UI_CONTRACT_COMMIT
+# does not yet; regenerate the snapshot after ui#244 merges and delete the value here.
+_API_ENUM_VALUES_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
+    "ReviewEvent": frozenset({"APPROVE"}),
+}
+
+
+def _spec_shared_with_the_ui_snapshot(component: str, schema: Mapping[str, Any]) -> dict[str, Any]:
+    pending = _API_FIELDS_BEFORE_UI_SNAPSHOT.get(component, frozenset())
+    pending_enum = _API_ENUM_VALUES_BEFORE_UI_SNAPSHOT.get(component, frozenset())
+    copied = copy.deepcopy(dict(schema))
+    if pending:
+        properties = copied.get("properties")
+        if isinstance(properties, dict):
+            for name in pending:
+                properties.pop(name, None)
+        required = copied.get("required")
+        if isinstance(required, list):
+            copied["required"] = [name for name in required if name not in pending]
+    if pending_enum and isinstance(copied.get("enum"), list):
+        copied["enum"] = [item for item in copied["enum"] if item not in pending_enum]
+    return copied
+
+
+def test_review_event_approve_is_not_in_the_ui_snapshot_yet() -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    assert "APPROVE" in spec["ReviewEvent"]["enum"]
+    for zod_name in ("repository", "repositoryUpdate"):
+        assert "APPROVE" not in zod[zod_name]["properties"]["reviewEvent"]["enum"]
+
+
+@pytest.mark.parametrize("field_name", ("prDescriptionBadge", "skipTitleKeywords"))
+def test_api_fields_before_ui_snapshot_are_not_in_the_ui_snapshot_yet(field_name: str) -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    for component, zod_name in (
+        ("Repository", "repository"),
+        ("RepositoryUpdate", "repositoryUpdate"),
+    ):
+        assert field_name in spec[component]["properties"]
+        assert field_name not in zod[zod_name]["properties"]
+
+
+def test_policy_diagnostic_is_not_in_the_ui_snapshot_yet() -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    for component, zod_name in (
+        ("RunSession", "runSession"),
+        ("RunDetail", "runDetail"),
+    ):
+        assert "policyDiagnostic" in spec[component]["properties"]
+        assert "policyDiagnostic" not in zod[zod_name]["properties"]
+
+
 def test_ui_zod_snapshot_covers_the_shared_dtos() -> None:
     assert _generated_schemas().keys() == UI_ZOD_COMPONENTS.keys()
     assert len(UI_ZOD_COMPONENTS) >= 12
@@ -850,9 +918,15 @@ def test_contract_mirror_distinguishes_null_only_from_nullable_string() -> None:
 @pytest.mark.parametrize(("zod_name", "component"), UI_ZOD_COMPONENTS.items())
 def test_component_schemas_mirror_the_ui_zod_contract(zod_name: str, component: str) -> None:
     components = _components()
+    shared_components = {
+        name: _spec_shared_with_the_ui_snapshot(name, schema) for name, schema in components.items()
+    }
 
     mismatches = _contract_mismatches(
-        components[component], _generated_schemas()[zod_name], components, component
+        shared_components[component],
+        _generated_schemas()[zod_name],
+        shared_components,
+        component,
     )
 
     assert mismatches == []
@@ -986,7 +1060,10 @@ def test_contract_mirror_catches_a_corrupted_spec(
     zod_name = next(name for name, parent in UI_ZOD_COMPONENTS.items() if parent == root)
 
     mismatches = _contract_mismatches(
-        components[root], _generated_schemas()[zod_name], components, root
+        _spec_shared_with_the_ui_snapshot(root, components[root]),
+        _generated_schemas()[zod_name],
+        components,
+        root,
     )
 
     assert any(mismatch.startswith(f"{path}:") for mismatch in mismatches), mismatches
@@ -1143,13 +1220,14 @@ def test_repository_update_validates_and_returns_the_repository_schema(client: T
     url = f"/api/repos/{REPOSITORY_ID}"
     updated = client.patch(url, json={"waitForCi": "never", "maxComments": 3})
     review_event = client.patch(url, json={"reviewEvent": "REQUEST_CHANGES"})
+    approve_event = client.patch(url, json={"reviewEvent": "APPROVE"})
     invalid = [
         client.patch(url, json=body)
         for body in (
             {"maxComments": 0},
             {"maxComments": 11},
             {"waitForCi": "sometimes"},
-            {"reviewEvent": "APPROVE"},
+            {"reviewEvent": "MERGE"},
             {"name": "renamed"},
             {"enabled": None},
             {},
@@ -1162,7 +1240,10 @@ def test_repository_update_validates_and_returns_the_repository_schema(client: T
     assert updated.status_code == 200
     assert (updated.json()["waitForCi"], updated.json()["maxComments"]) == ("never", 3)
     assert review_event.json()["reviewEvent"] == "REQUEST_CHANGES"
+    assert approve_event.status_code == 200
+    assert approve_event.json()["reviewEvent"] == "APPROVE"
     _validator_for("patch", "/api/repos/{repo_id}", "200").validate(updated.json())
+    _validator_for("patch", "/api/repos/{repo_id}", "200").validate(approve_event.json())
     assert [response.status_code for response in invalid] == [422] * 8
     assert missing.status_code == 404
 
@@ -1255,8 +1336,17 @@ def test_published_rag_index_validates_against_the_spec_and_the_ui_zod_schema(
         "symbolCount": 340,
         "lastErrorCode": "github_rate_limited",
     }
-    _validator_for("get", "/api/repos/{repo_id}", "200").validate(response.json())
-    Draft202012Validator(_generated_schemas()["repository"]).validate(response.json())
+    body = response.json()
+    _validator_for("get", "/api/repos/{repo_id}", "200").validate(body)
+    # The UI snapshot does not know prDescriptionBadge or skipTitleKeywords yet.
+    assert isinstance(body["prDescriptionBadge"], bool)
+    assert body["skipTitleKeywords"] == []
+    ui_body = {
+        key: value
+        for key, value in body.items()
+        if key not in {"prDescriptionBadge", "skipTitleKeywords"}
+    }
+    Draft202012Validator(_generated_schemas()["repository"]).validate(ui_body)
 
 
 @pytest.mark.parametrize(
@@ -1304,6 +1394,7 @@ def test_browser_contract_documents_auth_configuration_and_provider_failures() -
                 # Static public reads need no auth configuration.
                 if method in HTTP_METHODS and path not in {
                     "/api/badges/github/{owner}/{repo}.svg",
+                    "/api/badges/github/{owner}/{repo}/pulls/{number}.svg",
                     "/api/agent/instructions",
                 }:
                     assert "503" in operation["responses"], (method, path)

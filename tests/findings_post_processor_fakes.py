@@ -60,6 +60,11 @@ def _diff_map_from_vcs(*files: VcsFile) -> DiffMap:
     )
 
 
+def _empty_diff_map() -> DiffMap:
+    """Build an empty ``DiffMap`` fixture."""
+    return _diff_map_from_vcs()
+
+
 def finding(**overrides: object) -> dict[str, object]:
     value: dict[str, object] = {
         "path": "app/example.py",

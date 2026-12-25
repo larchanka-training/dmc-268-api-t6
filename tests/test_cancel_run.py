@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -15,7 +16,7 @@ from app.modules.reviews.application.cancel_run import (
     CancelRunRepository,
 )
 from app.modules.reviews.application.get_run import RunReview
-from app.modules.reviews.application.list_runs import RunListItem
+from app.modules.reviews.application.list_runs import RunListItem, RunUsage
 from tests.portal_test_client import authenticated_test_client as TestClient
 from tests.test_runs_api import empty_review
 
@@ -100,6 +101,8 @@ def make_item(value: int, status: RunStatus) -> RunListItem:
         head_sha="a" * 40,
         created_at=created_at,
         trigger="webhook",
+        usage=RunUsage(tokens_in=0, tokens_out=0, cost_usd=Decimal(0)),
+        triggered_by=None,
     )
 
 

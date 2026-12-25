@@ -214,7 +214,8 @@ repair и затем fallback, а не собственные ретраи би�
 относятся к тому же классу `llm_context_overflow`. Известные ограничения оценки: она не
 учитывает размер `response_format` и занижает CJK-текст примерно в 2,25 раза — страховка в
 обоих случаях та же, ответ провайдера о длине контекста. Если провайдер не прислал `usage`,
-в учёт идёт та же оценка, а не ноль.
+в учёт идёт та же оценка, а не ноль. При возникновении `llm_context_overflow` на стадии
+ревью прогон деградирует в `succeeded` по контракту PIPELINE_SPEC §2 (Refs #461).
 
 **Лимит вызовов на попытку.** Шлюз — один объект на процесс; счётчик вызовов ведётся на
 `(run_id, attempt)` и общий для `GatewayConventionsModel` и `GatewayReviewModel`, поэтому
@@ -385,9 +386,13 @@ docker compose up -d worker        # сервис worker в docker-compose.yml
 `GITHUB_APP_PRIVATE_KEY` необязательны: без них процесс стартует, пишет предупреждение,
 а sweep «2 мин без CI», публикация в GitHub (ревью и check-run), consumer `index.repo`
 и сверка индекса с HEAD выключены; без consumer выключена и рассылка пробуждений индекса.
-`GITLAB_TOKEN` и `GITLAB_BASE_URL` (#97) включают публикацию discussions: без токена GitLab-прогон
-остаётся в `publishing` и HTTP к GitLab нет; `GITLAB_BASE_URL` — корень инстанса, код добавляет
-`/api/v4`, по умолчанию `https://gitlab.com`. `WORKER_ID`
+Публикацию discussions GitLab включает настроенный runtime (`GITLAB_CREDENTIAL_KEYS`,
+`GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`): токен — сохранённый credential
+connection, origin HTTP — его `instance_origin`, код добавляет `/api/v4`. Без runtime
+шлюз публикаций не собирается, GitLab-прогон остаётся в `publishing` и HTTP к GitLab
+нет. Отзыв connection переводит queued, running и publishing в `cancelled` с
+`installation_revoked` и стирает сохранённый токен; публикация при неактивном origin
+завершается `cancelled` / `installation_unavailable` без нового HTTP. `WORKER_ID`
 (по умолчанию `hostname:pid`) пишется в `runs.worker_id`, `PORTAL_URL` даёт ссылку на
 прогон в check-run. Некорректный непустой `PORTAL_URL` не даёт worker стартовать;
 [проверка и восстановление](SECRETS.md#portal_url) описаны в операторской документации.
@@ -411,7 +416,7 @@ docker compose up -d worker        # сервис worker в docker-compose.yml
 | consumer `review.run.fast` (prefetch 1) | RunGuard, claim по lease, попытка под watchdog, retry и DLQ | [HandleReviewRun](../app/modules/reviews/application/handle_review_run.py) |
 | consumer `review.publish` (prefetch 1) | T14–T16: `github.publish_review`, `gitlab.publish_review` или `bitbucket.publish_review` (#333); check-run только для GitHub, Bitbucket commit status обслуживается отдельно | [PublishRunReview](../app/modules/reviews/application/publish_run_review.py) |
 | consumer `index.repo` (prefetch 1, #142) | задание графа RAG: claim lease, HEAD default branch, архив, публикация; retry и DLQ по исходу (SD §7.4). Свой `SubprocessSourceParser` и HTTP-клиент; для GitHub нужен GitHub App, для Bitbucket Cloud — keyring и snapshot source. Consumer запускается, если настроен хотя бы один из этих провайдеров | [BuildRepositoryIndex](../app/modules/code_index/application/build_index.py) |
-| лидер-цикл (`pg_advisory_lock`, 30 с) | sweep «2 мин без CI» и повторная отправка outbox (`message_published_at IS NULL`, сигналы отмены T6); после них leader-задачи индекса графа (#143) — сходимость, рассылка пробуждений, сборка мусора, TTL-очистка и сверка с HEAD — с общим бюджетом около 10 с на тик; сверка и рассылка включены при наличии настроенного GitHub App или Bitbucket keyring и consumer, остальные задачи работают всегда; последней раз в час идёт очистка устаревших данных прогонов (#457, SD §10), около 10 с на тик | `SweepNoCi`, `TryEnqueueWebhookRun.replay_pending_publications`, [`CodeIndexLeaderTasks`](../app/modules/code_index/application/leader_tasks.py), [`PurgeExpiredRunData`](../app/modules/reviews/application/run_data_retention.py) |
+| лидер-цикл (`pg_advisory_lock`, 30 с) | sweep «2 мин без CI» и повторная отправка outbox (`message_published_at IS NULL`, сигналы отмены T6); после них в общем планировщике `LeaderTasks` с единым бюджетом 10 с на тик (#556) по порядку идут leader-задачи индекса графа (#143: `converge`, `dispatch`, `gc`, `ttl`), раз в час очистка устаревших данных прогонов (#457, SD §10) и последней — `reconcile` (где `dispatch` и `reconcile` включаются при наличии настроенного GitHub App или Bitbucket keyring и consumer; `reconcile` берёт остаток бюджета тика, а при наличии бэклога очистки с `remains=True` задержка сверки ограничивается временем догона бэклога). Затем с собственным бюджетом идёт `BitbucketStatusReconciler` | `SweepNoCi`, `TryEnqueueWebhookRun.replay_pending_publications`, [`LeaderTasks`](../app/common/application/leader_tasks.py), [`PurgeExpiredRunData`](../app/modules/reviews/application/run_data_retention.py) |
 
 Consumer `review.run.deep` не запускается, очередь только объявляется. Реконсилер
 (T12, T13, T17, T18) работает лидер-циклом процесса API (`app/main.py`, раз в 5 минут,
@@ -639,7 +644,10 @@ integration-тесты получают свою копию мигрирован
 
 - Миграции и сид промптов выполняет разовый сервис `bootstrap`
   (`alembic upgrade head && python -m app.bootstrap.seed_prompts`) — на staging
-  (`deploy/compose/staging.yml`) и локально (`docker-compose.yml`).
+  (`deploy/compose/staging.yml`) и локально (`docker-compose.yml`). В локальном Compose
+  `bootstrap` дополнительно запускает `python -m app.bootstrap.seed_demo` при явно
+  заданном `DEMO_SEED_ENABLED=1` (нелокальные `DEPLOY_ENVIRONMENT` отвергаются;
+  опциональный `DEMO_SEED_GITHUB_USER_ID` выдаёт demo-гранты пользователю).
 - API и оба воркера зависят от него с условием `service_completed_successfully`. При
   ненулевом коде выхода `bootstrap` Compose их не запускает, а `docker compose up --wait`
   завершается ошибкой; на staging `deploy.sh` после этого откатывает выкат. Свежий стек с

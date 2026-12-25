@@ -473,6 +473,8 @@ class ProjectGitHubPullRequest:
     def _apply_lifecycle(
         record: PullRequestRecord, event: PullRequestEvent, *, authoritative: bool
     ) -> None:
+        if event.action == "reopened":
+            record.title = event.title
         record.state = (
             event.state if event.action == "closed" or authoritative else PullRequestState.OPEN
         )

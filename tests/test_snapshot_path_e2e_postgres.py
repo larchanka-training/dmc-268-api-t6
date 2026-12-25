@@ -1,4 +1,4 @@
-"""Snapshot worker, retry, stored-name, and no-text partial scenarios."""
+"""Snapshot worker, retry, publication pair, stored-name, and no-text partial scenarios."""
 
 from __future__ import annotations
 
@@ -31,12 +31,12 @@ from tests.snapshot_path_e2e_support import (
     _rows,
 )
 
-pytest_plugins = ("tests.snapshot_path_e2e_support",)
+pytest_plugins = ("tests.portal_postgres",)
 
 
 @pytest.mark.integration
-def test_a_v4_run_takes_the_snapshot_path_through_the_worker_composition(env: Env) -> None:
-    observed = _observe(env, version=4)
+def test_a_v4_run_takes_the_snapshot_path_through_the_worker_composition(portal_env: Env) -> None:
+    observed = _observe(portal_env, version=4)
 
     assert observed.outcomes == ["ack"]
     assert observed.queue.retries == []
@@ -44,8 +44,10 @@ def test_a_v4_run_takes_the_snapshot_path_through_the_worker_composition(env: En
 
 
 @pytest.mark.integration
-def test_snapshot_external_calls_and_publish_queue_run_without_worker_transaction(env: Env) -> None:
-    observed = _observe(env, version=4, check_transactions=True)
+def test_snapshot_external_calls_and_publish_queue_run_without_worker_transaction(
+    portal_env: Env,
+) -> None:
+    observed = _observe(portal_env, version=4, check_transactions=True)
 
     assert observed.state == ("publishing", None, 1)
     assert {"vcs", "conventions", "review-v2", "verifier", "publish"} <= set(
@@ -55,7 +57,7 @@ def test_snapshot_external_calls_and_publish_queue_run_without_worker_transactio
 
 @pytest.mark.integration
 def test_snapshot_t8_uses_the_saved_plan_without_legacy_output_write(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    portal_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def reject_legacy_write(self: SqlAlchemyReviewOutputRepository, *args: object) -> None:
         raise AssertionError("legacy output write was called")
@@ -63,7 +65,7 @@ def test_snapshot_t8_uses_the_saved_plan_without_legacy_output_write(
     monkeypatch.setattr(
         SqlAlchemyReviewOutputRepository, "store_review_output", reject_legacy_write
     )
-    observed = _observe(env, version=4)
+    observed = _observe(portal_env, version=4)
     assert observed.state == ("publishing", None, 1)
     assert len(observed.queue.published) == 1
 
@@ -72,11 +74,11 @@ def test_snapshot_t8_uses_the_saved_plan_without_legacy_output_write(
 @pytest.mark.parametrize("change", ["cancel", "head", "claim"])
 @pytest.mark.parametrize("prior_attempts", [0, 2])
 def test_review_checkpoint_rejection_cancels_the_claimed_run(
-    env: Env, change: str, prior_attempts: int
+    portal_env: Env, change: str, prior_attempts: int
 ) -> None:
     def change_run_during_review(run_id: UUID) -> None:
         engine = create_engine(
-            env.database_url, connect_args={"options": f"-csearch_path={env.schema}"}
+            portal_env.database_url, connect_args={"options": f"-csearch_path={portal_env.schema}"}
         )
         try:
             with engine.begin() as connection:
@@ -101,7 +103,7 @@ def test_review_checkpoint_rejection_cancels_the_claimed_run(
             engine.dispose()
 
     observed = _observe(
-        env,
+        portal_env,
         version=4,
         on_review=change_run_during_review,
         prior_attempts=prior_attempts,
@@ -121,9 +123,9 @@ def test_review_checkpoint_rejection_cancels_the_claimed_run(
 
 
 @pytest.mark.integration
-def test_verifier_retry_uses_the_accepted_review_metadata_after_pr_edit(env: Env) -> None:
+def test_verifier_retry_uses_the_accepted_review_metadata_after_pr_edit(portal_env: Env) -> None:
     observed = _observe(
-        env,
+        portal_env,
         version=4,
         checkpoint_retry=True,
         verifier_kinds=("unavailable", "unavailable", "verifier"),
@@ -143,9 +145,9 @@ def test_verifier_retry_uses_the_accepted_review_metadata_after_pr_edit(env: Env
 
 
 @pytest.mark.integration
-def test_verifier_retry_rereviews_when_a_saved_retrieved_block_disappears(env: Env) -> None:
+def test_verifier_retry_rereviews_when_a_saved_retrieved_block_disappears(portal_env: Env) -> None:
     observed = _observe(
-        env,
+        portal_env,
         version=5,
         rag=True,
         checkpoint_retry=True,
@@ -168,9 +170,9 @@ def test_verifier_retry_rereviews_when_a_saved_retrieved_block_disappears(env: E
 
 
 @pytest.mark.integration
-def test_verifier_retry_rereviews_when_saved_fitted_digest_is_corrupted(env: Env) -> None:
+def test_verifier_retry_rereviews_when_saved_fitted_digest_is_corrupted(portal_env: Env) -> None:
     observed = _observe(
-        env,
+        portal_env,
         version=4,
         checkpoint_retry=True,
         missing_retrieved_on_retry=True,
@@ -185,12 +187,12 @@ def test_verifier_retry_rereviews_when_saved_fitted_digest_is_corrupted(env: Env
 
 
 @pytest.mark.integration
-def test_a_retried_v4_attempt_keeps_the_snapshot_and_the_pins(env: Env) -> None:
+def test_a_retried_v4_attempt_keeps_the_snapshot_and_the_pins(portal_env: Env) -> None:
     # The first attempt stores the snapshot, then the diff read fails and the run is retried.
     # Newer conventions, review and verifier rows go live in between: the second attempt keeps
     # the stored snapshot and the run's pinned prompts. Its review call fails once at the
     # provider, after the conventions call, and the fallback answers.
-    observed = _observe(env, version=4, retry=True)
+    observed = _observe(portal_env, version=4, retry=True)
 
     assert observed.outcomes == ["ack", "ack"]
     assert len(observed.queue.retries) == 1
@@ -210,8 +212,8 @@ def test_a_retried_v4_attempt_keeps_the_snapshot_and_the_pins(env: Env) -> None:
 
 
 @pytest.mark.integration
-def test_a_v3_run_stays_on_the_legacy_path_in_the_same_composition(env: Env) -> None:
-    observed = _observe(env, version=3)
+def test_a_v3_run_stays_on_the_legacy_path_in_the_same_composition(portal_env: Env) -> None:
+    observed = _observe(portal_env, version=3)
 
     assert observed.outcomes == ["ack"]
     assert observed.state == ("publishing", None, 1)
@@ -237,10 +239,10 @@ def test_a_v3_run_stays_on_the_legacy_path_in_the_same_composition(env: Env) -> 
 
 
 @pytest.mark.integration
-def test_a_v5_run_without_rag_shows_an_empty_retrieved_section(env: Env) -> None:
+def test_a_v5_run_without_rag_shows_an_empty_retrieved_section(portal_env: Env) -> None:
     # RAG is off for the repository: no ``context.rag`` step, and the bound v5 prompt still
     # shows its retrieved section, empty.
-    observed = _observe(env, version=5)
+    observed = _observe(portal_env, version=5)
 
     assert observed.outcomes == ["ack"]
     assert observed.queue.retries == []
@@ -248,11 +250,11 @@ def test_a_v5_run_without_rag_shows_an_empty_retrieved_section(env: Env) -> None
 
 
 @pytest.mark.integration
-def test_a_v4_run_in_flight_when_v5_is_seeded_keeps_the_v4_prompt(env: Env) -> None:
+def test_a_v4_run_in_flight_when_v5_is_seeded_keeps_the_v4_prompt(portal_env: Env) -> None:
     # The run is created under the live v4 row; the v5 seed makes v5 live before the worker
     # takes it. RAG is on with a ready index: the run keeps its v4 pin and body, shows no
     # retrieved section, and ``context.rag`` records the usable index as not used.
-    observed = _observe(env, version=4, rag=True, seeded_after=5)
+    observed = _observe(portal_env, version=4, rag=True, seeded_after=5)
 
     assert observed.outcomes == ["ack"]
     assert observed.queue.retries == []
@@ -260,6 +262,60 @@ def test_a_v4_run_in_flight_when_v5_is_seeded_keeps_the_v4_prompt(env: Env) -> N
     assert (rag_request["index_status"], rag_request["indexed_commit_sha"]) == ("ready", C1)
     assert rag_response == {"outcome": "not_ready", "reason": "prompt_version"}
     _assert_snapshot_path(observed, attempt=1, rag=True)
+
+
+def _final_result(env: Env, run_id: UUID) -> tuple[Any, ...]:
+    """The attempt that stored the run's final review result, and that result."""
+
+    async def read() -> tuple[Any, ...]:
+        engine = env.engine()
+        try:
+            [row] = await _rows(
+                async_sessionmaker(engine),
+                "SELECT source_attempt, result FROM final_review_results WHERE run_id=:id",
+                run_id,
+            )
+            return row
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(read())
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("version", [4, 5])
+def test_a_snapshot_path_run_publishes_with_the_pair_of_its_creation(
+    portal_env: Env, version: int, retry: bool
+) -> None:
+    # The run is created under warning/1, not the defaults all/10. The Repository moves to
+    # critical/3 before the first attempt, which prepares the snapshot, and to all/2 before
+    # the retry. The attempt that publishes stores the run's pair in final_review_results;
+    # review.postprocess records only the candidate phase. The threshold comes through the
+    # review prompt input and the verifier, the cap through the post-processing input.
+    observed = _observe(
+        portal_env,
+        version=version,
+        retry=retry,
+        settings=(("warning", 1), ("critical", 3), ("all", 2)),
+    )
+
+    source_attempt, result = _final_result(portal_env, observed.run_id)
+    assert (source_attempt, result["severity_threshold"], result["max_inline"]) == (
+        2 if retry else 1,
+        "warning",
+        1,
+    )
+    assert observed.outcomes == ["ack"] * (2 if retry else 1)
+    assert len(observed.queue.retries) == (1 if retry else 0)
+    _assert_snapshot_path(
+        observed,
+        attempt=2 if retry else 1,
+        earlier=("policy.load", "vcs.fetch_diff") if retry else (),
+        review_fallback=retry,
+        version=version,
+        summarized=not retry,
+    )
 
 
 _LONG_NAME = "d/" * 549 + "x.py"
@@ -311,13 +367,13 @@ def _stored(env: Env, run_id: UUID) -> tuple[Any, ...]:
     ids=["nul-new-name", "nul-old-name", "long-new-name", "long-old-name"],
 )
 def test_a_name_the_run_cannot_store_fails_the_v4_run_before_any_model_call(
-    env: Env, change: dict[str, str], name: str
+    portal_env: Env, change: dict[str, str], name: str
 ) -> None:
     # Next to the allowed service file, a change under a name with a NUL or over the 1024
     # characters a stored name holds: the source has no stored identity to withhold.
-    observed = _observe(env, version=4, files=_next_to_the_service(change))
+    observed = _observe(portal_env, version=4, files=_next_to_the_service(change))
 
-    usage_events, diff_rows, error_message = _stored(env, observed.run_id)
+    usage_events, diff_rows, error_message = _stored(portal_env, observed.run_id)
     # The first attempt ends the run: the code is not retried.
     assert observed.outcomes == ["ack"]
     assert observed.state == ("failed", "policy_snapshot_integrity_error", 1)
@@ -335,18 +391,18 @@ def test_a_name_the_run_cannot_store_fails_the_v4_run_before_any_model_call(
 
 
 @pytest.mark.integration
-def test_a_long_name_keeps_the_v3_run_on_the_retried_internal_error(env: Env) -> None:
+def test_a_long_name_keeps_the_v3_run_on_the_retried_internal_error(portal_env: Env) -> None:
     # The legacy path withholds no file by its stored names: a new name over the 1024
     # characters a stored name holds still fails the diff write, a retried internal error,
     # until the attempts run out. No attempt reaches a model.
     observed = _observe(
-        env,
+        portal_env,
         version=3,
         files=_next_to_the_service({"filename": _LONG_NAME, "status": "added"}),
         redeliveries=2,
     )
 
-    usage_events, diff_rows, error_message = _stored(env, observed.run_id)
+    usage_events, diff_rows, error_message = _stored(portal_env, observed.run_id)
     assert observed.outcomes == ["ack", "ack", "dead_letter"]
     assert observed.state == ("failed", "internal_error", 3)
     assert observed.tools == ["policy.load", "vcs.fetch_diff"] * 3
@@ -375,7 +431,7 @@ def _summary_only(env: Env, run_id: UUID) -> bool:
 
 
 @pytest.mark.integration
-def test_a_v4_run_without_text_is_published_partial_without_a_model_call(env: Env) -> None:
+def test_a_v4_run_without_text_is_published_partial_without_a_model_call(portal_env: Env) -> None:
     # The service file without a patch, its blob ordinary text: a complete inventory of three
     # counted lines and no analysable text. CVS §2.2 no-text partial: the backend result,
     # not summary-only, and no model call.
@@ -387,9 +443,9 @@ def test_a_v4_run_without_text_is_published_partial_without_a_model_call(env: En
         "deletions": 0,
         "changes": 3,
     }
-    observed = _observe(env, version=4, files=(missing,))
+    observed = _observe(portal_env, version=4, files=(missing,))
 
-    usage_events, diff_rows, error_message = _stored(env, observed.run_id)
+    usage_events, diff_rows, error_message = _stored(portal_env, observed.run_id)
     assert observed.outcomes == ["ack"]
     assert observed.state == ("publishing", None, 1)
     assert observed.tools == [
@@ -418,7 +474,7 @@ def test_a_v4_run_without_text_is_published_partial_without_a_model_call(env: En
     assert finalized["summary"]["problem"] == (
         "Подтверждённых замечаний нет; Проверка неполная: Отсутствует подтверждённый patch (1)."
     )
-    assert _summary_only(env, observed.run_id) is False
+    assert _summary_only(portal_env, observed.run_id) is False
     [pointer] = observed.queue.published
     assert pointer.run_id == observed.run_id
     assert pointer.review_event == "COMMENT"

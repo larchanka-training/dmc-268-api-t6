@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -28,12 +28,16 @@ from app.modules.integrations.bitbucket.infrastructure.run_http import (
 )
 from app.modules.reviews.application.bitbucket_status import BitbucketStatusSnapshot
 from app.modules.reviews.application.check_runs import RunProviderCheckpoint
+from app.modules.reviews.application.conventions import GeneratedConventions
 from app.modules.reviews.application.diff_map import VcsProviderName, build_diff_map
+from app.modules.reviews.application.execute_review import ReviewPromptInput
 from app.modules.reviews.application.findings_post_processor import ProcessedReviewOutput
+from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.handle_review_run import ClaimedAttempt
 from app.modules.reviews.application.policy_errors import PolicyError
 from app.modules.reviews.application.prepare_policy_snapshot import PreparePolicySnapshot
-from app.modules.reviews.application.process_run import RunVcsInput
+from app.modules.reviews.application.process_run import RunConventionsInput, RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import PullRequestMeta
 from app.modules.reviews.application.publish_run_review import (
     PublicationIdentity,
@@ -44,7 +48,6 @@ from app.modules.reviews.application.rag_context import CachedBlobSource
 from app.modules.reviews.application.rag_index import RagReadiness
 from app.modules.reviews.application.review_context import BuildReviewContext, ContextLevel
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
     vcs_file_from_snapshot,
 )
@@ -219,13 +222,15 @@ class BitbucketRuns(Runs):
         assert run_id == RUN_ID
         return RUN
 
-    async def get_run_conventions_input(self, run_id: UUID):  # type: ignore[no-untyped-def]
+    async def get_run_conventions_input(self, run_id: UUID) -> RunConventionsInput:
         return replace(
             await super().get_run_conventions_input(run_id),
             review_binding=_binding(provider="bitbucket"),
         )
 
-    async def get_review_prompt_input(self, run_id: UUID, conventions):  # type: ignore[no-untyped-def]
+    async def get_review_prompt_input(
+        self, run_id: UUID, conventions: GeneratedConventions
+    ) -> ReviewPromptInput:
         return replace(
             await super().get_review_prompt_input(run_id, conventions),
             review_binding=_binding(provider="bitbucket"),
@@ -319,7 +324,7 @@ def test_bitbucket_full_mocked_review_never_uses_github_or_gitlab(
             uow_factory=lambda: Uow(store), source_factory=lambda pins: Source()
         ),
         context_builder=lambda run: BuildReviewContext(
-            source=Tree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=Tree(), parser=Parser(), counter=LegacyTokenCounter()
         ),
         trace=trace,
     )
@@ -553,7 +558,7 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
             assert run_id == RUN_ID
             return run
 
-        async def get_run_conventions_input(self, run_id: UUID):  # type: ignore[no-untyped-def]
+        async def get_run_conventions_input(self, run_id: UUID) -> RunConventionsInput:
             return replace(
                 await super().get_run_conventions_input(run_id), repository_id=TARGET.repository_id
             )
@@ -578,6 +583,8 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
             )
             source = BitbucketRunSource(trees=trees, vcs=vcs, run_id=RUN_ID)
 
+            runs = CloudRuns()
+
             class WorkerTrace(Trace):
                 def __init__(self) -> None:
                     super().__init__()
@@ -592,7 +599,19 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
                 ) -> dict[str, Any]:
                     raise AssertionError("these paths must not build review context")
 
-            runs, store, trace = CloudRuns(), _store(), WorkerTrace()
+                async def save_without_text_payload(
+                    self,
+                    run_id: UUID,
+                    summarize: Callable[[list[DiffSnapshot]], dict[str, Any]],
+                ) -> dict[str, Any]:
+                    assert run_id == RUN_ID
+                    assert runs.snapshots is not None
+                    runs.snapshots = [replace(row, review_patch=None) for row in runs.snapshots]
+                    summary = summarize(runs.snapshots)
+                    self.payload_rows.append(summary)
+                    return summary
+
+            store, trace = _store(), WorkerTrace()
             assert store.pins is not None
             store.pins = replace(
                 store.pins,
@@ -648,7 +667,7 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
                 return (RequestBudgetContext if context_budget_exceeded else BuildReviewContext)(
                     source=revision_source,
                     parser=Parser(),
-                    counter=EstimatedTokenCounter(),
+                    counter=LegacyTokenCounter(),
                     retriever=graph if context_byte_case == "rag" else None,
                     rag_blobs=CachedBlobSource(
                         repository_id=selected.repository_id,
@@ -752,11 +771,18 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
                             diff_map=diff_map,
                             run_id=RUN_ID,
                         )
+                    from app.modules.reviews.application.run_failures import (
+                        context_degradation_note_from_response,
+                    )
+
                     return FindingPostProcessingInput(
                         diff_map,
                         frozenset({"src/app.py"}),
                         frozenset({"AGENTS.md", ".review/rules.md"}),
                         coverage=coverage,
+                        context_degradation_note=context_degradation_note_from_response(
+                            trace.payload_rows[-1] if trace.payload_rows else None
+                        ),
                     )
 
                 async def lock_for_publishing(self, run_id: UUID) -> PublishingGuard:
@@ -826,6 +852,7 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
             class MemoryUow:
                 runs = memory
                 reviews = memory
+                blob_cache = None
 
                 async def __aenter__(self) -> MemoryUow:
                     return self
@@ -978,6 +1005,11 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
                     assert {item["reason"] for item in context_steps[0]["omissions"]} == {
                         expected_omission
                     }
+                    if context_budget_exceeded:
+                        assert (
+                            "bitbucket_request_budget_exceeded"
+                            in context_steps[0]["degraded_error_codes"]
+                        )
                 elif context_byte_case == "rag":
                     assert stage.payload is not None
                     assert ContextLevel.L3 in stage.payload.levels_present
@@ -1012,6 +1044,15 @@ def test_composed_bitbucket_review_uses_pinned_cloud_reads_and_writes(
             await process.publish_review.execute(pointer)
             assert memory.state == "succeeded"
             assert memory.review_body in cast(dict[str, str], comments[0]["content"])["raw"]
+            if context_budget_exceeded:
+                assert (
+                    "**Ограничение контекста:**"
+                    in cast(dict[str, str], comments[0]["content"])["raw"]
+                )
+                assert (
+                    "Лимит запросов к Bitbucket"
+                    in cast(dict[str, str], comments[0]["content"])["raw"]
+                )
 
     asyncio.run(scenario())
     assert any(request.url.path == f"{PREFIX}/diff/{HEAD}..{BASE}" for request in seen)

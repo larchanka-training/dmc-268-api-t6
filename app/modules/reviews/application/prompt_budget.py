@@ -22,6 +22,7 @@ from app.modules.reviews.application.policy_snapshot import (
     RULES_DOCUMENT_PATH,
     CallManifest,
     ExecutionProfile,
+    PolicyDocument,
     PolicySnapshot,
     SourceRole,
 )
@@ -197,8 +198,15 @@ class PreSendGuardError(ValueError):
 
 def policy_tokens(snapshot: PolicySnapshot, counter: TokenCounter) -> int:
     """Measure the token count of rendered policy documents."""
-    rendered_rules = PromptBuilder.render_policy_rules(snapshot)
-    rendered_agents = PromptBuilder.render_policy_agents(snapshot)
+    return policy_document_tokens(snapshot.rules, snapshot.agents, counter)
+
+
+def policy_document_tokens(
+    rules: PolicyDocument, agents: PolicyDocument, counter: TokenCounter
+) -> int:
+    """The token count of both policy documents as rendered, before any snapshot exists."""
+    rendered_rules = PromptBuilder.render_rules_document(rules)
+    rendered_agents = PromptBuilder.render_agents_document(agents)
     return counter.count(rendered_rules) + counter.count(rendered_agents)
 
 
@@ -502,7 +510,7 @@ def fit_review_context(
     files = context.changed_files
     order = sorted(
         range(len(files)),
-        key=lambda index: (-_priority(files[index], context.rules), files[index].path),
+        key=lambda index: (-file_priority(files[index], context.rules), files[index].path),
     )
     kept: dict[int, ChangedFile] = {}
 
@@ -673,7 +681,7 @@ class _Fits(Protocol):
     def __call__(self, extra: dict[int, ChangedFile], /) -> bool: ...
 
 
-def _priority(file: ChangedFile, rules: tuple[ReviewRule, ...]) -> float:
+def file_priority(file: ChangedFile, rules: tuple[ReviewRule, ...]) -> float:
     """SD §9 step 1: kind weight × log(changed lines + 1) × 1.5 under a custom rule."""
     changed = sum(1 for line in file.lines if line.type != "context")
     weight = _kind_weight(file.path) * math.log(changed + 1)

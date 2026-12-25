@@ -24,7 +24,7 @@ from tests.snapshot_path_e2e_support import (
     _observe,
 )
 
-pytest_plugins = ("tests.snapshot_path_e2e_support",)
+pytest_plugins = ("tests.portal_postgres",)
 
 
 @dataclass(frozen=True)
@@ -131,8 +131,10 @@ def _assert_retrieved_and_shown_again(
 
 
 @pytest.mark.integration
-def test_a_v5_run_shows_the_retrieved_section_through_the_worker_composition(env: Env) -> None:
-    observed = _observe(env, version=5, rag=True)
+def test_a_v5_run_shows_the_retrieved_section_through_the_worker_composition(
+    portal_env: Env,
+) -> None:
+    observed = _observe(portal_env, version=5, rag=True)
 
     assert observed.outcomes == ["ack"]
     assert observed.queue.retries == []
@@ -172,12 +174,12 @@ def test_a_v5_run_shows_the_retrieved_section_through_the_worker_composition(env
     ids=["v7-hides-the-comment", "v5-in-flight-when-v7-is-seeded-shows-it"],
 )
 def test_the_pinned_prompt_decides_whether_a_retrieved_comment_is_shown(
-    env: Env, version: int, seeded_after: int | None, prompt: str, shown: str
+    portal_env: Env, version: int, seeded_after: int | None, prompt: str, shown: str
 ) -> None:
     # #498: the caller of ``greet`` has a comment. A v7-bound run shows it as a marker on the
     # same line; a run pinned to v5 before the v7 seed keeps v5 and shows the comment.
     observed = _observe(
-        env, version=version, rag=True, seeded_after=seeded_after, caller=_USER_NOTED
+        portal_env, version=version, rag=True, seeded_after=seeded_after, caller=_USER_NOTED
     )
 
     assert observed.outcomes == ["ack"]
@@ -192,12 +194,12 @@ def test_the_pinned_prompt_decides_whether_a_retrieved_comment_is_shown(
 
 
 @pytest.mark.integration
-def test_a_retry_before_the_accepted_answer_retrieves_from_the_newer_index(env: Env) -> None:
+def test_a_retry_before_the_accepted_answer_retrieves_from_the_newer_index(portal_env: Env) -> None:
     # D8: the candidate checkpoint is the stored manifest. The first attempt retrieves at C1,
     # then its review call fails on both models before any answer is accepted. A newer
     # publication of the index (C2) lands, and the retry retrieves again: its review and
     # its verifier show the same block, recorded with C2.
-    observed = _observe(env, version=5, retry=True, rag=True)
+    observed = _observe(portal_env, version=5, retry=True, rag=True)
 
     assert observed.outcomes == ["ack", "ack"]
     assert len(observed.queue.retries) == 1
@@ -263,7 +265,7 @@ _NO_FALLBACK = LlmSettings(primary=PRIMARY, fallback=None)
     ids=["unshown-range", "rule-without-requirement"],
 )
 def test_an_invalid_verifier_reference_earns_the_bounded_recovery(
-    env: Env,
+    portal_env: Env,
     llm: LlmSettings,
     recovery: str,
     recovery_model: str,
@@ -276,7 +278,7 @@ def test_an_invalid_verifier_reference_earns_the_bounded_recovery(
     # citing what its manifest does not show earns the bounded repair/fallback of §4.5 within
     # the attempt's slots before verification_invalid_output; the accepted answer publishes.
     observed = _observe(
-        env, version=4, llm=llm, review_kind=review_kind, verifier_kinds=(invalid, valid)
+        portal_env, version=4, llm=llm, review_kind=review_kind, verifier_kinds=(invalid, valid)
     )
 
     assert observed.state == ("publishing", None, 1)

@@ -20,8 +20,15 @@ docker compose up --build --wait
 ```
 
 It starts PostgreSQL, RabbitMQ and Redis; then the one-shot `bootstrap` service applies the
-migrations (`alembic upgrade head`) and seeds the review prompts; `backend` and the review
-`worker` start only after it has completed. `--wait` returns when every service is healthy. If a
+migrations (`alembic upgrade head`), seeds the review prompts (`app.bootstrap.seed_prompts`), and
+seeds local-only idempotent demo data (`app.bootstrap.seed_demo`, gated by
+`DEMO_SEED_ENABLED=1`); `backend` and the review `worker` start only after it has completed.
+
+To reset local state including seeded demo data, run `docker compose down -v`. Set
+`DEMO_SEED_GITHUB_USER_ID=<your-github-user-id>` to also grant your logged-in user access to the
+demo workspace and repositories in the UI/API (GitHub OAuth sign-in replaces user grants from
+GitHub, so re-run `DEMO_SEED_GITHUB_USER_ID=<id> docker compose run --rm bootstrap` after signing in
+if you want demo visibility restored). `--wait` returns when every service is healthy. If a
 migration fails, the command fails and new `backend` and `worker` containers are not started,
 so a fresh stack without the schema never looks healthy. Containers that were already running
 keep running: there the exit code of `up` is the only signal. `Can't locate revision` from
@@ -41,7 +48,7 @@ unlike `--build`, needs no access to the registry.
 |---|---|---|
 | `backend` | API, `uvicorn app.main:app` | `http://localhost:8000`, `http://localhost:8000/healthcheck` |
 | `worker` | review worker, `python -m app.worker`: consumes the review queues | — |
-| `bootstrap` | migrations and the prompt seed, exits when done | — |
+| `bootstrap` | migrations, prompt seed, local demo seed, exits when done | — |
 | `postgres` | PostgreSQL 17 | `localhost:5432`, user, password and database `app` |
 | `rabbitmq` | RabbitMQ 4, the review queue broker | `localhost:5672`, management UI `http://localhost:15672`, `app` / `app` |
 | `redis` | Redis 8, cache | `localhost:6379` |
@@ -72,7 +79,7 @@ uv run --env-file .env python -m app.worker  # review worker, in its own termina
 
 ## Seed review prompts
 
-`docker compose up` and the staging deploy do this in the `bootstrap` service. Outside Compose,
+`docker compose up` (plus local demo data) and the staging deploy (migrations and prompts only) do this in the `bootstrap` service. Outside Compose,
 before running an application version that uses AI review, load the versioned
 prompt artifacts into PostgreSQL from the repository checkout:
 
@@ -195,7 +202,11 @@ npx smee-client --url "<smee channel URL>" --target http://localhost:8000/webhoo
 
 The API stores each delivery and webhook-worker (above) projects it. The dev App is installed
 (installation `172685946`) on the sandbox repository `axyi/dmc268-t6-sandbox-dev`: events of its
-pull requests, such as the `ai-review` label, arrive along this path.
+pull requests, such as the `ai-review` label, arrive along this path. Under GitHub App settings
+(**Permissions & events -> Subscribe to events**), enable the active events: `pull_request`, `push`
+(rules status refresh and RAG index updates on default-branch commits), `check_suite`,
+`workflow_run`, `status`, `installation`, `installation_repositories`, and `repository` (canonical
+table and permissions: [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md#82-github-события-и-права)).
 
 ## LLM gateway
 
@@ -323,6 +334,21 @@ Staging выкатывается автоматически при каждом 
 
 `https://dmc268-t6.axyi.ru` — публичный лендинг (пока staging-лендинг, до `landing-prod`); редиректа на prod UI больше нет. Браузер мог закэшировать старый постоянный редирект: проверять через `curl` или приватное окно.
 
+## Установка
+
+Prod App публичный: [ai-codereviewer-bot](https://github.com/apps/ai-codereviewer-bot). Владелец — организация `dmc-268`. Права, события и передача staging App — в [docs/GITHUB_APP.md](docs/GITHUB_APP.md).
+
+Поставить App на репозиторий аккаунта, который им не владеет:
+
+1. Открыть https://github.com/apps/ai-codereviewer-bot/installations/new от имени этого аккаунта и выбрать репозитории. Не ставить prod App туда, где уже стоит staging App `dmc268-t6-reviewer`.
+2. GitHub присылает `installation.created` на `https://api.dmc268-t6.axyi.ru/webhooks/github`. Доставка видна владельцу App в Recent Deliveries. Пока установку не привязали, webhook-worker её не проецирует.
+3. Войти на prod UI (`https://ui.dmc268-t6.axyi.ru`). Вход привязывает установку к Workspace ([docs/SECRETS.md](docs/SECRETS.md), «Регистрация и проверка»). До входа доставка остаётся `ignored_unknown_installation`, и лейбл не создаётся.
+4. После проекции worker создаёт лейбл `ai-review` запросом `POST /repos/{owner}/{repo}/labels`. Ответ 422 значит, что лейбл уже есть.
+
+### Снятие страницы
+
+Чтобы страницу больше не предлагали чужим аккаунтам, owner организации `dmc-268` открывает настройки App и меняет «Where can this GitHub App be installed?» с Any account на Only on this account. Уже сделанные установки остаются, пока их не снимут в каждом аккаунте. App и секреты это не удаляет.
+
 ## Docs
 
 | Документ | Содержание |
@@ -331,7 +357,9 @@ Staging выкатывается автоматически при каждом 
 | [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md) | Курсовой VPS и DNS, архитектура Hetzner, Terraform (`api-staging` + `ui-staging`), удаление стенда |
 | [docs/CICD.md](docs/CICD.md) | Пайплайн, deployment, rollback, цели выката и edge-прокси |
 | [docs/SECRETS.md](docs/SECRETS.md) | Перечень secrets, доставка на staging, git и логи |
+| [docs/GITHUB_APP.md](docs/GITHUB_APP.md) | Публичная страница GitHub App: владельцы, манифест, права |
 | [docs/WEBHOOK_WORKER.md](docs/WEBHOOK_WORKER.md) | webhook-worker: запуск, проекция событий PR и лейбла `ai-review`, повторы квитанций |
+| [docs/WORKER_SHUTDOWN.md](docs/WORKER_SHUTDOWN.md) | worker: graceful shutdown (35/40 с), доставка ревью/индекса, возврат lease и recovery |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Процесс работы: роли, путь задачи, треды ревью, вердикты, споры, мерж; §10 — автору вне команды |
 
 ## Pre-commit

@@ -25,6 +25,7 @@ from app.modules.reviews.application.execute_review import ExecuteReviewRun, Rev
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, StoreDiffSnapshot
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.process_run import ReviewRunProcessor, RunVcsInput
+from app.modules.reviews.application.prompt_budget import LegacyTokenCounter
 from app.modules.reviews.application.prompt_builder import ReviewContext
 from app.modules.reviews.application.rag_index import OpenReviewIndex, RagReadiness
 from app.modules.reviews.application.review_context import (
@@ -33,11 +34,10 @@ from app.modules.reviews.application.review_context import (
     SummaryOnlyReview,
 )
 from app.modules.reviews.application.review_context_stage import (
-    EstimatedTokenCounter,
     ReviewContextStage,
 )
+from app.modules.reviews.application.review_output import NoModelAnswer
 from app.modules.reviews.application.run_failures import RunCancelled, RunSkipped
-from app.modules.reviews.application.store_review_output import NoModelAnswer
 from app.modules.reviews.application.vcs_diff import VcsFile
 from app.modules.reviews.infrastructure.blob_cache import InMemoryBlobCache
 from tests.test_coverage_none_classification import (
@@ -73,7 +73,7 @@ class Builder:
     def __call__(self, run: RunVcsInput) -> BuildReviewContext:
         self.runs.append(run)
         return BuildReviewContext(
-            source=SourceTree(), parser=Parser(), counter=EstimatedTokenCounter()
+            source=SourceTree(), parser=Parser(), counter=LegacyTokenCounter()
         )
 
 
@@ -198,8 +198,8 @@ def test_an_exclusions_only_v4_change_is_still_skipped_by_t19_first() -> None:
     assert run.builder.runs == []
 
 
-def _too_large(lines: int) -> list[DiffSnapshot]:
-    """A too_large text file stored as the processor stores it: with the 3 000-line threshold."""
+def _snapshot_with_reason(path: str, omission_reason: str, lines: int) -> list[DiffSnapshot]:
+    """Store one snapshot without a patch using the 3 000-line counted-allowed threshold."""
 
     @dataclass
     class Snapshots:
@@ -210,12 +210,12 @@ def _too_large(lines: int) -> list[DiffSnapshot]:
 
     files = [
         DiffSnapshot(
-            "data/large.txt",
+            path,
             None,
             "d" * 40,
             additions=lines,
             changes=lines,
-            omission_reason="too_large",
+            omission_reason=omission_reason,
         )
     ]
     return asyncio.run(
@@ -229,8 +229,39 @@ def _too_large(lines: int) -> list[DiffSnapshot]:
     )
 
 
-def test_a_too_large_change_takes_the_route_up_to_the_summary_only_threshold() -> None:
-    at_limit, over = _too_large(3000), _too_large(3001)
+def _too_large(lines: int) -> list[DiffSnapshot]:
+    return _snapshot_with_reason("data/large.txt", "too_large", lines)
+
+
+def test_too_large_only_at_three_thousand_lines_stays_none() -> None:
+    at_limit = _too_large(3_000)
+    assert [item.summary_only for item in at_limit] == [False]
+    run = _stage(at_limit)
+    with pytest.raises(NoReviewableText):
+        asyncio.run(run.stage.run(RUN_ID))
+    assert run.builder.runs == []
+    [response] = run.steps("context.build")
+    assert response["coverage"]["status"] == "none"
+    assert response["coverage"]["reason_counts"] == {"too_large": 1}
+    assert response["status"] == "no_reviewable_text"
+    assert response["reason"] == "no_reviewable_text"
+
+
+def test_too_large_only_stays_none() -> None:
+    large = _too_large(25_000)
+    assert [item.summary_only for item in large] == [False]
+    large_run = _stage(large)
+    with pytest.raises(NoReviewableText):
+        asyncio.run(large_run.stage.run(RUN_ID))
+    assert large_run.builder.runs == []
+    [large_response] = large_run.steps("context.build")
+    assert large_response["coverage"]["status"] == "none"
+    assert large_response["status"] == "no_reviewable_text"
+
+
+def test_missing_patch_keeps_the_summary_only_threshold() -> None:
+    at_limit = _snapshot_with_reason("src/missing.txt", "missing_patch", 3000)
+    over = _snapshot_with_reason("src/missing.txt", "missing_patch", 3001)
     assert [item.summary_only for item in (*at_limit, *over)] == [False, True]
 
     routed = _stage(at_limit)
@@ -238,7 +269,7 @@ def test_a_too_large_change_takes_the_route_up_to_the_summary_only_threshold() -
         asyncio.run(routed.stage.run(RUN_ID))
     assert routed.builder.runs == []
 
-    # Over the threshold the change stops before the builder (#313).
+    # Over the threshold the incomplete change stops before the builder (#313).
     summary = _stage(over)
     with pytest.raises(SummaryOnlyReview):
         asyncio.run(summary.stage.run(RUN_ID))
@@ -255,10 +286,29 @@ def test_a_summary_only_flag_alone_does_not_choose_the_line_limit() -> None:
     run = _stage([replace(unsupported_path(), summary_only=True)])
 
     assert asyncio.run(run.stage.run(RUN_ID)) is not None
-
     assert len(run.builder.runs) == 1
     [response] = run.steps("context.build")
     assert response["reason"] != "diff_too_large"
+
+
+def test_summary_only_stop_without_payload_store_fails_explicitly() -> None:
+    trace, builder, rag = Trace(), Builder(), Rag()
+    stage = _context_stage(
+        trace,
+        store=_store("v4"),
+        snapshots=_snapshot_with_reason("src/missing.txt", "missing_patch", 3_001),
+        vcs=Vcs(files_changed=1),
+        context_builder=builder,
+        rag=rag,
+        payloads=None,
+    )
+
+    with pytest.raises(RuntimeError, match="payloads store"):
+        asyncio.run(stage.run(RUN_ID))
+
+    assert [tool for tool, _, _ in trace.steps] == ["policy.load"]
+    assert builder.runs == []
+    assert rag.opened == []
 
 
 @pytest.mark.parametrize(
