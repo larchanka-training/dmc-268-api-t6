@@ -598,7 +598,8 @@ def test_a_rule_finding_without_its_requirement_earns_the_repair() -> None:
     assert [decision.status for decision in record.decisions] == ["supported"]
     assert (
         "- Decision c-1 for candidate with rule_name '.review/rules.md' requires at least one "
-        "matching requirement_ref for this rule\n"
+        "matching requirement_ref for this rule: cite block_id 'policy-rules', or answer "
+        "'insufficient_context'\n"
     ) in provider.bodies()[1]["messages"][-1]["content"]
 
 
