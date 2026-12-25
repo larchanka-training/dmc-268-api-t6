@@ -8,8 +8,10 @@ info:
     in api#20 (D4, D9, D10, D11). The provider webhook receivers (`/webhooks/github` and
     `/webhooks/gitlab/{installationId}`, and
     `/webhooks/bitbucket/{installation_id}/{repository_id}`) and `/healthcheck` are not part of the browser
-    surface and are not described here. GitLab operator setup and activation use the
-    trusted local CLI (docs/SECRETS.md); no new browser GitLab grants are implied.
+    surface and are not described here. GitLab self-service connection setup and revocation
+    are exposed under `/api/workspaces/{workspace_id}/gitlab/*` (operator CLI fallback stays
+    documented in `docs/SECRETS.md`); workspace members with `gitlab_access` can read connected
+    GitLab repositories, runs, and settings and trigger reruns until the connection is revoked.
 
     **Origin and CORS.** The UI and the API share one origin: the UI host serves `/api/*` and
     its proxy (the edge proxy or the UI's nginx; the Vite dev server locally) forwards those
