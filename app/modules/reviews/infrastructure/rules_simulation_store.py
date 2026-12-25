@@ -63,7 +63,7 @@ class SqlAlchemyRulesSimulationStore:
             .scalar_subquery()
         )
         row = (
-            await self._session.execute(
+            await self._session.execute(  # skylos: ignore[SKY-D211] select(), no SQL string
                 select(Workspace.daily_budget_usd, spent_today)
                 .join(ProviderInstallation, ProviderInstallation.workspace_id == Workspace.id)
                 .join(Repository, Repository.provider_installation_id == ProviderInstallation.id)

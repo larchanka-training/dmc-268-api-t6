@@ -223,7 +223,8 @@ def test_a_downgrade_refuses_while_simulation_spend_remains(portal_env: Env) -> 
     config = Config("alembic.ini")
     try:
         with engine.connect() as connection:
-            connection.execute(text(f'SET search_path TO "{portal_env.schema}"'))
+            search_path = f'SET search_path TO "{portal_env.schema}"'
+            connection.execute(text(search_path))  # skylos: ignore the test's own schema name
             connection.commit()
             config.attributes["connection"] = connection
             with pytest.raises(RuntimeError, match="holds spend of rules simulations"):
