@@ -1068,12 +1068,12 @@ Job **Deploy review bot** (`deploy-review-bot`) в `.github/workflows/ci-cd.yml`
 
 Все пять секретов задаются в Environment `staging` (Settings → Environments → staging); имена, назначение и куда они попадают сведены в [SECRETS.md](SECRETS.md#бот-ревью-review_bot-cicd). Доступ к хосту и fingerprint берутся те же, что у `deploy-staging` (§6).
 
-GitHub App (отдельный от основного App сервиса):
+GitHub App (отдельный от основного App сервиса). Сейчас это [`dmc-268-review-bot`](https://github.com/apps/dmc-268-review-bot), App ID `6396183`, владелец — личный аккаунт `axyi`: создать App в организации `larchanka-training` может только её owner. Если App нужно создать заново:
 
-1. Организация `larchanka-training` → **Settings → Developer settings → GitHub Apps → New GitHub App**. Имя, например `dmc-268-review-bot`; Homepage URL: ссылка на этот репозиторий; **Webhook: Active** снять (бот опрашивает API сам).
-2. **Repository permissions**: Pull requests: **Read and write**, Metadata: **Read-only**. Остальное: No access. Where can this GitHub App be installed: Only on this account.
+1. Личный аккаунт → **Settings → Developer settings → GitHub Apps → New GitHub App**. Имя, например `dmc-268-review-bot`; Homepage URL: ссылка на этот репозиторий; **Webhook: Active** снять (бот опрашивает API сам).
+2. **Repository permissions**: Pull requests: **Read and write**, Metadata: **Read-only**. Остальное: No access. Where can this GitHub App be installed: **Any account**, иначе App с личного аккаунта не установить в организацию.
 3. **Create GitHub App**, записать App ID → `REVIEW_BOT_APP_ID`. **Generate a private key**, содержимое скачанного `.pem` → `REVIEW_BOT_APP_PRIVATE_KEY`, сам файл удалить.
-4. **Install App** → Only select repositories: `dmc-268-api-t6` и `dmc-268-ui-t6`.
+4. **Install App** → `larchanka-training` → Only select repositories: `dmc-268-api-t6` и `dmc-268-ui-t6`. Хватает роли admin в обоих репозиториях; если вместо **Install** кнопка **Request**, установку одобряет owner организации.
 
 Telegram-бот:
 
