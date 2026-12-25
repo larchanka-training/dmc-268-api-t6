@@ -237,14 +237,21 @@ def _shown_ranges(
     return shown
 
 
+def _attributed_check_id(rule_name: str | None) -> str | None:
+    """The check id of a ``service-defaults:<id>`` attribution, else None."""
+    if rule_name is None or not rule_name.startswith(_SERVICE_DEFAULTS_PREFIX):
+        return None
+    return rule_name.removeprefix(_SERVICE_DEFAULTS_PREFIX)
+
+
 def _attributed_requirement(rule_name: str) -> dict[str, str]:
     """The ``requirement_ref`` ids a verdict on this rule must cite (RULES_FORMAT_SPEC §8.2).
 
     Two sources may state the same requirement, and the verifier then cites the wrong one
     (#596). Empty for a name outside the v2 attribution values.
     """
-    if rule_name.startswith(_SERVICE_DEFAULTS_PREFIX):
-        check_id = rule_name.removeprefix(_SERVICE_DEFAULTS_PREFIX)
+    check_id = _attributed_check_id(rule_name)
+    if check_id is not None:
         return {"block_id": "service-defaults", "check_id": check_id}
     block_id = _POLICY_BLOCK_IDS.get(rule_name)
     return {} if block_id is None else {"block_id": block_id}
@@ -995,21 +1002,15 @@ def _requirement_ref_error(
     if req_ref.check_id is None:
         return f"Decision {cand_id_clean} check_id is required for service_defaults"
     req_check_id_clean = req_ref.check_id[:64]
-    if cand.finding.rule_name and cand.finding.rule_name.startswith("service-defaults:"):
-        rule_id = cand.finding.rule_name.removeprefix("service-defaults:")
-        expected_line = check_lines.get(rule_id) if req_ref.check_id == rule_id else None
-        if expected_line is None:
-            return (
-                f"Decision {cand_id_clean} check_id '{req_check_id_clean}' "
-                f"does not match service defaults rule '{rule_id}'"
-            )
-    else:
-        expected_line = check_lines.get(req_ref.check_id)
-        if expected_line is None:
-            return (
-                f"Decision {cand_id_clean} check_id '{req_check_id_clean}' "
-                "does not match any service defaults rule"
-            )
+    # Any existing check may stand beside the attributed one (CVS §7.2); that the attributed
+    # one is cited is a question to the whole decision, ``_rule_requirement_error``.
+    expected_line = check_lines.get(req_ref.check_id)
+    if expected_line is None:
+        rule_id = _attributed_check_id(cand.finding.rule_name)
+        target = "any service defaults rule"
+        if rule_id is not None:
+            target = f"service defaults rule '{rule_id}'"
+        return f"Decision {cand_id_clean} check_id '{req_check_id_clean}' does not match {target}"
     if not (req_ref.start_line <= expected_line <= req_ref.end_line):
         return (
             f"Decision {cand_id_clean} requirement_ref range "
@@ -1025,19 +1026,30 @@ def _rule_requirement_error(
     if cand.finding.rule_name is None or decision.status not in {"supported", "contradicted"}:
         return None
     rname = cand.finding.rule_name
+    rule_id = _attributed_check_id(rname)
+    other_check_id: str | None = None
     for req_ref in decision.requirement_refs:
         block = manifest.get_block(req_ref.block_id)
-        if block is not None and (
+        if block is None:
+            continue
+        if (
             rname == ".review/rules.md"
             and block.source_kind == "repository_rules"
             or rname == "AGENTS.md"
             and block.source_kind == "project_conventions_document"
-            or rname.startswith("service-defaults:")
-            and block.source_role == "service_defaults"
         ):
             return None
+        if rule_id is not None and block.source_role == "service_defaults":
+            if req_ref.check_id == rule_id:
+                return None
+            other_check_id = other_check_id or req_ref.check_id
     required = " ".join(f"{key} '{value}'" for key, value in _attributed_requirement(rname).items())
     remedy = f": cite {required}, or answer 'insufficient_context'" if required else ""
+    if other_check_id is not None:
+        return (
+            f"Decision {decision.candidate_id[:64]} check_id '{other_check_id[:64]}' "
+            f"does not match service defaults rule '{rule_id}'{remedy}"
+        )
     return (
         f"Decision {decision.candidate_id} for candidate with rule_name '{rname}' "
         f"requires at least one matching requirement_ref for this rule{remedy}"
