@@ -27,8 +27,7 @@ def test_static_inputs_pin_the_exact_verifier_contract_files() -> None:
     verifier_paths = {
         path
         for path in paths
-        if path.startswith("review/prompts/review.verifier.")
-        or path.startswith("review/schemas/verifier-output.")
+        if path.startswith(("review/prompts/review.verifier.", "review/schemas/verifier-output."))
         or path == "review/schemas/review-output.schema.v2.json"
         or path.endswith("/reflection_pass.py")
     }
