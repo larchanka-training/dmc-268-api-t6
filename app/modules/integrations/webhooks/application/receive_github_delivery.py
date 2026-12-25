@@ -246,11 +246,18 @@ class ReceiveWebhookDelivery:
         async with self._uow_factory() as uow:
             inserted = await uow.receipts.save(delivery)
             await uow.commit()
-        return (
+        status = (
             InstallationDeliveryDispatchStatus.PENDING
             if inserted
             else InstallationDeliveryDispatchStatus.DUPLICATE
         )
+        _LOGGER.info(
+            "%s webhook receipt %s status=%s",
+            self._provider_label,
+            delivery.delivery_id,
+            status.value,
+        )
+        return status
 
     async def replay_pending(self, *, limit: int = 100) -> int:
         """Compatibility projection of completed handling, including deferrals."""

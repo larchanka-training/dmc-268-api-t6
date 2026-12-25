@@ -100,7 +100,7 @@ def test_compose_routes_gitlab_to_workers_and_profile_only_operator(
     for name, service in services.items():
         actual = service.get("environment", {})
         assert {key: value for key, value in actual.items() if key in worker_keys} == (
-            gitlab if name in {"worker", "webhook-worker", "gitlab-admin"} else {}
+            gitlab if name in {"api", "worker", "webhook-worker", "gitlab-admin"} else {}
         ), name
         assert {
             key: value for key, value in actual.items() if key == "GITLAB_WEBHOOK_INTAKE_ENABLED"
