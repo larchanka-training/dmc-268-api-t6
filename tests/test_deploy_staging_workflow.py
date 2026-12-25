@@ -106,9 +106,11 @@ def test_api_gets_only_its_own_env_file() -> None:
     env_files = api[api.index("    env_file:\n") : api.index("    environment:\n")]
 
     # The API reads no GitHub App credentials: app.env belongs to the workers.
+    # bitbucket.env and gitlab.env hold encryption keyrings for portal self-service (#333, #375).
     assert re.findall(r"^      - (\S+)$", env_files, re.MULTILINE) == [
         "api.env",
         "bitbucket.env",
+        "gitlab.env",
     ]
     assert "GITHUB_" not in api
     assert "AUTH_JWT_PRIVATE_KEY" not in api

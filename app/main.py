@@ -70,6 +70,9 @@ from app.modules.integrations.bitbucket.api.connections import (
     router as bitbucket_connections_router,
 )
 from app.modules.integrations.bitbucket.api.webhook import router as bitbucket_webhook_router
+from app.modules.integrations.gitlab.api.connections import (
+    router as gitlab_connections_router,
+)
 from app.modules.integrations.gitlab.api.webhook import router as gitlab_webhook_router
 from app.modules.integrations.gitlab.infrastructure.settings import GitLabApiSettings
 from app.modules.integrations.webhooks.api.dtos import GitHubWebhookPayloadDto
@@ -466,12 +469,15 @@ async def render_validation_error(request: Request, exc: RequestValidationError)
         or path == "/webhooks/bitbucket"
         or path.startswith("/webhooks/bitbucket/")
     )
+    is_gitlab_connection_route = (
+        len(segments) >= 5 and segments[1:3] == ["api", "workspaces"] and segments[4] == "gitlab"
+    )
     is_rules_simulation_route = (
         len(segments) == 5
         and segments[1:3] == ["api", "repos"]
         and segments[4] == "rules-simulations"
     ) or segments[1:3] == ["api", "rules-simulations"]
-    if not is_bitbucket_route and not is_rules_simulation_route:
+    if not is_bitbucket_route and not is_gitlab_connection_route and not is_rules_simulation_route:
         try:
             return await request_validation_exception_handler(request, exc)
         except (UnicodeEncodeError, UnicodeDecodeError):
@@ -1483,6 +1489,7 @@ app.include_router(badge_router)
 app.include_router(bitbucket_connections_router)
 app.include_router(bitbucket_webhook_router)
 app.include_router(github_webhook_router)
+app.include_router(gitlab_connections_router)
 app.include_router(gitlab_webhook_router)
 app.include_router(auth_router)
 app.include_router(agent_router)
