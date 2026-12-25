@@ -79,6 +79,9 @@ _MAX_RETRY_AFTER_S = 86_400.0
 _MAX_ANSWER_ERRORS = 20
 # The most unknown candidate ids the 1:1 mismatch error names; the rest are only counted.
 _MAX_UNKNOWN_IDS = 5
+_SERVICE_DEFAULTS_PREFIX = "service-defaults:"
+# The policy block of each document a ``rule_name`` may name (``PromptBuilder`` renders them).
+_POLICY_BLOCK_IDS = {".review/rules.md": "policy-rules", "AGENTS.md": "policy-agents"}
 
 
 class VerificationDecision(BaseModel):
@@ -234,6 +237,25 @@ def _shown_ranges(
     return shown
 
 
+def _attributed_requirement(rule_name: str) -> dict[str, str]:
+    """The ``requirement_ref`` ids a verdict on this rule must cite (RULES_FORMAT_SPEC §8.2).
+
+    Two sources may state the same requirement, and the verifier then cites the wrong one
+    (#596). Empty for a name outside the v2 attribution values.
+    """
+    if rule_name.startswith(_SERVICE_DEFAULTS_PREFIX):
+        check_id = rule_name.removeprefix(_SERVICE_DEFAULTS_PREFIX)
+        return {"block_id": "service-defaults", "check_id": check_id}
+    block_id = _POLICY_BLOCK_IDS.get(rule_name)
+    return {} if block_id is None else {"block_id": block_id}
+
+
+def _rule_attribution_xml(rule_name: str) -> str:
+    attributes = {"name": rule_name, **_attributed_requirement(rule_name)}
+    rendered = " ".join(f'{key}="{xml_attribute(value)}"' for key, value in attributes.items())
+    return f"<rule_attribution {rendered} />\n"
+
+
 def _candidate_xml(
     cand: CandidateFindingItem,
     *,
@@ -252,11 +274,7 @@ def _candidate_xml(
         if finding.suggestion is not None
         else ""
     )
-    rule = (
-        f'<rule_attribution name="{xml_attribute(finding.rule_name)}" />\n'
-        if finding.rule_name is not None
-        else ""
-    )
+    rule = _rule_attribution_xml(finding.rule_name) if finding.rule_name is not None else ""
     refs = finding.evidence_refs
     if shown_ranges is not None:
         refs = [ref for ref in refs if _ref_is_shown(ref, shown_ranges)]
@@ -839,11 +857,11 @@ def verification_answer_errors(
     supported or contradicted rule finding (RULES_FORMAT_SPEC §8.2). The gateway validator
     sends them to the bounded repair and the fallback; ``ReflectionPass`` raises the first as
     its final guard. At most ``_MAX_ANSWER_ERRORS``, carrying only counts, line numbers, our
-    candidate ids, the candidate's ``rule_name`` (or its service-defaults rule id), manifest
-    source roles and block revisions, the PR's ``diff_old_sha``, and block, check and candidate
-    ids cut to 64 characters, model text only when such an id matched nothing in the manifest
-    or the candidates; never ``reason`` or other answer text. ``check_lines`` is
-    ``_service_defaults_check_lines(context)``.
+    candidate ids, the candidate's ``rule_name`` (or its service-defaults rule id) with the
+    policy block it needs, manifest source roles and block revisions, the PR's ``diff_old_sha``,
+    and block, check and candidate ids cut to 64 characters, model text only when such an id
+    matched nothing in the manifest or the candidates; never ``reason`` or other answer text.
+    ``check_lines`` is ``_service_defaults_check_lines(context)``.
     """
     # Ensure exact 1:1 match of decisions to candidate IDs
     cand_by_id = {c.candidate_id: c for c in candidates}
@@ -1018,9 +1036,11 @@ def _rule_requirement_error(
             and block.source_role == "service_defaults"
         ):
             return None
+    required = " ".join(f"{key} '{value}'" for key, value in _attributed_requirement(rname).items())
+    remedy = f": cite {required}, or answer 'insufficient_context'" if required else ""
     return (
         f"Decision {decision.candidate_id} for candidate with rule_name '{rname}' "
-        f"requires at least one matching requirement_ref for this rule"
+        f"requires at least one matching requirement_ref for this rule{remedy}"
     )
 
 
