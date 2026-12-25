@@ -555,7 +555,9 @@ label. The other residual risks are described above: a receipt that failed for g
 replayed, a replay enables a repository again, the sweep handles receipts one at a time, and
 one invalid name drops the whole event at the parser.
 
-Outcome log. The process calls `logging.basicConfig(level=INFO)` and, once a delivery has been
+Outcome log. Before projection, `api` logs receipt admission with the common format
+`<Provider> webhook receipt <delivery_id> status=<pending|duplicate>` (for GitHub, GitLab and
+Bitbucket). The process calls `logging.basicConfig(level=INFO)` and, once a delivery has been
 processed and its receipt updated, writes one INFO line to the `webhook-worker` log, so the log
 shows why a label produced no Run:
 

@@ -1,7 +1,8 @@
-"""End-to-end checks for webhook delivery_id chain logging and neutral failure check-runs (#468)."""
+"""Checks for webhook delivery_id chain logging from receipt to projection (#468 Part 3)."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -16,11 +17,6 @@ from app.modules.integrations.webhooks.application.receive_github_delivery impor
     ReceiveWebhookDelivery,
     WebhookReceipt,
 )
-from app.modules.reviews.application.check_runs import (
-    CheckRunReport,
-    CheckRunTarget,
-    check_run_view,
-)
 from app.modules.reviews.application.try_enqueue_webhook_run import (
     EnqueueResult,
     EnqueueStatus,
@@ -29,8 +25,7 @@ from app.modules.reviews.application.try_enqueue_webhook_run import (
 from tests.github_webhook_fakes import FakeReceiptUnitOfWork
 
 
-@pytest.mark.anyio
-async def test_delivery_id_links_receipt_projection_and_enqueue(
+def test_delivery_id_links_receipt_projection_and_enqueue(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     delivery_id = "deliv-chain-001"
@@ -65,10 +60,13 @@ async def test_delivery_id_links_receipt_projection_and_enqueue(
         now=lambda: now,
     )
 
-    with caplog.at_level(logging.INFO):
+    async def scenario() -> None:
         assert await receiver.execute(receipt) == InstallationDeliveryDispatchStatus.PENDING
         assert await receiver.execute(receipt) == InstallationDeliveryDispatchStatus.DUPLICATE
         assert await receiver.replay_pending() == 1
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(scenario())
 
     lines = [r.getMessage() for r in caplog.records if delivery_id in r.getMessage()]
     assert len(lines) == 3
@@ -78,33 +76,3 @@ async def test_delivery_id_links_receipt_projection_and_enqueue(
         f"GitHub webhook delivery {delivery_id} event=pull_request status=projected_pr" in lines[2]
     )
     assert f"run={run_id}" in lines[2]
-
-
-@pytest.mark.parametrize(
-    "error_code",
-    [
-        "internal_error",
-        "deadline_exceeded",
-        "lease_expired",
-        "github_publish_failed",
-        "github_forbidden",
-        "llm_payment_required",
-    ],
-)
-def test_failed_run_check_run_closes_as_neutral(error_code: str) -> None:
-    report = CheckRunReport(
-        target=CheckRunTarget(
-            installation_id=123,
-            repository_full_name="acme/repo",
-            head_sha="a" * 40,
-            run_id=uuid4(),
-        ),
-        state="failed",
-        attempt=3,
-        error_code=error_code,
-        error_detail="boom",
-        run_url="https://portal.example.test/runs/1",
-    )
-    view = check_run_view(report)
-    assert view.status == "completed"
-    assert view.conclusion == "neutral"

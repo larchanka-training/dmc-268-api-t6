@@ -78,6 +78,7 @@ class ReconcileRuns:
 
         republished = 0
         for run_id, attempt in running:
+            failed_lease = False
             async with self._uow_factory() as uow:
                 if attempt < MAX_ATTEMPTS:
                     changed = await uow.runs.requeue(run_id, worker_id=None, available_at=now)
@@ -91,14 +92,15 @@ class ReconcileRuns:
                         error_message="lease expired after the last attempt",
                         now=now,
                     )
-                    if changed:
-                        _LOGGER.warning(
-                            "Run %s expired lease after max attempts; marked failed",
-                            run_id,
-                            extra={"run_id": str(run_id), "error_type": "lease_expired"},
-                        )
+                    failed_lease = changed
                 message = await uow.runs.run_message(run_id) if changed else None
                 await uow.commit()
+            if failed_lease:
+                _LOGGER.warning(
+                    "Run %s expired lease after max attempts; marked failed",
+                    run_id,
+                    extra={"run_id": str(run_id), "error_type": "lease_expired"},
+                )
             # T13 also republishes, so that RunGuard closes the check-run.
             if message is not None and await self._publish_run(message):
                 republished += 1
