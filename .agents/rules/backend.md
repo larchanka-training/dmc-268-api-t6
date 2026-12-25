@@ -107,9 +107,13 @@ from a missing scope.
 - No business logic in routers — routers decode the transport contract and call a
   use case.
 - Enums are `StrEnum`.
-- Ruff: `select = ["E", "F", "I", "UP", "B", "SIM", "W", "FA", "G", "PIE", "T10", "TID", "PLE", "YTT", "ANN", "D"]`,
+- Ruff: `select = ["E", "F", "I", "UP", "B", "SIM", "W", "FA", "G", "PIE", "T10", "TID", "PLE", "YTT", "ANN", "D", "S608"]`,
   line length 100, `[tool.ruff.lint.pydocstyle] convention = "google"`,
-  `ignore` in `pyproject.toml` (no directory `per-file-ignores`, no package-wide `# noqa`).
+  `ignore` in `pyproject.toml` (no package-wide `# noqa`, no directory `per-file-ignores` but one:
+  `S608` in `scripts/` and `tests/`, where no request reaches the SQL, and in the eval corpus
+  `test-prs-dataset/`).
+  - `S608` (SQL built from strings) stands in for the SQL injection rules of Skylos, which
+    `[tool.skylos]` turns off as false positives on SQLAlchemy Core (#263).
   - Baseline census at merge-base `8f7d3046` (`ruff 0.16.6`, entire repository `.` including
     `.agents/`):
     - Clean expanded families (0 hits at `8f7d3046`): `W`, `FA`, `G`, `T10`, `TID`, `PLE`, `YTT`.

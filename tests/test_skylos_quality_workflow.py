@@ -487,20 +487,49 @@ def test_limits_block_any_new_finding() -> None:
 
 def test_every_exclusion_states_its_reason() -> None:
     config = _skylos_config()
-    excluded = {"terraform", "test-prs-dataset", ".agents/skills/create-issue"}
-    assert set(config["exclude"]) == excluded
+    assert set(config["exclude"]) == {
+        "terraform",
+        "test-prs-dataset",
+        ".agents/skills/create-issue",
+    }
+    # Rules off in the whole repository: only those whose findings were all false (#263 Part 2).
+    assert set(config["ignore"]) == {"SKY-D211", "SKY-D217", "SKY-D260", "SKY-L014"}
     lines = PYPROJECT.read_text(encoding="utf-8").splitlines()
-    for entry in config["exclude"]:
+    for entry in (*config["exclude"], *config["ignore"]):
         index = lines.index(f'    "{entry}",')
         assert lines[index - 1].lstrip().startswith("# "), entry
+    # A name with no reason goes to `names`, which this repository does not use.
+    assert set(config["whitelist"]) == {"documented"}
+    for name, reason in config["whitelist"]["documented"].items():
+        assert len(reason.split()) >= 3, name
+
+
+@pytest.mark.parametrize(
+    ("path", "found"), [("app/probe.py", True), ("review/probe.py", True), ("tests/p.py", False)]
+)
+def test_ruff_covers_the_sql_injection_rules_skylos_ignores(path: str, found: bool) -> None:
+    query = "QUERY = f\"SELECT id FROM users WHERE name = '{input()}'\"\n"
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--no-cache", "--stdin-filename", path, "-"],
+        cwd=REPO_ROOT,
+        input=query,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+    assert result.returncode == int(found), result.stderr
+    assert ("S608" in result.stdout) is found, result.stdout
 
 
 def test_job_gates_pull_requests_and_pushes_to_main() -> None:
     workflow = ci_workflow()
     job = workflow["jobs"][JOB_ID]
 
+    # The name is a required check of ruleset `main`: renaming it would block every merge.
     assert job["name"] == "Skylos quality"
-    assert job["name"] not in REQUIRED_CHECKS
+    assert job["name"] in REQUIRED_CHECKS
     # PR and push to main (workflow triggers); a manual run has no diff range.
     triggers: dict[str, Any] = workflow[True]
     assert set(triggers) == {"pull_request", "push", "workflow_dispatch"}

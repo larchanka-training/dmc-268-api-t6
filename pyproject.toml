@@ -62,6 +62,8 @@ select = [
     "YTT",
     "ANN",
     "D",
+    # SQL built from strings: the cover of the SQL injection rules [tool.skylos] turns off (#263).
+    "S608",
 ]
 ignore = [
     # See `.agents/rules/backend.md` §4 for the baseline census at merge-base `8f7d3046`.
@@ -84,6 +86,13 @@ ignore = [
     "D301",
     "D403",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Operator scripts and tests: no request reaches the SQL they build.
+"scripts/**" = ["S608"]
+"tests/**" = ["S608"]
+# Eval corpus with intended defects, SQL injection among them.
+"test-prs-dataset/**" = ["S608"]
 
 [tool.ruff.lint.pydocstyle]
 # Disables conflicting blank-line/first-line rules (D203, D213) and D401 (imperative-mood style).
@@ -137,6 +146,29 @@ exclude = [
     # SYNC copy of the ui skill: a finding there is fixed in ui first, or the copies drift.
     ".agents/skills/create-issue",
 ]
+# Rules off in the whole repository, in the gate and in the full scan: every finding of the full
+# scan of main was false (#263 Part 2). A one-off false positive takes an inline ignore instead.
+ignore = [
+    # Reads SQLAlchemy Core (`session.execute(select(...))`) as raw SQL. ruff S608 covers string SQL.
+    "SKY-D211",
+    # The same for sqlalchemy.text() over constants and test schema names. ruff S608 covers it.
+    "SKY-D217",
+    # Reads Russian prose, and attack examples quoted in the specs, as prompt injection.
+    "SKY-D260",
+    # Matches names (`*_TOKEN`, `*_SECRET`) of test fakes and enum values. gitleaks covers secrets.
+    "SKY-L014",
+]
+
+# Names only the standard library calls or reads: no reference to them is in the repository.
+[tool.skylos.whitelist.documented]
+"do_HEAD" = "http.server calls it by the request method"
+"do_PUT" = "http.server calls it by the request method"
+"do_DELETE" = "http.server calls it by the request method"
+"do_OPTIONS" = "http.server calls it by the request method"
+"server_version" = "http.server reads it for the Server header"
+"sys_version" = "http.server reads it for the Server header"
+"protocol_version" = "http.server reads it for the status line"
+"_proc_gnusparse_*" = "tarfile calls these hooks of TarInfo for a sparse member"
 
 [tool.skylos.gate]
 max_quality = 0
