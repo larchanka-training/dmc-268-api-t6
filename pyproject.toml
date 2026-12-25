@@ -149,9 +149,11 @@ exclude = [
 # Rules off in the whole repository, in the gate and in the full scan: every finding of the full
 # scan of main was false (#263 Part 2). A one-off false positive takes an inline ignore instead.
 ignore = [
-    # Reads SQLAlchemy Core (`session.execute(select(...))`) as raw SQL. ruff S608 covers string SQL.
+    # Reads SQLAlchemy Core (`session.execute(select(...))`) as raw SQL. ruff S608 covers SELECT,
+    # INSERT, UPDATE and DELETE built from strings, outside its per-file-ignores. DDL, SET and
+    # LISTEN built from strings have no check: review looks at them.
     "SKY-D211",
-    # The same for sqlalchemy.text() over constants and test schema names. ruff S608 covers it.
+    # The same for sqlalchemy.text() over constants and test schema names, with the same limit.
     "SKY-D217",
     # Reads Russian prose, and attack examples quoted in the specs, as prompt injection.
     "SKY-D260",

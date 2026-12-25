@@ -440,6 +440,27 @@ def test_the_full_scan_reports_everything_and_fails_on_no_finding(tmp_path: Path
     assert (reports / "full-scan.json").is_file()
 
 
+@pytest.mark.parametrize(("given", "budget"), [("", "600"), ("30", "30")])
+def test_a_full_scan_gets_more_time_for_the_grep_check(
+    tmp_path: Path, given: str, budget: str
+) -> None:
+    # Skylos drops the dead-code candidates it does not reach within the budget.
+    seen = tmp_path / "budget"
+    shebang, body = FAKE_UVX.split("\n", 1)
+    fake = f'{shebang}\nprintf %s "${{SKYLOS_GREP_BUDGET}}" > "{seen}"\n{body}'
+
+    result, _ = _run_script(
+        tmp_path,
+        "--full",
+        str(tmp_path / "reports"),
+        env={"SKYLOS_GREP_BUDGET": given},
+        fakes={"uvx": fake},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text(encoding="utf-8") == budget
+
+
 @pytest.mark.parametrize("code", [1, 2])
 def test_a_full_scan_that_breaks_fails(tmp_path: Path, code: int) -> None:
     result, _ = _run_script(tmp_path, "--full", str(tmp_path / "reports"), exits=str(code))

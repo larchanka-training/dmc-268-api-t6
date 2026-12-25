@@ -113,7 +113,9 @@ from a missing scope.
   `S608` in `scripts/` and `tests/`, where no request reaches the SQL, and in the eval corpus
   `test-prs-dataset/`).
   - `S608` (SQL built from strings) stands in for the SQL injection rules of Skylos, which
-    `[tool.skylos]` turns off as false positives on SQLAlchemy Core (#263).
+    `[tool.skylos]` turns off as false positives on SQLAlchemy Core (#263). It sees only `SELECT`,
+    `INSERT`, `UPDATE` and `DELETE`: DDL, `SET` or `LISTEN` built from strings is for the reviewer
+    to check.
   - Baseline census at merge-base `8f7d3046` (`ruff 0.16.6`, entire repository `.` including
     `.agents/`):
     - Clean expanded families (0 hits at `8f7d3046`): `W`, `FA`, `G`, `T10`, `TID`, `PLE`, `YTT`.
