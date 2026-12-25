@@ -11,14 +11,16 @@ import yaml  # type: ignore[import-untyped]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = REPO_ROOT / ".github/workflows/ci-cd.yml"
-# Required checks of ruleset `main` on 09.11.2026
+# Required checks of ruleset `main` on 25.12.2026
 # (gh api repos/larchanka-training/dmc-268-api-t6/rules/branches/main): a new job is never one
-# of them, the tech lead adds it after the merge.
+# of them, the tech lead adds it after the merge. `Skylos quality` is on the list ahead of the
+# ruleset: the tech lead adds it after the merge of #263 Part 2.
 REQUIRED_CHECKS = {
     "OpenAPI lint",
     "Python lint / type / test",
     "Webhook container smoke",
     "Edge Caddyfile validate",
+    "Skylos quality",
 }
 
 

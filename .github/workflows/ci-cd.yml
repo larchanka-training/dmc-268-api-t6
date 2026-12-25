@@ -694,7 +694,7 @@ jobs:
 
   skylos-quality:
     # Fails on new Skylos findings in the change only: the lines and functions a PR changes, or a
-    # push to main changes (#263). Not a required check yet; the tech lead adds it to ruleset main.
+    # push to main changes (#263). The name is a required status check on main; keep it verbatim.
     name: Skylos quality
     # A manual run has no diff range to check.
     if: github.event_name != 'workflow_dispatch'
