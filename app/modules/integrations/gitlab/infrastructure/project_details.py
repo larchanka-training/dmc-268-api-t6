@@ -99,7 +99,7 @@ class GitLabProjectDetails:
         raw_items, next_page = await self._get_list(
             origin,
             token,
-            f"/projects?membership=true&archived=false&simple=true&per_page={per_page}&page={page}",
+            f"/projects?membership=true&archived=false&per_page={per_page}&page={page}",
             "invalid_project",
         )
         projects: list[DiscoveredGitLabProject] = []

@@ -1183,8 +1183,10 @@ GitLab HTTP admission включается отдельно через `GITLAB_W
 (по умолчанию false), а каждый connection — через проверяемый `gitlab_admin activate`
 с обязательной ожидаемой generation или self-service API портала (#375)
 (SECRETS). Internet-facing API использует БД и digest webhook secret для admission;
-keyring `gitlab.env` передаётся в процесс `api` по аналогии с `bitbucket.env` для
-шифрования PAT при подключении GitLab-проектов из портала (решение техлида 29.10, #375).
+keyring `gitlab.env` передаётся в процесс `api` для шифрования и расшифровки PAT при
+подключении GitLab-проектов из портала (решение техлида 29.10, #375). **Компромисс:**
+internet-facing `api` получает keyring с правом расшифровки (скрыт от логов), аналогично
+`bitbucket.env`, тогда как GitHub App PEM (`app.env`) остаётся только у workers.
 Replay и review workers используют полный защищённый runtime config и исходный stored credential.
 
 `POST /webhooks/gitlab/{installationId}` проверяет `X-Gitlab-Token` по digest именно

@@ -566,6 +566,66 @@ def test_scoped_portal_cannot_read_or_rerun_gitlab_without_workspace_access(
     asyncio.run(scenario())
 
 
+def test_scoped_portal_with_workspace_access_reads_and_reruns_gitlab_until_revoked(
+    authority_database: tuple[str, str, UUID],
+) -> None:
+    """Members with ``github_user_workspace_access`` can read and rerun active GitLab runs (#375).
+
+    Once the connection is revoked (``deleted_at``/``revoked_at``), read and rerun stop working.
+    """
+
+    async def scenario() -> None:
+        async with rig(authority_database) as fixture:
+            target = await fixture.seed()
+            change = await seed_change(fixture, target.repository_id)
+            old = await seed_run(fixture, target, change, state="succeeded")
+            async with fixture.sessions.begin() as session:
+                await session.execute(
+                    text("INSERT INTO github_user_profiles (id,login) VALUES (77,'member')")
+                )
+                await session.execute(
+                    text(
+                        "INSERT INTO github_user_workspace_access (github_user_id,workspace_id) "
+                        "VALUES (77,:workspace)"
+                    ),
+                    {"workspace": fixture.workspace},
+                )
+            scope = AuthScope(77, (fixture.workspace,))
+            reader = SqlAlchemyRunRepository(fixture.sessions, scope)
+            publisher = Publisher()
+            use_case = RerunRun(
+                lambda: SqlAlchemyRerunUnitOfWork(fixture.sessions, scope),
+                reader,
+                publisher,
+                now=lambda: NOW,
+            )
+            assert await reader.get_run(old) is not None
+            rerun_id = await use_case.execute(old)
+            assert rerun_id is not None
+            assert len(publisher.messages) == 1
+
+            async with fixture.sessions.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE gitlab_connections SET revoked_at = now(), intake_enabled = false, "
+                        "token_ciphertext = NULL, credential_key_id = NULL "
+                        "WHERE provider_installation_id = :id"
+                    ),
+                    {"id": target.origin_provider_installation_id},
+                )
+                await session.execute(
+                    text("UPDATE provider_installations SET deleted_at = now() WHERE id = :id"),
+                    {"id": target.origin_provider_installation_id},
+                )
+                await session.execute(
+                    text("UPDATE repositories SET installation_available = false WHERE id = :id"),
+                    {"id": target.repository_id},
+                )
+            assert await reader.get_run(old) is None
+
+    asyncio.run(scenario())
+
+
 def test_rerun_commit_before_management_retirement_serializes_without_deadlock(
     authority_database: tuple[str, str, UUID],
 ) -> None:

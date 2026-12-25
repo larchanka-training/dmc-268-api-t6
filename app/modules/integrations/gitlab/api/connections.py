@@ -107,7 +107,7 @@ class GitLabConnectionList(ApiDto):
 _STATUS_BY_CODE: dict[str, int] = {
     "workspace_not_found": 404,
     "connection_not_found": 404,
-    "invalid_token": 401,
+    "invalid_token": 400,
     "invalid_identity": 400,
     "invalid_origin": 400,
     "invalid_page": 400,

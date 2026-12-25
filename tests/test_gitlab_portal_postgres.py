@@ -16,6 +16,10 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
 from app.modules.auth.application.scope import AuthScope
+from app.modules.integrations.gitlab.application.authenticate_webhook import (
+    AuthenticateGitLabWebhook,
+    GitLabWebhookAuthStatus,
+)
 from app.modules.integrations.gitlab.application.manage_connection import (
     GitLabManagementError,
     GitLabOriginPolicy,
@@ -265,12 +269,20 @@ async def test_portal_connect_status_isolation_revoke_and_reconnect(
 
         # Next webhook auth on revoked A is denied (invalid_credentials -> 401).
         reader = SqlAlchemyGitLabWebhookAuthReader(sessions)
-        record_a = await reader.read(conn_a.installation_id)
-        assert record_a is not None
-        assert record_a.active is False
-        assert record_a.intake_enabled is False
         verifier = GitLabWebhookSecretVerifierAdapter()
-        assert verifier.verify(conn_a.webhook_secret, record_a.webhook_secret_digest) is True
+        authenticator = AuthenticateGitLabWebhook(reader=reader, verifier=verifier)
+        assert (
+            await authenticator.execute(
+                connection_id=conn_a.installation_id, secret=conn_a.webhook_secret
+            )
+            == GitLabWebhookAuthStatus.INVALID_CREDENTIALS
+        )
+        assert (
+            await authenticator.execute(
+                connection_id=conn_b.installation_id, secret=conn_b.webhook_secret
+            )
+            == GitLabWebhookAuthStatus.AUTHENTICATED
+        )
 
         # Active run is cancelled with installation_revoked.
         async with sessions() as session:

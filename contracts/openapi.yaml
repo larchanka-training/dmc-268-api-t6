@@ -1835,7 +1835,8 @@ components:
         `webhook` - an eligible GitHub or GitLab event, or the GitHub-only no-CI sweep;
         `rerun` - a rerun of an existing Run. Browser reruns use
         `POST /api/runs/{id}/rerun` with the existing authorization and visibility rules;
-        trusted internal GitLab rerun support does not add browser GitLab access.
+        since portal self-service (#375), members with `github_user_workspace_access` can read
+        and rerun active GitLab repositories and runs in their workspace (matching Bitbucket).
         `manual` and `dry_run` are reserved; nothing creates such runs yet.
       enum: [webhook, manual, rerun, dry_run]
     Engine:

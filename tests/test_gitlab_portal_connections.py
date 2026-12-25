@@ -372,7 +372,7 @@ def test_discovery_returns_projects_and_never_echoes_token(
     assert projects.calls == ["list:1"]
 
 
-def test_discovery_invalid_token_returns_401_without_leaking_token(
+def test_discovery_invalid_token_returns_400_without_leaking_token(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     service, _, _ = _build_service(projects=_FakeProjects(fail_auth="invalid_token"))
@@ -382,7 +382,7 @@ def test_discovery_invalid_token_returns_401_without_leaking_token(
                 f"/api/workspaces/{WORKSPACE_A}/gitlab/discovery",
                 json={"token": TOKEN_CANARY},
             )
-    assert response.status_code == 401
+    assert response.status_code == 400
     assert response.json() == {"detail": "invalid_token"}
     assert TOKEN_CANARY not in response.text
     assert TOKEN_CANARY not in caplog.text
