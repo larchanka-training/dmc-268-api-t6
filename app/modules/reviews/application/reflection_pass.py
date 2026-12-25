@@ -80,8 +80,12 @@ _MAX_ANSWER_ERRORS = 20
 # The most unknown candidate ids the 1:1 mismatch error names; the rest are only counted.
 _MAX_UNKNOWN_IDS = 5
 _SERVICE_DEFAULTS_PREFIX = "service-defaults:"
-# The policy block of each document a ``rule_name`` may name (``PromptBuilder`` renders them).
-_POLICY_BLOCK_IDS = {".review/rules.md": "policy-rules", "AGENTS.md": "policy-agents"}
+# The policy block of each document a ``rule_name`` may name (``PromptBuilder`` renders them):
+# its block id and its source kind.
+_POLICY_SOURCES = {
+    ".review/rules.md": ("policy-rules", "repository_rules"),
+    "AGENTS.md": ("policy-agents", "project_conventions_document"),
+}
 
 
 class VerificationDecision(BaseModel):
@@ -253,8 +257,8 @@ def _attributed_requirement(rule_name: str) -> dict[str, str]:
     check_id = _attributed_check_id(rule_name)
     if check_id is not None:
         return {"block_id": "service-defaults", "check_id": check_id}
-    block_id = _POLICY_BLOCK_IDS.get(rule_name)
-    return {} if block_id is None else {"block_id": block_id}
+    source = _POLICY_SOURCES.get(rule_name)
+    return {} if source is None else {"block_id": source[0]}
 
 
 def _rule_attribution_xml(rule_name: str) -> str:
@@ -1020,32 +1024,34 @@ def _requirement_ref_error(
     return None
 
 
+def _cites_attributed_requirement(
+    req_ref: RequirementRef, rule_name: str, manifest: CallManifest
+) -> bool:
+    """Whether the ref leads to the requirement ``rule_name`` names: its document or its check."""
+    block = manifest.get_block(req_ref.block_id)
+    if block is None:
+        return False
+    check_id = _attributed_check_id(rule_name)
+    if check_id is not None:
+        return block.source_role == "service_defaults" and req_ref.check_id == check_id
+    source = _POLICY_SOURCES.get(rule_name)
+    return source is not None and block.source_kind == source[1]
+
+
 def _rule_requirement_error(
     decision: VerificationDecision, cand: CandidateFindingItem, manifest: CallManifest
 ) -> str | None:
-    if cand.finding.rule_name is None or decision.status not in {"supported", "contradicted"}:
-        return None
     rname = cand.finding.rule_name
-    rule_id = _attributed_check_id(rname)
-    other_check_id: str | None = None
-    for req_ref in decision.requirement_refs:
-        block = manifest.get_block(req_ref.block_id)
-        if block is None:
-            continue
-        if (
-            rname == ".review/rules.md"
-            and block.source_kind == "repository_rules"
-            or rname == "AGENTS.md"
-            and block.source_kind == "project_conventions_document"
-        ):
-            return None
-        if rule_id is not None and block.source_role == "service_defaults":
-            if req_ref.check_id == rule_id:
-                return None
-            other_check_id = other_check_id or req_ref.check_id
+    if rname is None or decision.status not in {"supported", "contradicted"}:
+        return None
+    refs = decision.requirement_refs
+    if any(_cites_attributed_requirement(ref, rname, manifest) for ref in refs):
+        return None
     required = " ".join(f"{key} '{value}'" for key, value in _attributed_requirement(rname).items())
     remedy = f": cite {required}, or answer 'insufficient_context'" if required else ""
-    if other_check_id is not None:
+    rule_id = _attributed_check_id(rname)
+    other_check_id = next((ref.check_id for ref in refs if ref.check_id is not None), None)
+    if rule_id is not None and other_check_id is not None:
         return (
             f"Decision {decision.candidate_id[:64]} check_id '{other_check_id[:64]}' "
             f"does not match service defaults rule '{rule_id}'{remedy}"
