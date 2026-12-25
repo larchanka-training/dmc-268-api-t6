@@ -1181,9 +1181,13 @@ inline comments и commit statuses; детали и live-гейт — [зада�
 
 GitLab HTTP admission включается отдельно через `GITLAB_WEBHOOK_INTAKE_ENABLED`
 (по умолчанию false), а каждый connection — через проверяемый `gitlab_admin activate`
-с обязательной ожидаемой generation (SECRETS). Internet-facing API использует только
-БД и digest webhook secret; keyring и PAT для admission не нужны. Replay и review
-workers используют полный защищённый runtime config и исходный stored credential.
+с обязательной ожидаемой generation или self-service API портала (#375)
+(SECRETS). Internet-facing API использует БД и digest webhook secret для admission;
+keyring `gitlab.env` передаётся в процесс `api` для шифрования и расшифровки PAT при
+подключении GitLab-проектов из портала (решение техлида 29.10, #375). **Компромисс:**
+internet-facing `api` получает keyring с правом расшифровки (скрыт от логов), аналогично
+`bitbucket.env`, тогда как GitHub App PEM (`app.env`) остаётся только у workers.
+Replay и review workers используют полный защищённый runtime config и исходный stored credential.
 
 `POST /webhooks/gitlab/{installationId}` проверяет `X-Gitlab-Token` по digest именно
 этой физической установки, ограничивает поток 10 МиБ и принимает строгий UTF-8 JSON.

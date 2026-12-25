@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import TracebackType
@@ -186,7 +187,9 @@ class Publisher:
         self.reviews.append(pointer.run_id)
 
 
-def test_reconciler_applies_t12_t13_t17_t18_and_leaves_retry_waits_alone() -> None:
+def test_reconciler_applies_t12_t13_t17_t18_and_leaves_retry_waits_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     expired = NOW - timedelta(seconds=1)
     runs = {
         run.id: run
@@ -203,14 +206,15 @@ def test_reconciler_applies_t12_t13_t17_t18_and_leaves_retry_waits_alone() -> No
     store = Store(runs)
     publisher = Publisher()
 
-    republished = asyncio.run(
-        ReconcileRuns(
-            uow_factory=lambda: Uow(store),
-            run_publisher=publisher,
-            review_queue=publisher,
-            now=lambda: NOW,
-        ).execute()
-    )
+    with caplog.at_level(logging.WARNING):
+        republished = asyncio.run(
+            ReconcileRuns(
+                uow_factory=lambda: Uow(store),
+                run_publisher=publisher,
+                review_queue=publisher,
+                now=lambda: NOW,
+            ).execute()
+        )
 
     # T12: back to queued, next attempt announced in the message.
     assert (runs[UUID(int=12)].state, runs[UUID(int=12)].available_at) == ("queued", NOW)
@@ -218,6 +222,14 @@ def test_reconciler_applies_t12_t13_t17_t18_and_leaves_retry_waits_alone() -> No
     assert (runs[UUID(int=13)].state, runs[UUID(int=13)].error_code) == (
         "failed",
         "lease_expired",
+    )
+    assert any(
+        r.levelno == logging.WARNING
+        and str(UUID(int=13)) in r.getMessage()
+        and "expired lease after max attempts" in r.getMessage()
+        and r.__dict__.get("run_id") == str(UUID(int=13))
+        and r.__dict__.get("error_type") == "lease_expired"
+        for r in caplog.records
     )
     assert runs[UUID(int=14)].state == "running"
     assert publisher.runs == [

@@ -23,6 +23,10 @@ from app.modules.integrations.gitlab.application.manage_connection import (
     CredentialEnvelope,
     GitLabManagementError,
 )
+from app.modules.integrations.gitlab.application.portal_connections import (
+    PortalConnectionItem,
+    PortalRepositorySummary,
+)
 from app.modules.integrations.gitlab.infrastructure.credential_cipher import (
     CredentialCipher,
     CredentialContext,
@@ -34,6 +38,7 @@ from app.modules.integrations.gitlab.infrastructure.models import (
     GitLabProjectBinding,
     gitlab_installation_external_id_seq,
 )
+from app.modules.integrations.webhooks.infrastructure.models import WebhookEvent
 from app.modules.repositories.application.installation_repositories import RepositorySnapshot
 from app.modules.repositories.application.onboard_repository import PersistedRuleVersion
 from app.modules.repositories.infrastructure.models import (
@@ -520,6 +525,97 @@ class SqlAlchemyGitLabConnectionStore:
         self, repository_id: UUID, version: int, rules: list[dict[str, object]]
     ) -> PersistedRuleVersion:
         return await self._rules.get_or_create_initial_rule_version(repository_id, version, rules)
+
+    async def connection_workspace_id(
+        self, installation_id: UUID, *, lock: bool = False
+    ) -> UUID | None:
+        statement = select(ProviderInstallation.workspace_id).where(
+            ProviderInstallation.id == installation_id,
+            ProviderInstallation.provider == "gitlab",
+        )
+        if lock:
+            statement = statement.with_for_update()
+        result: UUID | None = await self._session.scalar(statement)
+        return result
+
+    async def list_workspace_connections(
+        self, workspace_id: UUID
+    ) -> tuple[PortalConnectionItem, ...]:
+        rows = (
+            await self._session.execute(
+                select(
+                    GitLabConnection.provider_installation_id,
+                    GitLabConnection.instance_origin,
+                    GitLabConnection.intake_enabled,
+                )
+                .join(
+                    ProviderInstallation,
+                    (ProviderInstallation.id == GitLabConnection.provider_installation_id)
+                    & (ProviderInstallation.workspace_id == GitLabConnection.workspace_id)
+                    & (ProviderInstallation.provider == GitLabConnection.provider),
+                )
+                .where(
+                    GitLabConnection.workspace_id == workspace_id,
+                    GitLabConnection.provider == "gitlab",
+                    ProviderInstallation.deleted_at.is_(None),
+                    GitLabConnection.revoked_at.is_(None),
+                )
+                .order_by(GitLabConnection.created_at, GitLabConnection.provider_installation_id)
+            )
+        ).all()
+        if not rows:
+            return ()
+        ids = [row[0] for row in rows]
+        confirmed = set(
+            await self._session.scalars(
+                select(WebhookEvent.gitlab_connection_id)
+                .where(
+                    WebhookEvent.provider == "gitlab",
+                    WebhookEvent.gitlab_connection_id.in_(ids),
+                )
+                .distinct()
+            )
+        )
+        repo_rows = (
+            await self._session.execute(
+                select(
+                    GitLabProjectBinding.provider_installation_id,
+                    Repository.id,
+                    Repository.external_id,
+                    Repository.full_name,
+                    Repository.web_url,
+                    Repository.default_branch,
+                    Repository.enabled,
+                    Repository.installation_available,
+                )
+                .join(Repository, Repository.id == GitLabProjectBinding.repository_id)
+                .where(GitLabProjectBinding.provider_installation_id.in_(ids))
+                .order_by(GitLabProjectBinding.project_external_id)
+            )
+        ).all()
+        repos_by_installation: dict[UUID, list[PortalRepositorySummary]] = {}
+        for inst_id, repo_id, ext_id, full_name, web_url, branch, enabled, available in repo_rows:
+            repos_by_installation.setdefault(inst_id, []).append(
+                PortalRepositorySummary(
+                    id=repo_id,
+                    project_id=ext_id,
+                    full_name=full_name,
+                    web_url=web_url,
+                    default_branch=branch,
+                    enabled=enabled,
+                    available=available,
+                )
+            )
+        return tuple(
+            PortalConnectionItem(
+                installation_id=inst_id,
+                instance_origin=origin,
+                intake_enabled=intake_enabled,
+                status="active" if inst_id in confirmed else "awaiting_webhook",
+                repositories=tuple(repos_by_installation.get(inst_id, ())),
+            )
+            for inst_id, origin, intake_enabled in rows
+        )
 
 
 class SqlAlchemyGitLabManagementUnitOfWork(SqlAlchemyUnitOfWork):

@@ -57,7 +57,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | Env-файл на хосте | Переменные | Контейнеры |
 |---|---|---|
 | `api.env` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`, `GITLAB_WEBHOOK_INTAKE_ENABLED`, `BITBUCKET_WEBHOOK_BASE_URL` | `api` |
-| `gitlab.env` | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` | `worker`, `webhook-worker`, profile-only `gitlab-admin` и `credential-key-rotation` |
+| `gitlab.env` | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` | `api`, `worker`, `webhook-worker`, profile-only `gitlab-admin` и `credential-key-rotation` |
 | `app.env` | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | `worker`, `webhook-worker` |
 | `worker.env` | `LLM_API_KEYS`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL`, `PORTAL_URL`, `API_PUBLIC_URL` (опциональные ключи — только при непустом значении) | `worker` |
 | `webhook-worker.env` | `GITHUB_APP_BOT_LOGIN` | `webhook-worker` |
@@ -72,7 +72,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | `GH_CLIENT_SECRET` | строка | `GITHUB_CLIENT_SECRET` | `api` | обмен OAuth-кода (auth-api, #11) |
 | `AUTH_JWT_PRIVATE_KEY` | многострочный PEM (RSA) | `AUTH_JWT_PRIVATE_KEY` | `api` | подпись локального access JWT |
 | `AUTH_JWT_PUBLIC_KEY` | многострочный PEM (RSA) | `AUTH_JWT_PUBLIC_KEY` | `api` | проверка access JWT |
-| `GITLAB_CREDENTIAL_KEYS` | JSON object key-ID → base64 | `GITLAB_CREDENTIAL_KEYS` | оба workers и trusted `gitlab-admin` | шифрование installation PAT; [GitLab setup](#installed-gitlab--защищённая-конфигурация-и-управление-169) |
+| `GITLAB_CREDENTIAL_KEYS` | JSON object key-ID → base64 | `GITLAB_CREDENTIAL_KEYS` | `api`, оба workers и trusted `gitlab-admin` | шифрование installation PAT (решение техлида 29.10, #375 — как `bitbucket.env`); [GitLab setup](#installed-gitlab--защищённая-конфигурация-и-управление-169) |
 | `AI_DMC268_T6` (organization) | строка, ключи через запятую | `LLM_API_KEYS` | `worker` | ключи LLM-шлюза (§1, «LLM-шлюз») |
 | `AI_DMC268_URL` (organization variable, берётся из `vars.`) | URL | `LLM_BASE_URL` | `worker` | endpoint LLM-шлюза |
 
@@ -124,7 +124,7 @@ rm jwt.pem jwt.pub
 | `LLM_FALLBACK_MODEL` | нет, переопределение repository | `mistral-small-3.2-24b`. Только `worker`. Чтобы отключить fallback, удалите repository variable и это переопределение: значение Environment перекрывает repository, а незаданная variable приходит в `vars` пустой строкой, и `LLM_FALLBACK_MODEL` не попадает в `worker.env` |
 | `LLM_VERIFIER_MODEL` | нет, переопределение repository | `worker` получает значение из Environment поверх repository; незаданная variable не попадает в `worker.env`, и верификатор идёт моделью ревью (`LLM_MODEL`). Ручной `eval-live.yml` при `corpus=verifier` читает repository variable без Environment-переопределения |
 | `LLM_VERIFIER_FALLBACK_MODEL` | нет, переопределение repository | `worker` получает значение из Environment поверх repository; пусто — fallback ревью (`LLM_FALLBACK_MODEL`). Ручной `eval-live.yml` при `corpus=verifier` читает repository variable без Environment-переопределения |
-| `GITLAB_ACTIVE_KEY_ID` | с GitLab runtime | ID активного ключа из secret `GITLAB_CREDENTIAL_KEYS`; только оба workers и operator |
+| `GITLAB_ACTIVE_KEY_ID` | с GitLab runtime | ID активного ключа из secret `GITLAB_CREDENTIAL_KEYS`; `api`, оба workers и operator |
 | `GITLAB_ALLOWED_ORIGINS` | с GitLab runtime | raw JSON, например `["https://gitlab.com"]`; те же получатели |
 | `GITLAB_PRIVATE_ORIGINS` | нет | raw JSON subset allowed; только для private-network origin, не для приватного проекта gitlab.com |
 | `GITLAB_WEBHOOK_INTAKE_ENABLED` | нет, default off | `false` для начальной настройки; `true` только с полным валидным runtime; только `api` |
@@ -216,14 +216,20 @@ review-worker при старте с `RuntimeError`, в тексте котор�
 
 ### Installed GitLab — защищённая конфигурация и управление (#169)
 
-`GitLabRuntimeSettings` используется trusted CLI, webhook replay и review worker.
+`GitLabRuntimeSettings` используется процессом `api` (self-service подключение из портала,
+#375), trusted CLI, webhook replay и review worker.
 Токен принадлежит connection, не процессу: process `GITLAB_TOKEN` и
 `GITLAB_BASE_URL` не включают runtime и не являются fallback authority. API admission
-нуждается только в БД и digest webhook secret; ключ расшифрования в API не требуется.
+нуждается только в БД и digest webhook secret; keyring `gitlab.env` передаётся в
+`api` для шифрования и расшифровки PAT при self-service подключении из портала (решение техлида
+29.10, #375). **Компромисс безопасности:** keyring с правом расшифровки доступен internet-facing
+`api` (и скрыт от логов); это тот же осознанный компромисс, что у `bitbucket.env` (раздел
+«Bitbucket Cloud (#333)» ниже), в отличие от GitHub App PEM (`app.env`), который остаётся только
+у workers.
 
 | Переменная | Кто читает | Контракт |
 |---|---|---|
-| `GITLAB_CREDENTIAL_KEYS` | CLI, webhook/review workers | секретный JSON object key-ID → canonical standard-base64 ключ ровно 32 байта; 1–32 ключа, без duplicate JSON keys |
+| `GITLAB_CREDENTIAL_KEYS` | API, CLI, webhook/review workers | секретный JSON object key-ID → canonical standard-base64 ключ ровно 32 байта; 1–32 ключа, без duplicate JSON keys |
 | `GITLAB_ACTIVE_KEY_ID` | те же процессы | ID существующего ключа для новых ciphertext; ID 1–64 символа `[A-Za-z0-9][A-Za-z0-9._-]*` |
 | `GITLAB_ALLOWED_ORIGINS` | те же процессы | JSON array из 1–32 различных точных canonical HTTPS origins, без path/query/userinfo/trailing slash и явного `:443` |
 | `GITLAB_PRIVATE_ORIGINS` | те же процессы | optional JSON array (по умолчанию `[]`), subset allowed; private адрес/host требует явного exact opt-in |
@@ -234,8 +240,8 @@ Staging источники: `GITLAB_CREDENTIAL_KEYS` — **secret** Environment 
 `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` и
 `GITLAB_WEBHOOK_INTAKE_ENABLED` — одноимённые **variables**. В GitHub UI вводится
 raw JSON: `{"key-id":"<base64>"}` или `["https://gitlab.com"]`, без внешних одинарных
-кавычек из shell-примеров `.env.example`. Keyring получает только `gitlab.env`
-(оба workers и operator); API получает только admission flag через `api.env`.
+кавычек из shell-примеров `.env.example`. Keyring получает `gitlab.env`
+(`api`, оба workers и operator); API дополнительно получает admission flag через `api.env`.
 У bootstrap, БД, broker/cache и мониторинга keyring/PAT нет.
 
 Первоначальная настройка: полный core, `GITLAB_WEBHOOK_INTAKE_ENABLED=false`, затем
@@ -729,7 +735,7 @@ Prod-выкат (`deploy-prod.yml`, job `deploy-prod`) идёт в Environment `
 | `GH_WEBHOOK_SECRET` | один secret на App: `openssl rand -hex 32` → secret Environment → Deploy prod → после «deployed» вставить значение в webhook-настройки App → переотправить доставки с 401 | `api` | доставки между рестартом `api` и обновлением App получают 401 (без повтора со стороны GitHub), при пустом secret — 503; переотправить из Recent Deliveries |
 | `GH_CLIENT_SECRET` | создать новый client secret → задать → Deploy prod → удалить старый | `api` | ничего, пока старый действует |
 | `GH_APP_ID`, `GH_CLIENT_ID` | не ротируются: меняются только вместе с новым App (новые ключ, client secret, webhook secret, bot login и переустановка): задать все эти secrets и variable `GH_APP_BOT_LOGIN` → Deploy prod → в репозитории UI `dmc-268-ui-t6` задать variables `VITE_GITHUB_CLIENT_ID` и `VITE_GITHUB_APP_SLUG` нового App и пересобрать и выкатить UI (значения вшиваются в образ при сборке) → переустановить новый App и войти на prod UI, чтобы установки привязались | при полной замене App `api` (`GH_CLIENT_ID` → `GITHUB_CLIENT_ID`, `api.env`, и остальные секреты App), `worker` (`GH_APP_ID` → `GITHUB_APP_ID`, `app.env`) и `webhook-worker` (`app.env`, `GH_APP_BOT_LOGIN` в `webhook-worker.env`) | до перенастройки и повторной установки: установки старого App новому неизвестны, installation token для них не выдаётся — публикация и проекция доставок по старым репозиториям не работают; доставки от старого App получают 401 (webhook secret уже новый); вход не работает, пока UI собран со старым client id: `api` обменивает код с новым, а UI отправляет на вход старый App; пока новый App не установлен и вход не привязал установку, новые репозитории не подключаются |
-| `GITLAB_CREDENTIAL_KEYS` | не заменять весь набор: добавить новый key ID к существующему JSON по процедуре keyring из «Installed GitLab» (`gh secret set GITLAB_CREDENTIAL_KEYS --env production -R larchanka-training/dmc-268-api-t6 < файл`) → сменить variable `GITLAB_ACTIVE_KEY_ID` на новый ID → Deploy prod. Старые key ID остаются, пока [оператор перешифровки](KEY_ROTATION.md) не подтвердит отсутствие старых key IDs | `worker`, `webhook-worker` (`gitlab.env`), профиль `gitlab-admin` | без старого key ID расшифровка сохранённых токенов закрыта: установки GitLab перестают работать. Пока GitLab на prod выключен, строка нужна только при первом включении |
+| `GITLAB_CREDENTIAL_KEYS` | не заменять весь набор: добавить новый key ID к существующему JSON по процедуре keyring из «Installed GitLab» (`gh secret set GITLAB_CREDENTIAL_KEYS --env production -R larchanka-training/dmc-268-api-t6 < файл`) → сменить variable `GITLAB_ACTIVE_KEY_ID` на новый ID → Deploy prod. Старые key ID остаются, пока [оператор перешифровки](KEY_ROTATION.md) не подтвердит отсутствие старых key IDs | `api`, `worker`, `webhook-worker` (`gitlab.env`), профиль `gitlab-admin` | без старого key ID расшифровка сохранённых токенов закрыта: установки GitLab перестают работать. Пока GitLab на prod выключен, строка нужна только при первом включении |
 | `BITBUCKET_CREDENTIAL_KEYS` | так же, по разделу «Bitbucket Cloud (#333)» с `--env production`: добавить новый ключ к keyring, сменить `BITBUCKET_ACTIVE_KEY_ID`, Deploy prod. После deploy запустить [оператор перешифровки](KEY_ROTATION.md); старый ключ удалять только после успешного verify без старых строк | `api`, `worker`, `webhook-worker` (`bitbucket.env`) | без старого key ID записи, зашифрованные им, не читаются; образ после отката должен понимать текущие key ID |
 | `AUTH_JWT_PRIVATE_KEY` + `AUTH_JWT_PUBLIC_KEY` | парой: команды `openssl` из §1 с `--env production` → Deploy prod | `api` | выданный до выката access JWT (15 мин) один раз получит 401; refresh-токен переживает смену (непрозрачный хеш в БД), SPA обновляет токен и повторяет запрос один раз (UI-репозиторий `dmc-268-ui-t6`, `src/shared/api/client.ts`), пользователи остаются в сессии |
 
@@ -854,7 +860,7 @@ flowchart LR
   script --> envfile["<APP_DIR>/.env\nchmod 600"]
   script --> appenv["<APP_DIR>/api.env, app.env,\nworker.env, webhook-worker.env, gitlab.env, bitbucket.env\nchmod 600"]
   envfile --> compose["docker compose --env-file"]
-  appenv --> compose2["env_file: api.env → api,\napp.env → worker, webhook-worker,\nworker.env → worker,\nwebhook-worker.env → webhook-worker,\ngitlab.env → workers + operator profile,\nbitbucket.env → api, worker, webhook-worker"]
+  appenv --> compose2["env_file: api.env → api,\napp.env → worker, webhook-worker,\nworker.env → worker,\nwebhook-worker.env → webhook-worker,\ngitlab.env → api, workers + operator profile,\nbitbucket.env → api, worker, webhook-worker"]
   script --> logout["docker logout ghcr.io"]
 ```
 

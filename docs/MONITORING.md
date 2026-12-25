@@ -502,6 +502,12 @@ docker compose -p dmc-268-api-staging logs worker --no-log-prefix | jq -c 'selec
 - Значения задаёт выкат, не compose-файл: `OTEL_EXPORTER_OTLP_ENDPOINT` и `DEPLOY_ENVIRONMENT` (`deployment.environment.name`) лежат в `.env` стека. Staging берёт умолчания: `http://tempo:4318` и `staging`. Prod: окружение `prod`, экспорт выключен (пустой endpoint), пока у prod нет своего Tempo; тогда задать endpoint в `deploy-prod.yml`. Откат их не меняет.
 - Внутренние DSN соединений с паролями (`DATABASE_URL`, `RABBITMQ_URL`, `REDIS_URL`) сконфигурированы через переменные окружения деплоя и не маскируются в `JsonFormatter`: скраббер сфокусирован на токенах внешних провайдеров (`ghp_`, `github_pat_`, JWT, заголовках `Authorization`) и секретах из `_SECRET_ENV_SUFFIXES` (`_SECRET`, `_TOKEN`, `_API_KEY`, `_PRIVATE_KEY` и др.).
 
+### Остаточные to-do по цепочке `delivery_id` и check-run (#468 Ч.3)
+
+- **Как восстанавливается цепочка сейчас:** приём в `api` пишет `<Provider> webhook receipt <delivery_id> status=pending|duplicate` (общий путь для GitHub, GitLab и Bitbucket), проекция в `webhook-worker` пишет `<Provider> webhook delivery <delivery_id> event=... status=... detail=... run=<run_id>` (в `tests/test_webhook_full_path.py` проверена реальная связка диспетчера с `TryEnqueueWebhookRun`). Звено **сбой** ищется уже не по `delivery_id`, а по связке `run=<run_id>` → `run_id` (например, предупреждение `lease_expired` в `ReconcileRuns`, проверенное в `tests/test_reconcile_runs.py`). Проброс `delivery_id` в ошибки публикации внутри `TryEnqueueWebhookRun` и воркеров GitLab/Bitbucket оставлен в to-do.
+- **Повторное закрытие check-run при сбое публикации `lease_expired`:** `ReconcileRuns` переводит просроченный прогон (`attempt >= MAX_ATTEMPTS`) в `failed` (`lease_expired`), пишет предупреждение после `commit()` и один раз переотправляет сообщение, чтобы `RunGuard` закрыл check-run как `neutral`. Если эта разовая публикация в очередь не удалась, `stale_queued` больше не выберет `failed`-прогон, и check-run может остаться `in_progress` — отдельный повтор/сверка терминальных GitHub-прогонов вынесены в to-do.
+- **Прочие терминальные переходы без сообщения для `RunGuard`:** `requeue` с `installation_unavailable`, `retire_stale_origin` и массовая отмена `installation_replaced` — закрыть GitHub check-run на этих путях нельзя, так как доступ GitHub App уже отсутствует.
+
 ## 12. SLA prod
 
 ### Цели
