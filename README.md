@@ -356,6 +356,7 @@ Prod App публичный: [ai-codereviewer-bot](https://github.com/apps/ai-co
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Цепочка от вебхука до опубликованного ревью: что работает в коде сейчас, одной страницей |
 | [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md) | Курсовой VPS и DNS, архитектура Hetzner, Terraform (`api-staging` + `ui-staging`), удаление стенда |
 | [docs/CICD.md](docs/CICD.md) | Пайплайн, deployment, rollback, цели выката и edge-прокси |
+| [docs/DR_PLAN.md](docs/DR_PLAN.md) | План восстановления: сервисы, упавший сервис, стенд с нуля, fail open и fail closed по классам сбоев |
 | [docs/SECRETS.md](docs/SECRETS.md) | Перечень secrets, доставка на staging, git и логи |
 | [docs/GITHUB_APP.md](docs/GITHUB_APP.md) | Публичная страница GitHub App: владельцы, манифест, права |
 | [docs/WEBHOOK_WORKER.md](docs/WEBHOOK_WORKER.md) | webhook-worker: запуск, проекция событий PR и лейбла `ai-review`, повторы квитанций |
