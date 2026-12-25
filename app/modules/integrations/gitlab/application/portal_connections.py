@@ -258,12 +258,21 @@ class ManageGitLabPortalConnections:
                 if stored:
                     auto_created = True
                 else:
-                    await self._hooks.delete_project_hook(
+                    removed = await self._hooks.delete_project_hook(
                         origin=origin,
                         token=token,
                         project_id=project_id,
                         hook_id=hook_id,
                     )
+                    if not removed:
+                        _LOGGER.warning(
+                            "GitLab compensating project hook delete failed",
+                            extra={
+                                "installation_id": str(activated.installation_id),
+                                "project_id": project_id,
+                                "hook_id": hook_id,
+                            },
+                        )
         return PortalConnectResult(
             installation_id=activated.installation_id,
             repository_id=binding.repository_id,

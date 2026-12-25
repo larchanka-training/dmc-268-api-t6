@@ -10,51 +10,24 @@ import httpx
 import pytest
 
 from app.modules.auth.application.scope import AuthScope
-from app.modules.integrations.gitlab.application.manage_connection import (
-    GitLabOriginPolicy,
-)
-from app.modules.integrations.gitlab.application.portal_connections import (
-    DEFAULT_GITLAB_ORIGIN,
-    ManageGitLabPortalConnections,
-)
+from app.modules.integrations.gitlab.application.manage_connection import GitLabOriginPolicy
+from app.modules.integrations.gitlab.application.portal_connections import DEFAULT_GITLAB_ORIGIN
 from app.modules.integrations.gitlab.infrastructure.project_hooks import GitLabProjectHooks
-from app.modules.repositories.application.onboard_repository import DefaultRuleSet
-from tests.test_gitlab_portal_connections import (
+from tests.gitlab_portal_fakes import (
     SECRET_CANARY,
     TOKEN_CANARY,
     WORKSPACE_A,
-    _client_for,
-    _FakeCodec,
-    _FakeProjects,
-    _FakeStore,
-    _FakeUow,
+    FakeCodec,
+    FakeStore,
+    build_portal_service,
+    client_for_portal,
 )
 
 
-def _make_service(
-    client: httpx.AsyncClient,
-    store: _FakeStore | None = None,
-) -> tuple[ManageGitLabPortalConnections, _FakeStore]:
-    actual_store = store or _FakeStore()
-    origin_policy = GitLabOriginPolicy(frozenset({DEFAULT_GITLAB_ORIGIN}))
-    rules = {
-        "backend": DefaultRuleSet(version=1, stack="backend", rules=[{"id": "b1", "text": "rule"}]),
-        "frontend": DefaultRuleSet(
-            version=1, stack="frontend", rules=[{"id": "f1", "text": "rule"}]
-        ),
-    }
-    service = ManageGitLabPortalConnections(
-        management_uow_factory=lambda: _FakeUow(actual_store),
-        portal_uow_factory=lambda: _FakeUow(actual_store),
-        codec=_FakeCodec(),
-        projects=_FakeProjects(),
-        origin_policy=origin_policy,
-        rule_sets=rules,
-        webhook_base_url="https://api.example.test",
-        secret_factory=lambda: SECRET_CANARY,
-        hooks=GitLabProjectHooks(client, origin_policy=origin_policy),
+def _hooks(client: httpx.AsyncClient) -> GitLabProjectHooks:
+    return GitLabProjectHooks(
+        client, origin_policy=GitLabOriginPolicy(frozenset({DEFAULT_GITLAB_ORIGIN}))
     )
-    return service, actual_store
 
 
 @pytest.mark.anyio
@@ -73,9 +46,9 @@ async def test_gitlab_hook_auto_created_on_connect_and_deleted_on_disconnect(
         return httpx.Response(500)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        service, store = _make_service(http)
+        service, store, _ = build_portal_service(hooks=_hooks(http))
         with caplog.at_level(logging.DEBUG):
-            for client in _client_for(service, (WORKSPACE_A,)):
+            for client in client_for_portal(service, (WORKSPACE_A,)):
                 created = client.post(
                     f"/api/workspaces/{WORKSPACE_A}/gitlab/connections",
                     json={"token": TOKEN_CANARY, "projectId": 42},
@@ -137,9 +110,9 @@ async def test_gitlab_hook_connect_falls_back_to_manual_on_hook_error(
         return httpx.Response(status_code, text=f"{TOKEN_CANARY} {SECRET_CANARY}")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        service, store = _make_service(http)
+        service, store, _ = build_portal_service(hooks=_hooks(http))
         with caplog.at_level(logging.DEBUG):
-            for client in _client_for(service, (WORKSPACE_A,)):
+            for client in client_for_portal(service, (WORKSPACE_A,)):
                 created = client.post(
                     f"/api/workspaces/{WORKSPACE_A}/gitlab/connections",
                     json={"token": TOKEN_CANARY, "projectId": 42},
@@ -169,9 +142,9 @@ async def test_gitlab_hook_delete_failure_still_revokes_and_requests_manual_clea
         return httpx.Response(500, text=TOKEN_CANARY)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        service, store = _make_service(http)
+        service, store, _ = build_portal_service(hooks=_hooks(http))
         with caplog.at_level(logging.DEBUG):
-            for client in _client_for(service, (WORKSPACE_A,)):
+            for client in client_for_portal(service, (WORKSPACE_A,)):
                 created = client.post(
                     f"/api/workspaces/{WORKSPACE_A}/gitlab/connections",
                     json={"token": TOKEN_CANARY, "projectId": 42},
@@ -198,7 +171,7 @@ async def test_gitlab_hook_delete_404_counts_as_removed() -> None:
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        service, _ = _make_service(http)
+        service, _, _ = build_portal_service(hooks=_hooks(http))
         scope = AuthScope(user_id=1, workspace_ids=(WORKSPACE_A,))
         conn = await service.connect(
             scope=scope, workspace_id=WORKSPACE_A, token=TOKEN_CANARY, project_id=42
@@ -210,3 +183,73 @@ async def test_gitlab_hook_delete_404_counts_as_removed() -> None:
         )
     assert res.webhook_removed is True
     assert res.manual_webhook_cleanup_required is False
+
+
+@pytest.mark.anyio
+async def test_gitlab_hook_persist_failure_triggers_compensating_delete_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": 321})
+        return httpx.Response(500)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        store = FakeStore(fail_set_hook_id=True)
+        service, _, _ = build_portal_service(store=store, hooks=_hooks(http))
+        scope = AuthScope(user_id=1, workspace_ids=(WORKSPACE_A,))
+        with caplog.at_level(logging.WARNING):
+            conn = await service.connect(
+                scope=scope, workspace_id=WORKSPACE_A, token=TOKEN_CANARY, project_id=42
+            )
+    assert conn.webhook_auto_created is False
+    assert conn.webhook_secret == SECRET_CANARY
+    assert calls == [
+        "POST /api/v4/projects/42/hooks",
+        "DELETE /api/v4/projects/42/hooks/321",
+    ]
+    assert "compensating project hook delete failed" in caplog.text.lower()
+
+
+@pytest.mark.anyio
+async def test_gitlab_hook_decrypt_failure_on_disconnect_requests_manual_cleanup() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"id": 654})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        codec = FakeCodec()
+        service, store, _ = build_portal_service(codec=codec, hooks=_hooks(http))
+        scope = AuthScope(user_id=1, workspace_ids=(WORKSPACE_A,))
+        conn = await service.connect(
+            scope=scope, workspace_id=WORKSPACE_A, token=TOKEN_CANARY, project_id=42
+        )
+        codec.fail_decrypt = True
+        res = await service.disconnect(
+            scope=scope, workspace_id=WORKSPACE_A, installation_id=conn.installation_id
+        )
+    assert store.connections_by_id[conn.installation_id].revoked is True
+    assert res.webhook_removed is False
+    assert res.manual_webhook_cleanup_required is True
+
+
+@pytest.mark.anyio
+async def test_gitlab_hook_transport_error_and_non_json_fall_back_to_manual() -> None:
+    def connect_error(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("boom")
+
+    def non_json(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, text="not-json")
+
+    for transport_handler in (connect_error, non_json):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)) as http:
+            result = await _hooks(http).create_project_hook(
+                origin=DEFAULT_GITLAB_ORIGIN,
+                token=TOKEN_CANARY,
+                project_id=42,
+                url="https://api.example.test/webhooks/gitlab/x",
+                secret=SECRET_CANARY,
+            )
+            assert result is None

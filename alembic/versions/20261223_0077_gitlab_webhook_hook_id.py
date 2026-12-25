@@ -1,7 +1,7 @@
 """Add nullable webhook_hook_id to gitlab_connections for auto project hooks (#375 Part 2).
 
-Revision ID: 20261222_0076
-Revises: 20261215_0075
+Revision ID: 20261223_0077
+Revises: 20261217_0076
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261222_0076"
-down_revision = "20261215_0075"
+revision = "20261223_0077"
+down_revision = "20261217_0076"
 branch_labels = None
 depends_on = None
 
