@@ -17,12 +17,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from tests.ci_workflow import REPO_ROOT, REQUIRED_CHECKS, ci_workflow, git, git_env, job_step
 
 SCRIPT = REPO_ROOT / "scripts/skylos_quality.sh"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 JOB_ID = "skylos-quality"
+FULL_SCAN_WORKFLOW = REPO_ROOT / ".github/workflows/skylos-full-scan.yml"
 # Skylos 5.x lists these as advice in a diff scan; the gate counts them only by name.
 FUNCTION_RULES = ["SKY-Q301", "SKY-C303", "SKY-C304"]
 SHA_PINNED = re.compile(r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
@@ -411,13 +413,50 @@ def test_reports_default_to_a_temporary_directory(tmp_path: Path) -> None:
     assert reports.is_dir() and not reports.is_relative_to(REPO_ROOT)
 
 
-@pytest.mark.parametrize("args", [(), ("",), ("a", "b", "c")])
+@pytest.mark.parametrize("args", [(), ("",), ("a", "b", "c"), ("--full", "b", "c")])
 def test_a_missing_base_is_a_usage_error(tmp_path: Path, args: tuple[str, ...]) -> None:
     result, calls = _run_script(tmp_path, *args)
 
     assert result.returncode == 2
-    assert "usage: scripts/skylos_quality.sh BASE_REF [REPORT_DIR]" in result.stderr
+    assert "usage: scripts/skylos_quality.sh BASE_REF|--full [REPORT_DIR]" in result.stderr
     assert calls == []
+
+
+def test_the_full_scan_reports_everything_and_fails_on_no_finding(tmp_path: Path) -> None:
+    reports = tmp_path / "reports"
+
+    result, calls = _run_script(tmp_path, "--full", str(reports))
+
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1, calls
+    assert calls[0].startswith(SKYLOS)
+    options = calls[0].split()
+    # --force: findings never fail it. No --gate: a full scan has no merge base to read from.
+    assert {"--quality", "--danger", "--secrets", "--force"} <= set(options)
+    assert not {"--gate", "--diff", "--diff-base"} & set(options)
+    # Without the grep check dead code is mostly false positives.
+    assert "--no-grep-verify" not in options
+    assert f"--format json-ci -o {reports}/full-scan.json" in calls[0]
+    assert (reports / "full-scan.json").is_file()
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_a_full_scan_that_breaks_fails(tmp_path: Path, code: int) -> None:
+    result, _ = _run_script(tmp_path, "--full", str(tmp_path / "reports"), exits=str(code))
+
+    assert result.returncode == code
+
+
+def test_a_full_scan_removes_the_report_of_an_earlier_run(tmp_path: Path) -> None:
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "full-scan.json").write_text("stale", encoding="utf-8")
+    broken = "#!/usr/bin/env bash\nexit 1\n"
+
+    result, _ = _run_script(tmp_path, "--full", str(reports), fakes={"uvx": broken})
+
+    assert result.returncode == 1
+    assert not (reports / "full-scan.json").exists()
 
 
 def test_skylos_is_pinned_only_in_the_script() -> None:
@@ -543,3 +582,40 @@ def test_a_push_is_checked_against_the_push_range(tmp_path: Path) -> None:
     before = "4ffabb1020f53a5d6652adf8021c2ede16dda4f0"
 
     assert _gate_args(tmp_path, tmp_path, "push", before) == [before, f"{tmp_path}/skylos"]
+
+
+def test_the_full_scan_workflow_only_reports() -> None:
+    workflow: dict[Any, Any] = yaml.safe_load(FULL_SCAN_WORKFLOW.read_text(encoding="utf-8"))
+
+    triggers: dict[str, Any] = workflow[True]
+    assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
+    assert triggers["push"] == {"branches": ["main"]}
+    # A PR that changes the scan or its config shows the report before the merge.
+    assert triggers["pull_request"] == {
+        "paths": [
+            ".github/workflows/skylos-full-scan.yml",
+            "scripts/skylos_quality.sh",
+            "pyproject.toml",
+        ]
+    }
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["concurrency"]["cancel-in-progress"] is True
+    assert list(workflow["jobs"]) == ["skylos-full-scan"]
+    job = workflow["jobs"]["skylos-full-scan"]
+    assert job["name"] == "Skylos full scan"
+    assert job["name"] not in REQUIRED_CHECKS
+    for step in job["steps"]:
+        assert "${{" not in step.get("run", ""), step["name"]
+        # A crash of the scan stays red: findings alone never fail it.
+        assert "continue-on-error" not in step, step["name"]
+        if "uses" in step:
+            assert SHA_PINNED.match(step["uses"]), step["uses"]
+    scan = job_step(job, "Skylos full scan")
+    assert scan["run"] == 'scripts/skylos_quality.sh --full "${RUNNER_TEMP}/skylos"'
+    upload = job_step(job, "Upload Skylos report")
+    assert upload["if"] == "always()"
+    assert upload["with"] == {
+        "name": "skylos-full-scan",
+        "path": "${{ runner.temp }}/skylos/",
+        "if-no-files-found": "error",
+    }
