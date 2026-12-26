@@ -1127,6 +1127,46 @@ async def run_worker(
         )
 
 
+async def _build_llm_gateways(
+    settings: WorkerSettings,
+    stack: AsyncExitStack,
+    session_factory: async_sessionmaker[AsyncSession],
+    llm_transport: httpx.AsyncBaseTransport | None,
+    fx_transport: httpx.AsyncBaseTransport | None,
+) -> tuple[LlmGateway | None, LlmGateway | None]:
+    """The gateway of runs and the one of rules simulations; ``None`` without ``LLM_*``."""
+    if settings.llm is None:
+        _LOGGER.warning("LLM_MODEL is not set: %s; every review run fails", LLM_NOT_CONFIGURED)
+        return None, None
+    # One gateway of each kind and separate LLM/ECB HTTP pools per process.
+    result_cache: RedisReviewResultCache | None = None
+    fx_store: RedisFxQuoteStore | None = None
+    if settings.redis_url is not None:
+        # Second client on the same URL. Tokens, AST, and trees keep the shared client of
+        # ``_run_worker``, whose socket wait is unchanged (#209, #315).
+        result_redis = Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS,
+            socket_timeout=REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS,
+        )
+        stack.push_async_callback(result_redis.aclose)
+        result_cache = RedisReviewResultCache(cast(RedisLike, result_redis))
+        fx_store = RedisFxQuoteStore(cast(RedisLike, result_redis))
+    llm_client = await stack.enter_async_context(httpx.AsyncClient(transport=llm_transport))
+    fx_client = await stack.enter_async_context(httpx.AsyncClient(transport=fx_transport))
+    fx_provider = EcbFxQuoteCache(EcbFxRateAdapter(fx_client), store=fx_store)
+    gateway = build_gateway(
+        settings.llm,
+        llm_client,
+        session_factory,
+        fx_provider=fx_provider,
+        result_cache=result_cache,
+    )
+    return gateway, build_simulation_gateway(
+        settings.llm, llm_client, session_factory, fx_provider=fx_provider
+    )
+
+
 async def _run_worker(
     settings: WorkerSettings,
     *,
@@ -1163,38 +1203,9 @@ async def _run_worker(
             if settings.github_app_configured
             else None
         )
-        gateway: LlmGateway | None = None
-        simulation_gateway: LlmGateway | None = None
-        if settings.llm is None:
-            _LOGGER.warning("LLM_MODEL is not set: %s; every review run fails", LLM_NOT_CONFIGURED)
-        else:
-            # One gateway and separate LLM/ECB HTTP pools per process.
-            result_cache: RedisReviewResultCache | None = None
-            fx_store: RedisFxQuoteStore | None = None
-            if settings.redis_url is not None:
-                # Second client on the same URL. Tokens, AST, and trees keep the
-                # shared client below, whose socket wait is unchanged (#209, #315).
-                result_redis = Redis.from_url(
-                    settings.redis_url,
-                    socket_connect_timeout=REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS,
-                    socket_timeout=REVIEW_RESULT_CACHE_SOCKET_TIMEOUT_SECONDS,
-                )
-                stack.push_async_callback(result_redis.aclose)
-                result_cache = RedisReviewResultCache(cast(RedisLike, result_redis))
-                fx_store = RedisFxQuoteStore(cast(RedisLike, result_redis))
-            llm_client = await stack.enter_async_context(httpx.AsyncClient(transport=llm_transport))
-            fx_client = await stack.enter_async_context(httpx.AsyncClient(transport=fx_transport))
-            fx_provider = EcbFxQuoteCache(EcbFxRateAdapter(fx_client), store=fx_store)
-            gateway = build_gateway(
-                settings.llm,
-                llm_client,
-                session_factory,
-                fx_provider=fx_provider,
-                result_cache=result_cache,
-            )
-            simulation_gateway = build_simulation_gateway(
-                settings.llm, llm_client, session_factory, fx_provider=fx_provider
-            )
+        gateway, simulation_gateway = await _build_llm_gateways(
+            settings, stack, session_factory, llm_transport, fx_transport
+        )
         redis: Redis | None = None
         if settings.redis_url is not None:
             # Tokens, AST facts, and file trees. The pool connects on first use
