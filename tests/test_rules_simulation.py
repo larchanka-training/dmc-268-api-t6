@@ -88,8 +88,18 @@ def test_a_valid_input_passes(mode: RulesSimulationMode, rules_md: str) -> None:
         DIFF.replace("\n", "\r\n"),
         "@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n",
         DIFF + "\n\n",
+        "@@ -1,3 +1,3 @@\r\n a\r\n\r\n-b\r\n+c",
+        "@@ -1 +1 @@\r\n-a\r\n\\ No newline at end of file\r\n+b",
     ],
-    ids=["hunk", "git-headers", "crlf", "blank-context-line-without-its-space", "blank-tail"],
+    ids=[
+        "hunk",
+        "git-headers",
+        "crlf",
+        "blank-context-line-without-its-space",
+        "blank-tail",
+        "crlf-without-a-final-newline",
+        "crlf-with-the-no-newline-marker",
+    ],
 )
 def test_a_pasted_diff_of_one_file_passes(content: str) -> None:
     check_simulation_input(_request(mode=RulesSimulationMode.DIFF, content=content))
@@ -102,6 +112,8 @@ def test_a_pasted_diff_of_one_file_passes(content: str) -> None:
         "@@ -1 +1 @@\n-a\n",
         "@@ -1 +1 @@\n-a\n+b\n+c\n",
         "@@ -0,0 +0 @@\n+b\n",
+        "@@ -0,0 +0,0 @@\n",
+        "@@ -1 +1 @@\n a\n",
         "@@ -5 +5 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+b\n",
         DIFF + "diff --git a/src/b.py b/src/b.py\n" + DIFF,
         f"@@ -{'9' * 5_000} +1 @@\n-a\n+b\n",
@@ -112,6 +124,8 @@ def test_a_pasted_diff_of_one_file_passes(content: str) -> None:
         "cut",
         "extra-line",
         "line-zero",
+        "no-lines",
+        "no-changed-line",
         "hunks-out-of-order",
         "two-files",
         "number-python-cannot-convert",
