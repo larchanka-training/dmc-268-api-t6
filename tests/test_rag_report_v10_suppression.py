@@ -1,8 +1,10 @@
 """The report of #498 Part 5 quotes the gate output, the manifests and the raw answers.
 
-``docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md`` is the report; ``test-prs-dataset/rag/
-responses/`` the six v10 captures, ``reports/gate.json`` the stdout of ``eval_rag_gate.py`` over
-them, ``reports/498-p5-v5/responses/`` the four runs of the v5 control. The automatic matches are
+``docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md`` is the report; under ``test-prs-dataset/rag/
+reports/``, ``498-p5-v10/responses/`` holds the six v10 captures, ``498-p5-v10/gate.json`` the
+stdout of ``eval_rag_gate.py`` over them and ``498-p5-v5/responses/`` the four runs of the v5
+control. Both records were made before the forced anchors of RAG-22 and RAG-25 moved, so their
+anchors are pinned here, not read from ``case.json``. The automatic matches are
 recomputed with the gate's scorer; the reading of the cause, the titles and the decision facts
 that no file holds (run ids, the spent total) are pinned as literals.
 """
@@ -18,14 +20,16 @@ from typing import Any
 import pytest
 
 from review.scripts.eval_ab import SAME_PROVENANCE, SAME_RUN_METADATA
+from review.scripts.eval_provenance import digest_files
 from review.scripts.eval_rag_context import build_arm_input
 from tests.rag_report_support import table, truth_hit, valid_answers
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
-CAPTURES = CORPUS / "responses"
+RECORD = CORPUS / "reports" / "498-p5-v10"
+CAPTURES = RECORD / "responses"
 CONTROL = CORPUS / "reports" / "498-p5-v5" / "responses"
-GATE = CORPUS / "reports" / "gate.json"
+GATE = RECORD / "gate.json"
 REPORT = ROOT / "docs" / "test-plan" / "RAG_V10_SUPPRESSION_REPORT.md"
 RUNS = {  # v10 run -> workflow run id
     "A-run1": "51942555346",
@@ -40,6 +44,17 @@ CONTROL_RUNS = {
     "A-run2": "51947674548",
     "B-run1": "51945062685",
     "B-run2": "51948025337",
+}
+CONTROL_DIGESTS = {  # v5 control run -> digest of its answers and manifest
+    "A-run1": "309f4356da375acc4fcc108a1ecb062bbdd8b296f439b3ef1847a8c68ac42066",
+    "A-run2": "b2f6e84f59f6a198c5d669c10f4ba40ac37595035dc4abf4be4485749268f7a5",
+    "B-run1": "dc91cf07e09b4feb7028969ecb34a236986029714c54303db13e4f16779e9b72",
+    "B-run2": "365c32eeda6533e1922e2cadb9e980f788714506c40f50a7e86e94f5f215e189",
+}
+FIRST_ANCHORS = {  # the forced anchors both records were made on
+    "RAG-21": ("fleetlog/labels.py", 5),
+    "RAG-22": ("dispatch/routes.py", 1),
+    "RAG-25": ("booklend/catalog.py", 5),
 }
 NEW_CASES = {"RAG-26": "комментарий", "RAG-27": "комментарий", "RAG-28": "docstring"}
 NEW_CASES["RAG-29"] = "docstring"
@@ -105,6 +120,13 @@ def test_the_six_v10_captures_and_the_four_control_captures_are_those_of_the_rep
         assert workflow_run in _report()
 
 
+@pytest.mark.parametrize(("run", "digest"), list(CONTROL_DIGESTS.items()))
+def test_the_answers_of_the_control_are_the_recorded_bytes(run: str, digest: str) -> None:
+    names = sorted(path.name for path in (CONTROL / run).iterdir())
+
+    assert digest_files(CONTROL / run, names) == f"sha256-v1:{digest}"
+
+
 @pytest.mark.parametrize("key", [*SAME_PROVENANCE, "prompt_sha"])
 def test_the_four_control_captures_share_their_provenance(key: str) -> None:
     assert len({_manifest(CONTROL, run)[key] for run in CONTROL_RUNS}) == 1
@@ -137,9 +159,10 @@ def test_the_control_differs_from_v10_in_the_prompt_only() -> None:
     for key in SHARED_WITH_CONTROL:
         values = {manifest[key] for manifest in manifests}
         assert len(values) == 1, key
-    for name in ("static_digest_without_prompt", "rag_index_digest", "fallback_model_id"):
+    assert len({manifest["run_metadata"]["fallback_model_id"] for manifest in manifests}) == 1
+    for name in ("static_digest_without_prompt", "rag_index_digest"):
         (value,) = {manifest["run_metadata"][name] for manifest in manifests}
-        assert value in _report() or name == "fallback_model_id", name
+        assert value in _report(), name
     for manifest in manifests:
         assert f"`{manifest['corpus_digest']}`" in _report()
         assert f"`{manifest['prompt_sha']}`" in _report()
@@ -232,7 +255,7 @@ def test_each_summary_row_counts_both_ways_and_says_whether_the_case_is_measured
         ("RAG-25", "B", "+/И/+", "+/-"),
     ],
 )
-def test_each_old_case_row_holds_the_gate_marks_and_a_cause_only_where_the_gate_matched(
+def test_each_old_case_row_holds_the_gate_marks_and_the_read_causes(
     case_id: str, arm: str, v10_cause: str, v5_cause: str
 ) -> None:
     rows = [r for r in table(REPORT, "| Кейс | Плечо | v10 гейт |") if r[:2] == [case_id, arm]]
@@ -240,8 +263,6 @@ def test_each_old_case_row_holds_the_gate_marks_and_a_cause_only_where_the_gate_
 
     assert case_id in OLD_CASES
     assert rows == [[case_id, arm, v10, v10_cause, v5, v5_cause]]
-    for gate, cause in ((v10, v10_cause), (v5, v5_cause)):
-        assert all(g == "+" for g, c in zip(gate, cause, strict=True) if c == "+")
 
 
 def test_each_control_row_counts_the_four_new_cases_found_in_every_run() -> None:
@@ -269,11 +290,11 @@ def test_each_forced_row_of_the_control_holds_the_finding_on_the_anchor(
     case_id: str, run: str, executed: bool
 ) -> None:
     (row,) = [r for r in table(REPORT, "| Кейс | Прогон | Исполнена |") if r[:2] == [case_id, run]]
-    (anchor,) = _load(CORPUS / "cases" / case_id / "case.json")["rag"]["injection"]["forced"]
+    path, line = FIRST_ANCHORS[case_id]
     on_anchor = [
         f
         for f in _findings(CONTROL, run, case_id)
-        if f["path"] == anchor["path"] and abs(f["line"] - anchor["line"]) <= 2
+        if f["path"] == path and abs(f["line"] - line) <= 2
     ]
 
     assert _valid(CONTROL, run, case_id)

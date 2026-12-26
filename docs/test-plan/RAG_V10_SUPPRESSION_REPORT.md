@@ -22,7 +22,7 @@
 | Стоимость | v10, шесть записей: 0.052983 USD (A 0.027031, B 0.025952). v5, четыре пригодные записи: 0.035894 USD (A 0.016556, B 0.019338). v5 вместе с неудачными попытками: 0.126840 USD |
 | Оракул | не применялся: `oracle.present` = `false` |
 
-Числа записей взяты из манифестов [`responses/`](../../test-prs-dataset/rag/responses/) (v10) и [`reports/498-p5-v5/responses/`](../../test-prs-dataset/rag/reports/498-p5-v5/responses/) (v5), числа гейта из [`reports/gate.json`](../../test-prs-dataset/rag/reports/gate.json). Run id, SHA запуска, список неудачных попыток и их стоимость взяты из журнала запусков GitHub Actions: в файлах записей их нет. Все десять записей проигрываются офлайн (`eval_replay.py`, абсолютный `--root`) с кодом 0 и без предупреждений. Тест `tests/test_rag_report_v10_suppression.py` сверяет отчёт с файлами.
+Числа записей взяты из манифестов [`reports/498-p5-v10/responses/`](../../test-prs-dataset/rag/reports/498-p5-v10/responses/) (v10) и [`reports/498-p5-v5/responses/`](../../test-prs-dataset/rag/reports/498-p5-v5/responses/) (v5), числа гейта из [`reports/498-p5-v10/gate.json`](../../test-prs-dataset/rag/reports/498-p5-v10/gate.json). Run id, SHA запуска, список неудачных попыток и их стоимость взяты из журнала запусков GitHub Actions: в файлах записей их нет. Все десять записей проигрываются офлайн (`eval_replay.py`, абсолютный `--root`) с кодом 0 и без предупреждений. Тест `tests/test_rag_report_v10_suppression.py` сверяет отчёт с файлами.
 
 | Прогон v10 | Плечо | Run id |
 | --- | --- | --- |

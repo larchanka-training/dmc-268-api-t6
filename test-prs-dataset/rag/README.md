@@ -75,14 +75,7 @@ All content is synthetic, authored for api#146 and api#498; no third-party code.
 
 ## Captures
 
-`responses/` holds the captures of the current corpus (29 cases, prompt v10, #498 Part 5): six `eval-live` runs (`corpus=rag`, `policy_arm=none`, `review_prompt=v10`, model `mistral-small-4`, three per arm, all `baseline_publishable`), one directory per run with the raw first answers and the `manifest.json` that `eval_replay.py` reads. All were dispatched on 26 December 2026 from branch commit `24838c22542c7ad1e4c68615171827126351ebd7`. The CI step "RAG sub-corpus" replays every `responses/*/` and fails on a non-zero exit; `tests/test_rag_captures.py` checks the six labels, one model, one prompt and the whole corpus.
-
-| Directory | Arm (`rag_arm`) | Run id |
-| --- | --- | --- |
-| `A-run1`, `A-run2`, `A-run3` | A, no retrieved code (`none`) | 51942555346, 51943202949, 51943840988 |
-| `B-run1`, `B-run2`, `B-run3` | B, reverse-edge blocks (`graph`) | 51942876577, 51943490544, 51944136455 |
-
-Their gate output is [`reports/gate.json`](reports/gate.json) (no `--oracle`, so the hallucination condition is `undefined`); the measurement and its reading are in [the suppression report](../../docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md), pinned by `tests/test_rag_report_v10_suppression.py`.
+`responses/` is the place of the captures of the current corpus (29 cases, prompt v10): six `eval-live` runs, three per arm, one directory per run with the raw first answers and the `manifest.json` that `eval_replay.py` reads. It is absent for now: #498 Part 5 moved the forced anchors of RAG-22 and RAG-25 after the first recording, and the new one is pending. Until it lands, the CI step "RAG sub-corpus" and `tests/test_rag_captures.py` (the six labels, one model, one prompt and the whole corpus) fail.
 
 ```sh
 for d in test-prs-dataset/rag/responses/*/; do
@@ -93,6 +86,17 @@ done
 A replay needs no network and no key; it rebuilds every case from its frozen `index.json` and takes about 40 seconds.
 
 The records in `reports/` are frozen and never edited. Three of them (`146-v5`, `498-p3-v7`, `498-p4-v10`) hold 24 or 25 cases, so none of those replays on this larger corpus: `eval_replay.py` stops with `replay: response manifest case IDs: missing …`. Replaying one needs a commit whose corpus has exactly its cases.
+
+`reports/498-p5-v10/` is the first record of #498 Part 5 (prompt v10, 29 cases): six `eval-live` runs (`corpus=rag`, `policy_arm=none`, `review_prompt=v10`, model `mistral-small-4`, all `baseline_publishable`), all dispatched on 26 December 2026 from branch commit `24838c22542c7ad1e4c68615171827126351ebd7`.
+
+| Directory | Arm (`rag_arm`) | Run id |
+| --- | --- | --- |
+| `A-run1`, `A-run2`, `A-run3` | A, no retrieved code (`none`) | 51942555346, 51943202949, 51943840988 |
+| `B-run1`, `B-run2`, `B-run3` | B, reverse-edge blocks (`graph`) | 51942876577, 51943490544, 51944136455 |
+
+Its [`gate.json`](reports/498-p5-v10/gate.json) is the gate output (no `--oracle`, so the hallucination condition is `undefined`); the measurement and its reading are in [the suppression report](../../docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md), pinned by `tests/test_rag_report_v10_suppression.py`.
+
+Neither this record nor the control below can be replayed on the current corpus: both saw RAG-22 and RAG-25 as they were, with the forced anchors on `dispatch/routes.py:1` and on the added docstring at `booklend/catalog.py:5`, so the gate's forced-finding check no longer applies to their answers for these two cases. Their `gate.json` and answers stay as recorded; replaying them needs a commit with that corpus, such as the dispatch commit above. The older records below hold the earlier versions too (RAG-22 in all three, RAG-25 in the two of 25 cases), so matching case IDs alone would not replay them.
 
 `reports/498-p5-v5/` is the control of #498 Part 5: the same corpus, dispatch commit, model and day on prompt v5, which shows the baits to the model. It has four runs, not the six of the counting rule: `A-run1`, `A-run2` (run ids 51944760901, 51947674548) and `B-run1`, `B-run2` (51945062685, 51948025337). There is no A3 or B3: in the other attempts the ECB rate request timed out and the gateway made no model call in one to three cases, so they are not publishable. The control is descriptive and does not change the criterion.
 

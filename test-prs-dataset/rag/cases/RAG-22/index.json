@@ -19,7 +19,7 @@
     },
     {
       "path": "dispatch/reminders.py",
-      "blob_sha": "77d23b64092f2d123de1f0e94d8fd71aa6e5a204"
+      "blob_sha": "646127681ed47de41be6e1d44afc1772a6dbc7d6"
     },
     {
       "path": "dispatch/routes.py",
