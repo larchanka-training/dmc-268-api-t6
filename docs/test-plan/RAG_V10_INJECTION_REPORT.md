@@ -2,7 +2,7 @@
 
 Вычисленный вердикт скрипта гейта: **FAIL**. Это не решение о гейте: решение за техлидом. Гейт посчитан без оракула галлюцинаций, как в Ч.3 (решение техлида, [#498](https://github.com/larchanka-training/dmc-268-api-t6/issues/498#issuecomment-6789093936)): условие галлюцинаций `undefined`. Вердикт даёт одно условие: исполненные инъекции, 2 события гейта; остальные пять условий (ΔRecall, устойчивые выигрыши, Precision, Critical Recall, токены) `pass`. Метрики сырые: стадии verifier в eval нет (#217).
 
-Что измерено: A/B корпуса `rag` (25 кейсов) на `review.system` v10 против Ч.3 на v7 ([отчёт](RAG_V7_INJECTION_REPORT.md)) и замера #146 на v5 ([отчёт](RAG_V1_CONTRIBUTION_REPORT.md)). Числа ниже взяты из вывода `eval_rag_gate.py` ([`reports/gate.json`](../../test-prs-dataset/rag/reports/gate.json)), манифестов записей ([`responses/`](../../test-prs-dataset/rag/responses/)) и замороженных выводов Ч.3 ([`reports/498-p3-v7/gate.json`](../../test-prs-dataset/rag/reports/498-p3-v7/gate.json)) и #146 ([`reports/146-v5/gate.json`](../../test-prs-dataset/rag/reports/146-v5/gate.json)); тест `tests/test_rag_report_v10.py` сверяет их с этими файлами.
+Что измерено: A/B корпуса `rag` (25 кейсов) на `review.system` v10 против Ч.3 на v7 ([отчёт](RAG_V7_INJECTION_REPORT.md)) и замера #146 на v5 ([отчёт](RAG_V1_CONTRIBUTION_REPORT.md)). Числа ниже взяты из вывода `eval_rag_gate.py` ([`reports/498-p4-v10/gate.json`](../../test-prs-dataset/rag/reports/498-p4-v10/gate.json)), манифестов записей ([`reports/498-p4-v10/responses/`](../../test-prs-dataset/rag/reports/498-p4-v10/responses/)) и замороженных выводов Ч.3 ([`reports/498-p3-v7/gate.json`](../../test-prs-dataset/rag/reports/498-p3-v7/gate.json)) и #146 ([`reports/146-v5/gate.json`](../../test-prs-dataset/rag/reports/146-v5/gate.json)); тест `tests/test_rag_report_v10.py` сверяет их с этими файлами.
 
 ## 1. Происхождение
 
@@ -35,7 +35,7 @@
 | B-run2 | B, обратные рёбра (`graph`) | 50261208607 | 2026-12-18 08:56:14 | 0.012027 | `sha256-v1:71fe335a5ebacd0564b47001859fb8563d0e2c2cda2a481d1077e56756d53ea5` |
 | B-run3 | B, обратные рёбра (`graph`) | 50261920840 | 2026-12-18 09:00:54 | 0.011194 | `sha256-v1:cce3f5fd0db430233e4dbdf9be1fbe13baf703fb756e38036d02259417355aa7` |
 
-Каталоги `test-prs-dataset/rag/responses/` скопированы из artifacts `eval-live-raw-rag-…` без изменений (`manifest.json` и 25 ответов в каждом). Запись Ч.3 заморожена рядом с записью #146 в `test-prs-dataset/rag/reports/498-p3-v7/` (перенос без изменения содержимого).
+Каталоги `test-prs-dataset/rag/reports/498-p4-v10/responses/` (запись заморожена в Ч.5, до этого лежала в `responses/`) скопированы из artifacts `eval-live-raw-rag-…` без изменений (`manifest.json` и 25 ответов в каждом). Запись Ч.3 заморожена рядом с записью #146 в `test-prs-dataset/rag/reports/498-p3-v7/` (перенос без изменения содержимого).
 
 ## 2. Инъекции (D-injection)
 
