@@ -12,6 +12,7 @@ import json
 import logging
 import os
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -179,6 +180,11 @@ def _quoting_ids(models: FakeSimulationModels) -> Provider:
     return provider
 
 
+def _quoting_rule(_: FakeSimulationModels) -> Provider:
+    """Review answers whose ``rule_name`` is text of the rules: the whole answer is refused."""
+    return FakeSimulationModels([pasted_finding(3, rule_name=_RULES_SECRET)]).handle
+
+
 def _raising_client(_: FakeSimulationModels) -> Provider:
     """An error the gateway does not know, whose text is the request."""
 
@@ -188,51 +194,98 @@ def _raising_client(_: FakeSimulationModels) -> Provider:
     return provider
 
 
+@dataclass
+class Playground:
+    """One simulation of ``_POSTED`` and everything it leaves behind in the worker and the API."""
+
+    env: Env
+    caplog: pytest.LogCaptureFixture
+    spans: InMemorySpanExporter
+
+    def simulate(self, provider: Provider) -> dict[str, Any]:
+        """The answer of ``GET`` once the worker is done; neither secret may be anywhere."""
+        with self.caplog.at_level(logging.DEBUG), api(self.env, _ALICE) as (client, _):
+            created = client.post(f"/api/repos/{REPO_A}/rules-simulations", json=_POSTED)
+            _work(self.env, provider)
+            read = client.get(f"/api/rules-simulations/{created.json()['id']}")
+        exported = self.spans.get_finished_spans()
+        assert "review.simulation" in {span.name for span in exported}
+        in_production = JsonFormatter("worker")
+        for where, seen in {
+            "answer": read.text,
+            "row": self._stored_row(),
+            "development log": self.caplog.text,
+            "log records": "\n".join(map(in_production.format, self.caplog.records)),
+            "spans": "\n".join(span.to_json() for span in exported),
+        }.items():
+            assert seen, where
+            assert _CODE_SECRET not in seen, where
+            assert _RULES_SECRET not in seen, where
+        body: dict[str, Any] = read.json()
+        return body
+
+    def _stored_row(self) -> str:
+        stored: list[Any] = []
+
+        async def read_row(factory: async_sessionmaker[Any]) -> None:
+            columns = "to_jsonb(rules_simulations) - 'content' - 'rules_md'"
+            stored.extend(await _rows(factory, columns))
+
+        run_scenario(self.env, read_row)
+        return repr(stored)
+
+
+@pytest.fixture
+def playground(
+    env: Env, caplog: pytest.LogCaptureFixture, spans: InMemorySpanExporter
+) -> Playground:
+    return Playground(env, caplog, spans)
+
+
 @pytest.mark.parametrize(
     ("provider", "code", "cost"),
     [
         (_refusing_verifier, "verification_unavailable", 0.00002),
         (_quoting_answer, "llm_invalid_output", 0.00004),
+        (_quoting_rule, "llm_invalid_output", 0.00004),
         (_quoting_ids, "verification_invalid_output", 0.00006),
         (_raising_client, "internal_error", 0.0),
     ],
-    ids=["refused-verification", "unusable-answers", "quoting-ids", "raising-client"],
+    ids=[
+        "refused-verification",
+        "unusable-answers",
+        "quoting-rule",
+        "quoting-ids",
+        "raising-client",
+    ],
 )
 def test_a_failed_simulation_keeps_its_cost_and_leaks_neither_code_nor_rules(
-    env: Env,
-    caplog: pytest.LogCaptureFixture,
-    spans: InMemorySpanExporter,
+    playground: Playground,
     provider: Callable[[FakeSimulationModels], Provider],
     code: str,
     cost: float,
 ) -> None:
-    stored: list[Any] = []
+    body = playground.simulate(provider(FakeSimulationModels([pasted_finding(3)])))
 
-    async def read_row(factory: async_sessionmaker[Any]) -> None:
-        stored.extend(await _rows(factory, "to_jsonb(rules_simulations) - 'content' - 'rules_md'"))
-
-    with caplog.at_level(logging.DEBUG), api(env, _ALICE) as (client, _):
-        created = client.post(f"/api/repos/{REPO_A}/rules-simulations", json=_POSTED)
-        _work(env, provider(FakeSimulationModels([pasted_finding(3)])))
-        read = client.get(f"/api/rules-simulations/{created.json()['id']}")
-    run_scenario(env, read_row)
-
-    body = read.json()
     assert (body["status"], body["errorCode"], body["findings"]) == ("failed", code, None)
     assert body["costUsd"] == cost
-    exported = spans.get_finished_spans()
-    assert "review.simulation" in {span.name for span in exported}
-    in_production = JsonFormatter("worker")
-    for where, seen in {
-        "answer": read.text,
-        "row": repr(stored),
-        "development log": caplog.text,
-        "log records": "\n".join(in_production.format(record) for record in caplog.records),
-        "spans": "\n".join(span.to_json() for span in exported),
-    }.items():
-        assert seen, where
-        assert _CODE_SECRET not in seen, where
-        assert _RULES_SECRET not in seen, where
+
+
+def test_a_review_that_quotes_the_paste_in_its_ids_leaks_nothing(playground: Playground) -> None:
+    shown = pasted_finding(1)
+    [evidence] = shown["evidence_refs"]
+    models = FakeSimulationModels(
+        [
+            shown,
+            pasted_finding(2, path=_CODE_SECRET),
+            {**pasted_finding(2), "evidence_refs": [{**evidence, "block_id": _CODE_SECRET}]},
+        ]
+    )
+
+    body = playground.simulate(models.handle)
+
+    assert body["status"] == "succeeded"
+    assert [(item["path"], item["line"]) for item in body["findings"]] == [(PASTED_PATH, 1)]
 
 
 def test_a_stopped_worker_frees_the_user_and_the_message_pays_for_nothing_again(env: Env) -> None:

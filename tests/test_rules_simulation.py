@@ -537,28 +537,32 @@ def _finish(store: FakeRulesSimulations, **changes: Any) -> None:
     store.rows[FIRST_ID] = (owner, dataclasses.replace(simulation, **changes))
 
 
+_RULE_FINDING = SimulationFinding(
+    path="src/app.py",
+    line=7,
+    start_line=5,
+    severity="high",
+    category="security",
+    title="Prints a secret",
+    body="The key is printed.",
+    suggestion="pass",
+    confidence=0.9,
+    rule_name=".review/rules.md",
+)
+
+
 def test_a_succeeded_simulation_reads_with_its_findings_tokens_and_cost(
     client: TestClient, store: FakeRulesSimulations
 ) -> None:
     client.post(SIMULATIONS, json=VALID_BODY)
-    whole = SimulationFinding(
-        path="src/app.py",
-        line=7,
-        start_line=5,
-        severity="high",
-        category="security",
-        title="Prints a secret",
-        body="The key is printed.",
-        suggestion="pass",
-        confidence=0.9,
-        rule_name=".review/rules.md",
+    bare = dataclasses.replace(
+        _RULE_FINDING, line=9, start_line=None, suggestion=None, rule_name=None
     )
-    bare = dataclasses.replace(whole, line=9, start_line=None, suggestion=None, rule_name=None)
     _finish(
         store,
         status=RulesSimulationStatus.SUCCEEDED,
         finished_at=CREATED_AT + timedelta(minutes=1),
-        findings=(whole, bare),
+        findings=(_RULE_FINDING, bare),
         usage=SimulationUsage(tokens_in=1200, tokens_out=90, cost_usd=Decimal("0.012345")),
     )
 
