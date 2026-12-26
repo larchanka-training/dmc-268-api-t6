@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+import review.scripts.eval_live as eval_live_module
 from app.modules.reviews.infrastructure.llm.ecb_fx import (
     COLD_FAILURE_BACKOFF_SECONDS,
     REFRESH_INTERVAL_SECONDS,
@@ -84,20 +86,22 @@ def eurouter_settings(*, primary: bool = True, fallback: bool = True) -> LlmSett
 def record(
     root: Path, ecb: FakeEcb, transport: FakeTransport, model_settings: LlmSettings
 ) -> dict[str, Any]:
-    return asyncio.run(
-        record_live(
-            root,
-            model_settings,
-            system_prompt=SYSTEM,
-            backend_rules=BACKEND_RULES,
-            frontend_rules=FRONTEND_RULES,
-            transport=transport,
-            recorded_at=RECORDED_AT,
-            fx_transport=ecb.transport,
-            fx_clock=ecb.clock,
-            sleep=ecb.sleep,
-        )
+    shared_fx = partial(
+        eval_live_module._shared_fx, transport=ecb.transport, clock=ecb.clock, sleep=ecb.sleep
     )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eval_live_module, "_shared_fx", shared_fx)
+        return asyncio.run(
+            record_live(
+                root,
+                model_settings,
+                system_prompt=SYSTEM,
+                backend_rules=BACKEND_RULES,
+                frontend_rules=FRONTEND_RULES,
+                transport=transport,
+                recorded_at=RECORDED_AT,
+            )
+        )
 
 
 def valid_answers() -> FakeTransport:

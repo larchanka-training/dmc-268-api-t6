@@ -781,14 +781,14 @@ async def _chat_transport(
 async def _shared_fx(
     settings: LlmSettings,
     *,
-    transport: httpx.AsyncBaseTransport | None,
-    clock: Callable[[], float],
-    sleep: Callable[[float], Awaitable[None]],
+    transport: httpx.AsyncBaseTransport | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> AsyncIterator[FxQuoteProvider]:
     """The one ECB quote cache of a recording, over a client without credentials.
 
     A EUrouter route sends nothing without a quote, so such a run gets one here, before the
-    first paid call, or stops.
+    first paid call, or stops. ``transport``, ``clock`` and ``sleep`` are test seams.
     """
     async with httpx.AsyncClient(transport=transport) as client:
         cache = EcbFxQuoteCache(EcbFxRateAdapter(client), monotonic_clock=clock)
@@ -805,6 +805,25 @@ async def _shared_fx(
                     "(the log above names each cause); no model was called, nothing was written"
                 )
         yield cache
+
+
+@dataclass(frozen=True)
+class _RunNetwork:
+    """What all cases of a recording share: the model transport and the ECB quote cache."""
+
+    chat: ChatTransport | None
+    fx: FxQuoteProvider
+
+
+@asynccontextmanager
+async def _run_network(
+    settings: LlmSettings, transport: ChatTransport | None, *, tapped: bool
+) -> AsyncIterator[_RunNetwork]:
+    async with (
+        _shared_fx(settings) as fx,
+        _chat_transport(transport, tapped=tapped) as chat,
+    ):
+        yield _RunNetwork(chat, fx)
 
 
 @dataclass(frozen=True)
@@ -1046,8 +1065,7 @@ async def _record_case(
     settings: LlmSettings,
     *,
     engine: EngineName,
-    transport: ChatTransport | None,
-    fx_provider: FxQuoteProvider,
+    net: _RunNetwork,
     staging_dir: Path,
     commit_prefix: CommitMessagePrefix,
     policy_snapshot: PolicySnapshot | None,
@@ -1060,7 +1078,7 @@ async def _record_case(
     latency and evidence record, else ``None``.
     """
     rag = rag_input is not None
-    tap = _FirstRequestTap(transport) if rag_input is not None else None
+    tap = _FirstRequestTap(net.chat) if rag_input is not None else None
     case = (
         rag_input
         if rag_input is not None
@@ -1076,9 +1094,7 @@ async def _record_case(
     )
     started = clock() if rag else 0.0
     try:
-        result = await review_case(
-            case, settings, transport=tap or transport, fx_provider=fx_provider
-        )
+        result = await review_case(case, settings, transport=tap or net.chat, fx_provider=net.fx)
         calls = result.calls
         usage = result.usage
         gateway_status = "accepted"
@@ -1186,16 +1202,12 @@ async def record_live(
     responses_dir: Path | None = None,
     rag_arm: str | None = None,
     clock: Callable[[], float] = time.monotonic,
-    fx_transport: httpx.AsyncBaseTransport | None = None,
-    fx_clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, Any]:
     """Call ``review_case`` once per validated case and save only first-call text.
 
     ``responses_dir`` defaults to ``<root>/responses``; it must be new or empty. ``rag_arm``
     (``none`` or ``graph``) is required exactly for a root of RAG cases and records the extra
-    manifest fields of #146; ``clock`` times each RAG case's review call. All cases share one
-    ECB quote cache; ``fx_transport``, ``fx_clock`` and ``sleep`` are its test seams.
+    manifest fields of #146; ``clock`` times each RAG case's review call.
     """
     if policy_arm not in RECORDED_POLICY_ARMS:
         raise RecorderError(f"unknown policy arm: {policy_arm}")
@@ -1273,10 +1285,7 @@ async def record_live(
     paths: dict[str, str] = {}
     # Staged next to the target, so the final rename never crosses a filesystem.
     staging_parent = responses_dir.absolute().parent
-    async with (
-        _shared_fx(settings, transport=fx_transport, clock=fx_clock, sleep=sleep) as fx_provider,
-        _chat_transport(transport, tapped=rag) as chat_transport,
-    ):
+    async with _run_network(settings, transport, tapped=rag) as net:
         with TemporaryDirectory(prefix=".responses-", dir=staging_parent) as staging_name:
             staging_dir = Path(staging_name)
             for case_dir, record in records:
@@ -1287,8 +1296,7 @@ async def record_live(
                     inputs,
                     settings,
                     engine=engine,
-                    transport=chat_transport,
-                    fx_provider=fx_provider,
+                    net=net,
                     staging_dir=staging_dir,
                     commit_prefix=commit_context[case_id],
                     policy_snapshot=snapshots[case_id],
