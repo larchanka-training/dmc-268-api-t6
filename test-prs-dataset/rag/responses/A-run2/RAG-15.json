@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new `depositCents` function correctly computes a percentage of the booking total, rounds to the nearest cent, and converts the result using the existing `toCents` helper.", "effort": "none"}}

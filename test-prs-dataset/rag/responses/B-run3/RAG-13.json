@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new helper `last_active_label` is concise, uses the existing `recent` function, and formats the last event date consistently with the rest of the codebase. The import is correctly scoped to the module.", "effort": "none"}}

@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new `pageAtOffset` utility correctly validates the offset and delegates pagination to the existing `paginate` function. The import of `paginate` is also added.", "effort": "none"}}

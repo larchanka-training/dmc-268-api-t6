@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The function `slugify` is now scoped to the module by removing the `export` keyword, aligning with the local convention of internal-only utility functions.", "effort": "none"}}

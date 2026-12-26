@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new helper `last_active_label` is concise, uses the existing `recent` function, and formats the date consistently with the codebase’s style. The docstring for `kind_label` is clear and matches the implementation.", "effort": "none"}}

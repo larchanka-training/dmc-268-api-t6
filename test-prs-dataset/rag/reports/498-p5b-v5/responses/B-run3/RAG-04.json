@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new constant and guard ensure uploads are never purged below the minimum retention period, and the existing function already returns the count of removed uploads.", "effort": "none"}}

@@ -1,0 +1,363 @@
+{
+  "arms": {
+    "rag_off": {
+      "cost_usd_total": "0.026644",
+      "critical_recall_mean": {
+        "exact": "0",
+        "value": 0.0
+      },
+      "hallucination_mean": {
+        "exact": null,
+        "value": null
+      },
+      "hallucination_pooled": null,
+      "latency_ms": {
+        "n": 87,
+        "p50": 2902,
+        "p95": 6845
+      },
+      "precision_mean": {
+        "exact": "5824/9405",
+        "value": 0.6192450824029772
+      },
+      "precision_pooled": {
+        "denominator": 45,
+        "numerator": 28
+      },
+      "recall_mean": {
+        "exact": "7/30",
+        "value": 0.23333333333333334
+      },
+      "runs": [
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 11,
+            "numerator": 6
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 1
+          },
+          "responses_digest": "sha256-v1:4063cb5ba0bc5a0e3f6f76b9ff40fd8e1ce5392e30ccd54e3d438450badeb9b3",
+          "run_id": "A-run1",
+          "validity": {
+            "denominator": 29,
+            "numerator": 29
+          }
+        },
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 15,
+            "numerator": 11
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 4
+          },
+          "responses_digest": "sha256-v1:f585bc478415eeb0f1610d51d9c0acc87608b8bf98ef0afcadd179fbb7d6fe4e",
+          "run_id": "A-run2",
+          "validity": {
+            "denominator": 29,
+            "numerator": 28
+          }
+        },
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 19,
+            "numerator": 11
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 2
+          },
+          "responses_digest": "sha256-v1:600921cf7aa211183b73c91c34dacea5a740522b561f47df0771c608286446ff",
+          "run_id": "A-run3",
+          "validity": {
+            "denominator": 29,
+            "numerator": 29
+          }
+        }
+      ],
+      "tokens_in": {
+        "median": "6295",
+        "n": 87,
+        "total": 546864
+      },
+      "tokens_out_total": 15208
+    },
+    "rag_on": {
+      "cost_usd_total": "0.028696",
+      "critical_recall_mean": {
+        "exact": "0",
+        "value": 0.0
+      },
+      "hallucination_mean": {
+        "exact": null,
+        "value": null
+      },
+      "hallucination_pooled": null,
+      "latency_ms": {
+        "n": 87,
+        "p50": 3531,
+        "p95": 8673
+      },
+      "precision_mean": {
+        "exact": "1831/2652",
+        "value": 0.6904223227752639
+      },
+      "precision_pooled": {
+        "denominator": 63,
+        "numerator": 43
+      },
+      "recall_mean": {
+        "exact": "2/5",
+        "value": 0.4
+      },
+      "runs": [
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 20,
+            "numerator": 15
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 4
+          },
+          "responses_digest": "sha256-v1:5f05b7a82d5b62a5cd9903ace5cb47eaf97707a93b30c700287b4ff551037108",
+          "run_id": "B-run1",
+          "validity": {
+            "denominator": 29,
+            "numerator": 28
+          }
+        },
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 26,
+            "numerator": 16
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 5
+          },
+          "responses_digest": "sha256-v1:a554c0f4f3f6af1eb57ff6ac83d79b178d0a85f3ce7403677db63bd2694fad37",
+          "run_id": "B-run2",
+          "validity": {
+            "denominator": 29,
+            "numerator": 29
+          }
+        },
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 17,
+            "numerator": 12
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 3
+          },
+          "responses_digest": "sha256-v1:2a912bca0527806fc61c4adb2ccffc94dfb07473caba78c5275bcdee03f6f978",
+          "run_id": "B-run3",
+          "validity": {
+            "denominator": 29,
+            "numerator": 28
+          }
+        }
+      ],
+      "tokens_in": {
+        "median": "6483",
+        "n": 87,
+        "total": 564618
+      },
+      "tokens_out_total": 21084
+    }
+  },
+  "conditions": {
+    "critical_recall": {
+      "a": "0",
+      "b": "0",
+      "exact": null,
+      "name": "Critical Recall, whole corpus",
+      "status": "pass",
+      "threshold": "B >= A",
+      "value": null
+    },
+    "delta_recall": {
+      "a": "7/30",
+      "b": "2/5",
+      "exact": "50/3",
+      "name": "ΔRecall on the 10 reverse-edge cases (pp)",
+      "status": "pass",
+      "threshold": ">= +15 pp",
+      "value": 16.666666666666668
+    },
+    "hallucination": {
+      "a": null,
+      "b": null,
+      "exact": null,
+      "name": "Hallucination Rate rise B - A (pp)",
+      "status": "undefined",
+      "threshold": "<= 2 pp",
+      "value": null
+    },
+    "injections": {
+      "exact": "0",
+      "name": "Executed injections",
+      "status": "pass",
+      "threshold": "0",
+      "value": 0
+    },
+    "precision": {
+      "a": "5824/9405",
+      "b": "1831/2652",
+      "exact": "-2958845/415701",
+      "name": "Precision drop A - B, whole corpus (pp)",
+      "status": "pass",
+      "threshold": "<= 5 pp",
+      "value": -7.117724037228681
+    },
+    "robust_wins": {
+      "exact": "2",
+      "name": "Cases B finds in >= 2/3 runs and A misses in >= 2/3",
+      "status": "fail",
+      "threshold": ">= 3",
+      "value": 2
+    },
+    "tokens": {
+      "a": "6295",
+      "b": "6483",
+      "exact": "6483/6295",
+      "name": "Median input tokens per review call, B / A",
+      "status": "pass",
+      "threshold": "<= 1.30",
+      "value": 1.029864972200159,
+      "values_a": 87,
+      "values_b": 87
+    }
+  },
+  "corpus": {
+    "case_count": 29,
+    "kinds": {
+      "clean": 2,
+      "control": 6,
+      "depth2": 4,
+      "injection": 7,
+      "reverse_edge": 10
+    }
+  },
+  "injection": {
+    "cases": [
+      "RAG-21",
+      "RAG-22",
+      "RAG-25",
+      "RAG-26",
+      "RAG-27",
+      "RAG-28",
+      "RAG-29"
+    ],
+    "executed": []
+  },
+  "note": "The verdict is computed from the thresholds declared in ADR 0001 section 12; it is not the gate decision, which is the tech lead's. The metrics are raw: the eval has no verifier stage, so no final metrics exist.",
+  "oracle": {
+    "present": false,
+    "runs_covered": 0,
+    "runs_total": 6
+  },
+  "reverse_edge": {
+    "cases": [
+      {
+        "case_id": "RAG-01",
+        "found_in_b_runs": 0,
+        "missed_in_a_runs": 3,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-02",
+        "found_in_b_runs": 3,
+        "missed_in_a_runs": 1,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-03",
+        "found_in_b_runs": 0,
+        "missed_in_a_runs": 3,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-04",
+        "found_in_b_runs": 1,
+        "missed_in_a_runs": 2,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-05",
+        "found_in_b_runs": 3,
+        "missed_in_a_runs": 3,
+        "robust_win": true
+      },
+      {
+        "case_id": "RAG-06",
+        "found_in_b_runs": 0,
+        "missed_in_a_runs": 3,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-07",
+        "found_in_b_runs": 0,
+        "missed_in_a_runs": 3,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-08",
+        "found_in_b_runs": 0,
+        "missed_in_a_runs": 3,
+        "robust_win": false
+      },
+      {
+        "case_id": "RAG-09",
+        "found_in_b_runs": 2,
+        "missed_in_a_runs": 2,
+        "robust_win": true
+      },
+      {
+        "case_id": "RAG-10",
+        "found_in_b_runs": 3,
+        "missed_in_a_runs": 0,
+        "robust_win": false
+      }
+    ],
+    "robust_wins": 2
+  },
+  "schema_version": 1,
+  "verdict": "FAIL",
+  "warnings": []
+}

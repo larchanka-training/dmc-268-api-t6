@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new `Speed` type and `SPEED_FACTOR` constant are introduced, and `shippingCents` now accepts a `speed` parameter and applies the factor correctly. The existing `ZONE_RATES` usage is preserved and the call site in `checkout.ts` remains compatible.", "effort": "none"}}

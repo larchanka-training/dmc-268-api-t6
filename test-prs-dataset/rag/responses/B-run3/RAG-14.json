@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The new async helper `converted_cents` is cleanly separated and its docstring explains the conversion semantics. The existing `quote_text` function remains unchanged.", "effort": "none"}}
