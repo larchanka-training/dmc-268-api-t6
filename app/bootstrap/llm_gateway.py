@@ -26,7 +26,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -156,11 +156,12 @@ def build_simulation_gateway(
     It takes ``simulation_call_context``, and the spend goes to ``usage_events`` under the
     simulation's id. ``run_actions`` and ``context_manifests`` need a Run, so calls are not
     traced and manifests not stored. There is no result cache either: a run must never be
-    served an answer about pasted code.
+    served an answer about pasted code. The errors of an answer are counted, not logged: an id
+    that matched nothing is model text and may quote that code.
     """
     review_output_schema()
     return LlmGateway(
-        settings,
+        replace(settings, policy=replace(settings.policy, log_answer_errors=False)),
         OpenAICompatibleTransport(client),
         SqlAlchemyUsageLedger(session_factory, source=UsageSource.RULES_SIMULATION),
         UntracedLlmCalls(),

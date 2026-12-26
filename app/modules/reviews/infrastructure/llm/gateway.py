@@ -94,6 +94,7 @@ from app.modules.reviews.infrastructure.llm.answers import (
 )
 from app.modules.reviews.infrastructure.llm.ecb_fx import FxQuote, FxQuoteProvider, FxQuoteResult
 from app.modules.reviews.infrastructure.llm.settings import (
+    GatewayPolicy,
     LlmConfigError,
     LlmSettings,
     ModelPrice,
@@ -1014,7 +1015,7 @@ class LlmGateway:
                 "duration_ms": duration_ms,
             },
         )
-        return _validated(response, task, manifest, context.run_id)
+        return _validated(response, task, manifest, context.run_id, self._settings.policy)
 
     async def _store_manifest(
         self,
@@ -1396,7 +1397,11 @@ def _final_hint(last: _Outcome, rate_limit_hint: float | None) -> float | None:
 
 
 def _validated(
-    response: ChatResponse, task: StructuredTask, manifest: CallManifest | None, run_id: UUID
+    response: ChatResponse,
+    task: StructuredTask,
+    manifest: CallManifest | None,
+    run_id: UUID,
+    policy: GatewayPolicy,
 ) -> _Outcome:
     answer = response.content or ""
     if response.refusal is not None:
@@ -1425,28 +1430,44 @@ def _validated(
             errors = task.check_answer(output, manifest)
             if not errors:
                 return _Outcome(output=output)
-            # The checks carry counts, line numbers, our candidate ids and rule names, manifest
-            # roles and revisions, the PR's diff_old_sha, and block, check and candidate ids cut to
-            # 64 characters (model text only when such an id matched nothing in the manifest or
-            # the candidates), never `reason` or other answer text; the same caps as the repair
-            # envelope. The default formatter drops extras, so the message carries the errors
-            # too; json.dumps escapes newlines in model-supplied ids.
-            logged = bounded_errors(errors)
-            logger.info(
-                "llm answer failed the manifest check: %s",
-                json.dumps(logged),
-                extra={
-                    "run_id": str(run_id),
-                    "operation": task.operation,
-                    "call_id": str(manifest.call_id),
-                    "errors": logged,
-                },
-            )
+            _log_manifest_errors(errors, task, manifest, run_id, policy)
     return _Outcome(
         error=LlmErrorCode.INVALID_OUTPUT,
         message="; ".join(errors)[:500],
         answer=answer,
         errors=errors,
+    )
+
+
+def _log_manifest_errors(
+    errors: list[str],
+    task: StructuredTask,
+    manifest: CallManifest,
+    run_id: UUID,
+    policy: GatewayPolicy,
+) -> None:
+    """The errors of a run's answer; for a simulation their number only (#311).
+
+    The checks carry counts, line numbers, our candidate ids and rule names, manifest roles and
+    revisions, the PR's diff_old_sha, and block, check and candidate ids cut to 64 characters
+    (model text only when such an id matched nothing in the manifest or the candidates), never
+    ``reason`` or other answer text; the same caps as the repair envelope. The default formatter
+    drops extras, so the message carries the errors too; json.dumps escapes newlines in
+    model-supplied ids.
+    """
+    extra = {
+        "run_id": str(run_id),
+        "operation": task.operation,
+        "call_id": str(manifest.call_id),
+    }
+    if not policy.log_answer_errors:
+        logger.info("llm answer failed the manifest check: %d errors", len(errors), extra=extra)
+        return
+    logged = bounded_errors(errors)
+    logger.info(
+        "llm answer failed the manifest check: %s",
+        json.dumps(logged),
+        extra={**extra, "errors": logged},
     )
 
 

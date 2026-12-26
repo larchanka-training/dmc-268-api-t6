@@ -163,6 +163,22 @@ def _quoting_answer(_: FakeSimulationModels) -> Provider:
     return lambda request: completion(f"The code holds {_CODE_SECRET}, not {_RULES_SECRET}.")
 
 
+def _quoting_ids(models: FakeSimulationModels) -> Provider:
+    """A paid review and verifier answers whose ids are text of the paste and of the rules."""
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        answer = models.handle(request).json()["choices"][0]["message"]["content"]
+        verified = json.loads(answer)
+        for decision in verified.get("decisions", []):
+            decision["evidence_refs"][0]["block_id"] = _CODE_SECRET
+            decision["requirement_refs"] = [
+                {"block_id": _RULES_SECRET, "check_id": None, "start_line": 1, "end_line": 1}
+            ]
+        return completion(json.dumps(verified))
+
+    return provider
+
+
 def _raising_client(_: FakeSimulationModels) -> Provider:
     """An error the gateway does not know, whose text is the request."""
 
@@ -177,9 +193,10 @@ def _raising_client(_: FakeSimulationModels) -> Provider:
     [
         (_refusing_verifier, "verification_unavailable", 0.00002),
         (_quoting_answer, "llm_invalid_output", 0.00004),
+        (_quoting_ids, "verification_invalid_output", 0.00006),
         (_raising_client, "internal_error", 0.0),
     ],
-    ids=["refused-verification", "unusable-answers", "raising-client"],
+    ids=["refused-verification", "unusable-answers", "quoting-ids", "raising-client"],
 )
 def test_a_failed_simulation_keeps_its_cost_and_leaks_neither_code_nor_rules(
     env: Env,
