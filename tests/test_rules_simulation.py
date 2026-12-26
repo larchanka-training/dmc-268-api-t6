@@ -42,6 +42,7 @@ SECRET = "sk-sandbox-SECRET-4f1c"
 CREATED_AT = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 FIRST_ID = UUID(int=1)
 SECOND_ID = UUID(int=2)
+DIFF = "@@ -1,2 +1,2 @@\n import os\n-a = 1\n+a = 2\n"
 
 
 def _request(
@@ -73,7 +74,66 @@ def _rejection(request: RulesSimulationRequest) -> RulesSimulationRejected:
 )
 @pytest.mark.parametrize("mode", list(RulesSimulationMode))
 def test_a_valid_input_passes(mode: RulesSimulationMode, rules_md: str) -> None:
-    check_simulation_input(_request(mode=mode, rules_md=rules_md))
+    content = DIFF if mode is RulesSimulationMode.DIFF else "print('hello')\n"
+
+    check_simulation_input(_request(mode=mode, content=content, rules_md=rules_md))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "diff --git a/src/app.py b/src/app.py\nindex 1..2 100644\n--- a/src/app.py\n"
+        "+++ b/src/app.py\n" + DIFF,
+        DIFF.replace("\n", "\r\n"),
+        "@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n",
+        DIFF + "\n\n",
+        "@@ -1,3 +1,3 @@\r\n a\r\n\r\n-b\r\n+c",
+        "@@ -1 +1 @@\r\n-a\r\n\\ No newline at end of file\r\n+b",
+    ],
+    ids=[
+        "git-headers",
+        "crlf",
+        "blank-context-line-without-its-space",
+        "blank-tail",
+        "crlf-without-a-final-newline",
+        "crlf-with-the-no-newline-marker",
+    ],
+)
+def test_a_pasted_diff_of_one_file_passes(content: str) -> None:
+    check_simulation_input(_request(mode=RulesSimulationMode.DIFF, content=content))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "print('hello')\n",
+        "@@ -1 +1 @@\n-a\n",
+        "@@ -1 +1 @@\n-a\n+b\n+c\n",
+        "@@ -0,0 +0 @@\n+b\n",
+        "@@ -0,0 +0,0 @@\n",
+        "@@ -1 +1 @@\n a\n",
+        "@@ -5 +5 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+b\n",
+        DIFF + "diff --git a/src/b.py b/src/b.py\n" + DIFF,
+        f"@@ -{'9' * 5_000} +1 @@\n-a\n+b\n",
+        f"@@ -1 +1,{'9' * 11} @@\n-a\n+b\n",
+    ],
+    ids=[
+        "no-hunk",
+        "cut",
+        "extra-line",
+        "line-zero",
+        "no-lines",
+        "no-changed-line",
+        "hunks-out-of-order",
+        "two-files",
+        "number-python-cannot-convert",
+        "number-past-any-file",
+    ],
+)
+def test_a_pasted_diff_that_cannot_be_read_is_rejected(content: str) -> None:
+    rejection = _rejection(_request(mode=RulesSimulationMode.DIFF, content=content))
+
+    assert rejection.code == "content_invalid"
 
 
 @pytest.mark.parametrize(
@@ -175,7 +235,7 @@ def test_a_created_simulation_is_queued_and_read_back() -> None:
     store, clock = FakeRulesSimulations(), Clock()
     create, get = _use_cases(store, clock)
 
-    created = asyncio.run(create.execute(_request(mode=RulesSimulationMode.DIFF)))
+    created = asyncio.run(create.execute(_request(mode=RulesSimulationMode.DIFF, content=DIFF)))
     read = asyncio.run(get.execute(FIRST_ID))
 
     expected = RulesSimulation(
@@ -437,6 +497,10 @@ def test_a_paused_daily_budget_is_409_without_an_id(
             {"detail": "path_invalid", "limit": None, "actual": None, "diagnostics": []},
         ),
         (
+            {"mode": "diff"},
+            {"detail": "content_invalid", "limit": None, "actual": None, "diagnostics": []},
+        ),
+        (
             {"rulesMd": "```review-ignore\nsrc/[ab]\n```\n"},
             {
                 "detail": "rules_invalid",
@@ -458,7 +522,7 @@ def test_a_paused_daily_budget_is_409_without_an_id(
             },
         ),
     ],
-    ids=["content-too-large", "path-invalid", "rules-invalid"],
+    ids=["content-too-large", "path-invalid", "not-a-diff", "rules-invalid"],
 )
 def test_a_refused_input_is_422_with_its_code(
     client: TestClient, store: FakeRulesSimulations, change: dict[str, str], expected: object

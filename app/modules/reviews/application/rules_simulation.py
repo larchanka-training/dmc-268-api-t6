@@ -6,7 +6,6 @@ quoted in an error: a rules diagnostic names a line and a column, never the text
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,6 +18,7 @@ from app.common.application.unit_of_work import UnitOfWork
 from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.diff_map import is_supported_path
 from app.modules.reviews.application.llm import RunCallContext
+from app.modules.reviews.application.pasted_change import git_blob_oid, pasted_diff
 from app.modules.reviews.application.policy_documents import missing_document, normalize_document
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.policy_snapshot import (
@@ -31,6 +31,7 @@ from app.modules.reviews.application.prompt_budget import (
     token_counter_for,
 )
 from app.modules.reviews.application.review_ignore import parse_review_ignore
+from app.modules.reviews.application.unified_diff import UnifiedDiffError
 
 MAX_CONTENT_BYTES = 65_536
 # The counter a fast run pins today (``app/worker.py``); the run that executes the
@@ -279,6 +280,11 @@ def check_simulation_input(request: RulesSimulationRequest) -> None:
         raise RulesSimulationRejected("content_invalid")
     if size > MAX_CONTENT_BYTES:
         raise RulesSimulationRejected("content_too_large", limit=MAX_CONTENT_BYTES, actual=size)
+    if request.mode is RulesSimulationMode.DIFF:
+        try:
+            pasted_diff(request.repository_id, request.path, request.content)
+        except UnifiedDiffError:
+            raise RulesSimulationRejected("content_invalid") from None
     if not request.rules_md:
         return
     try:
@@ -299,7 +305,7 @@ def _check_rules(rules_md: str) -> None:
             "The policy document must be valid UTF-8",
             source_path=RULES_DOCUMENT_PATH,
         ) from None
-    document = normalize_document(RULES_DOCUMENT_PATH, raw, blob_oid=_git_blob_oid(raw))
+    document = normalize_document(RULES_DOCUMENT_PATH, raw, blob_oid=git_blob_oid(raw))
     parse_review_ignore(document.text)
     # The playground is detached from the repository: there is no AGENTS.md (#311 Scope).
     tokens = policy_document_tokens(
@@ -314,8 +320,3 @@ def _check_rules(rules_md: str) -> None:
             limit=DEFAULT_MAX_POLICY_TOKENS,
             actual=tokens,
         )
-
-
-def _git_blob_oid(raw: bytes) -> str:
-    """The Git object id the posted rules would have as a blob."""
-    return hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest()

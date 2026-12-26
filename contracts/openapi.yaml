@@ -1044,7 +1044,10 @@ paths:
         - `422` `path_invalid`: `path` is not a canonical repository path (no empty, `.` or `..`
           segment, no leading `/`, no backslash or control character, at most 1 024 UTF-8 bytes
           and 128 segments);
-        - `422` `content_invalid`: `content` holds U+0000 or a lone surrogate;
+        - `422` `content_invalid`: `content` holds U+0000 or a lone surrogate, or `mode` is `diff`
+          and `content` is not a unified diff of one file: it has no hunk or no changed line, a
+          hunk disagrees with its header, or a second file follows. `path` names the file, whatever the diff headers
+          say, and a blank context line may have lost its leading space;
         - `422` `content_too_large`: `content` is over 65 536 UTF-8 bytes, with `limit` and
           `actual`;
         - `422` `rules_invalid`: `rulesMd` breaks the format or `policy-limits/v1`

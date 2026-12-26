@@ -3,16 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.modules.reviews.application.rules_simulation import RulesSimulation
+from app.modules.reviews.infrastructure.llm.settings import LlmSettings, ModelPrice, ModelProfile
 from tests.portal_postgres import REPO_A, Env
+from tests.rules_simulation_fakes import running_simulation
 
 SIMULATION = UUID("00000000-0000-4000-8000-000000031101")
+# One call may cost at most 1 000 output tokens at $2 per million and a few input tokens.
+LLM = LlmSettings(
+    primary=ModelProfile(
+        provider="router",
+        base_url="https://router.test/v1",
+        model="primary-model",
+        context_window=100_000,
+        max_output_tokens=1_000,
+        price=ModelPrice(Decimal("1"), Decimal("2")),
+        api_keys=("sk-test-1",),
+    ),
+    fallback=None,
+)
 
 
 def run_scenario(env: Env, scenario: Callable[[async_sessionmaker[Any]], Awaitable[None]]) -> None:
@@ -26,6 +45,38 @@ def run_scenario(env: Env, scenario: Callable[[async_sessionmaker[Any]], Awaitab
             await engine.dispose()
 
     asyncio.run(main())
+
+
+def current_simulation() -> RulesSimulation:
+    """``SIMULATION`` of repository A, created now: its deadline is still ahead."""
+    return dataclasses.replace(
+        running_simulation(), id=SIMULATION, repository_id=REPO_A, created_at=datetime.now(UTC)
+    )
+
+
+async def usage_rows(factory: async_sessionmaker[Any]) -> list[tuple[Any, ...]]:
+    """Every ``usage_events`` row: run, simulation, Workspace, operation and cost."""
+    async with factory() as session:
+        rows = await session.execute(
+            text(
+                "SELECT run_id, rules_simulation_id, workspace_id, operation, cost_usd "
+                "FROM usage_events ORDER BY cost_usd, operation"
+            )
+        )
+        return [tuple(row) for row in rows]
+
+
+async def run_rows(factory: async_sessionmaker[Any]) -> tuple[int, ...]:
+    """How many rows the tables of runs hold; a simulation adds none."""
+    async with factory() as session:
+        counts = await session.execute(
+            text(
+                "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM run_actions), "
+                "(SELECT count(*) FROM context_manifests), (SELECT count(*) FROM findings), "
+                "(SELECT count(*) FROM run_policy_snapshots)"
+            )
+        )
+        return tuple(counts.one())
 
 
 async def store_simulation(

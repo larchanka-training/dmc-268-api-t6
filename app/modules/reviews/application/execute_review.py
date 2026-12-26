@@ -782,12 +782,12 @@ class ExecuteReviewRun:
             context=context,
             claim_syntax=self._claim_syntax,
         )
-        for cand, status, reason in rejected:
+        for cand, status, _ in rejected:
+            # The reason is the verifier's text and may quote the reviewed code: never logged.
             _LOGGER.info(
-                "Candidate %s dropped during reflection pass (status=%s): %s",
+                "Candidate %s dropped during reflection pass (status=%s)",
                 cand.candidate_id,
                 status,
-                reason,
             )
             _dropped_findings.append(
                 DroppedCandidateRecord(
