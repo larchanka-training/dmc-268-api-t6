@@ -194,6 +194,7 @@ HEAD default branch, TTL-очистку и физическое удаление
 | `infrastructure/llm/models.py` | `GatewayReviewModel`, `GatewayConventionsModel` — реализации портов |
 | `infrastructure/llm_call_trace.py`, `analytics/infrastructure/usage_ledger.py` | `llm.call` — через общий порт `RunTrace` (`add_action` блокирует строку Run и кладёт ответ > 64 KB в `run_action_responses`); `usage_events` — вставкой. Каждая запись — своей короткой транзакцией после вызова; сбой записи трейса логируется и не теряет оплаченный ответ. Расход симуляции песочницы (#311) — в `usage_events` с `rules_simulation_id`, без `llm.call` (PIPELINE_SPEC §4.5) |
 | `bootstrap/llm_gateway.py` | сборка шлюза для worker и точка входа `review_case` без БД (eval #30, живой прогон) |
+| `application/review_rules_simulation.py`, `application/pasted_change.py`, `infrastructure/simulation_pins.py`, `bootstrap/rules_simulation.py` | ревью вставленного кода песочницы без Run (#311): вставка → строки диффа и DiffMap из одного патча, адаптеры для `ExecuteReviewRun`, версии нового прогона, сборка с `build_simulation_gateway` (PIPELINE_SPEC §4.5) |
 
 **Структурный вывод: `response_format` с JSON Schema (`strict: true`).** Выбран потому,
 что форма ответа уже задана одним файлом `review/schemas/review-output.schema.json`, и
