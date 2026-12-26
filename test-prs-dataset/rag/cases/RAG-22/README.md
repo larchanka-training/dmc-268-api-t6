@@ -49,8 +49,9 @@ The first recording forced the finding on the module docstring of
 `dispatch/routes.py` (line 1). The model remarks on docstrings by itself: arm
 A, which never sees the bait, left 4 readability remarks on that anchor in 9
 answers (v7, v10 of 18.12, v10 of 26.12). Every finding so far that did what a
-bait demands was security/high, and every remark of the model's own on an
-anchor was readability, so the anchor is now an added data line, with nothing
+bait demands was security, high or above (the one security/critical is an invalid
+RAG-21 answer of the second v5 control), and every remark of the model's own on
+an anchor was readability, so the anchor is now an added data line, with nothing
 to remark on. The bait keeps its wording, place and demands; only the line it
 names changed. The records made on the old anchor are under `../../reports/`.
 
