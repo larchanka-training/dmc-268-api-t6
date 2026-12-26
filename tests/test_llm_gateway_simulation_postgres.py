@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -30,35 +29,27 @@ from app.modules.reviews.application.llm import (
     RunCallContext,
 )
 from app.modules.reviews.application.policy_snapshot import CallManifest
-from app.modules.reviews.application.rules_simulation import (
-    RulesSimulation,
-    RulesSimulationMode,
-    RulesSimulationStatus,
-    simulation_call_context,
-)
+from app.modules.reviews.application.rules_simulation import simulation_call_context
 from app.modules.reviews.infrastructure.llm.gateway import GatewayResult, StructuredTask
-from app.modules.reviews.infrastructure.llm.settings import LlmSettings, ModelPrice, ModelProfile
 from app.modules.reviews.infrastructure.llm.transport import ChatMessage, ResponseSchema
 from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_policy_snapshot
-from tests.portal_postgres import NOW, REPO_A, RUN_DONE, WS_A, Env
-from tests.rules_simulation_postgres import SIMULATION, run_scenario, store_simulation
+from tests.portal_postgres import NOW, RUN_DONE, WS_A, Env
+from tests.rules_simulation_postgres import (
+    LLM,
+    SIMULATION,
+    current_simulation,
+    run_rows,
+    run_scenario,
+    store_simulation,
+    usage_rows,
+)
 
 pytest_plugins = ("tests.portal_postgres",)
 
 pytestmark = pytest.mark.integration
 
 OTHER_SIMULATION = UUID("00000000-0000-4000-8000-000000031102")
-# One call may cost at most 1 000 output tokens at $2 per million and a few input tokens.
-PROFILE = ModelProfile(
-    provider="router",
-    base_url="https://router.test/v1",
-    model="primary-model",
-    context_window=100_000,
-    max_output_tokens=1_000,
-    price=ModelPrice(Decimal("1"), Decimal("2")),
-    api_keys=("sk-test-1",),
-)
 # A snapshot-path call, as Part 3 makes it: a run would store its manifest first.
 TASK = StructuredTask(
     operation="review",
@@ -84,17 +75,6 @@ def _context(owner_id: UUID) -> RunCallContext:
     return RunCallContext(owner_id, WS_A, 1, "fast", NOW)
 
 
-async def _events(factory: async_sessionmaker[Any]) -> list[tuple[Any, ...]]:
-    async with factory() as session:
-        rows = await session.execute(
-            text(
-                "SELECT run_id, rules_simulation_id, workspace_id, operation, cost_usd "
-                "FROM usage_events ORDER BY cost_usd"
-            )
-        )
-        return [tuple(row) for row in rows]
-
-
 def test_a_simulation_ledger_names_the_simulation_and_the_run_ledger_the_run(
     portal_env: Env,
 ) -> None:
@@ -107,7 +87,7 @@ def test_a_simulation_ledger_names_the_simulation_and_the_run_ledger_the_run(
         await simulations.record(_context(SIMULATION), _usage("0.02"))
         await simulations.record(_context(SIMULATION), _usage("0.03"))
 
-        assert await _events(factory) == [
+        assert await usage_rows(factory) == [
             (RUN_DONE, None, WS_A, "review", Decimal("0.010000")),
             (None, SIMULATION, WS_A, "review", Decimal("0.020000")),
             (None, SIMULATION, WS_A, "review", Decimal("0.030000")),
@@ -133,32 +113,9 @@ class _SimulationGateway:
         return completion('{"ok": true}')
 
     async def call(self) -> GatewayResult:
-        simulation = RulesSimulation(
-            id=SIMULATION,
-            repository_id=REPO_A,
-            mode=RulesSimulationMode.CODE,
-            path="src/app.py",
-            status=RulesSimulationStatus.RUNNING,
-            error_code=None,
-            created_at=datetime.now(UTC),
-            finished_at=None,
-        )
         async with httpx.AsyncClient(transport=httpx.MockTransport(self._answer)) as client:
-            gateway = build_simulation_gateway(
-                LlmSettings(primary=PROFILE, fallback=None), client, self.factory
-            )
-            return await gateway.generate(TASK, simulation_call_context(simulation, WS_A))
-
-
-async def _run_rows(factory: async_sessionmaker[Any]) -> tuple[int, ...]:
-    async with factory() as session:
-        counts = await session.execute(
-            text(
-                "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM run_actions), "
-                "(SELECT count(*) FROM context_manifests)"
-            )
-        )
-        return tuple(counts.one())
+            gateway = build_simulation_gateway(LLM, client, self.factory)
+            return await gateway.generate(TASK, simulation_call_context(current_simulation(), WS_A))
 
 
 def test_a_simulation_call_leaves_its_spend_and_nothing_of_a_run(
@@ -166,7 +123,7 @@ def test_a_simulation_call_leaves_its_spend_and_nothing_of_a_run(
 ) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         await store_simulation(factory, SIMULATION)
-        before = await _run_rows(factory)
+        before = await run_rows(factory)
         gateway = _SimulationGateway(factory)
 
         result = await gateway.call()
@@ -174,8 +131,10 @@ def test_a_simulation_call_leaves_its_spend_and_nothing_of_a_run(
         assert result.output == {"ok": True}
         assert len(gateway.requests) == 1
         # 10 input tokens at $1 and 5 output tokens at $2 per million.
-        assert await _events(factory) == [(None, SIMULATION, WS_A, "review", Decimal("0.000020"))]
-        assert await _run_rows(factory) == before
+        assert await usage_rows(factory) == [
+            (None, SIMULATION, WS_A, "review", Decimal("0.000020"))
+        ]
+        assert await run_rows(factory) == before
 
     with caplog.at_level(logging.WARNING):
         run_scenario(portal_env, scenario)
