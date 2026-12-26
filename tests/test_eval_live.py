@@ -44,6 +44,7 @@ from review.scripts.eval_replay import format_console, replay
 from review.scripts.eval_replay import main as replay_main
 from tests.eval_live_fakes import (
     BACKEND_RULES,
+    DATASET_ROOT,
     FRONTEND_RULES,
     RECORDED_AT,
     REPO_ROOT,
@@ -52,24 +53,17 @@ from tests.eval_live_fakes import (
     VALID,
     FakeTransport,
     answer,
+    fixture_root,
     record_arm,
     rules_fixture_root,
     settings,
 )
 
-DATASET_ROOT = REPO_ROOT / "test-prs-dataset"
 INVALID = '{"findings":[]}'
 
 
 # The whole diagnostic, not its prefix: the second half tells the user what to do.
 RESPONSES_NOT_EMPTY = "responses directory is not empty; preserve the existing baseline"
-
-
-def fixture_root(tmp_path: Path, case_ids: tuple[str, ...]) -> Path:
-    root = tmp_path / "dataset"
-    for case_id in case_ids:
-        shutil.copytree(DATASET_ROOT / "cases" / case_id, root / "cases" / case_id)
-    return root
 
 
 def record(
