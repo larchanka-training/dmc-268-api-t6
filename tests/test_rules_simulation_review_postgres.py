@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -21,7 +19,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.bootstrap.llm_gateway import build_simulation_gateway
 from app.bootstrap.rules_simulation import build_rules_simulation_review
 from app.modules.reviews.application.prompt_builder import DEFAULT_BACKEND_V1_CHECKSUM
-from app.modules.reviews.infrastructure.llm.settings import LlmSettings, ModelPrice, ModelProfile
 from app.modules.reviews.infrastructure.simulation_pins import SqlAlchemySimulationPinsSource
 from tests.policy_snapshot_fakes import make_complete_execution_profile
 from tests.portal_postgres import REPO_A, REPO_B, RULE_A, WS_A, Env
@@ -32,26 +29,22 @@ from tests.rules_simulation_fakes import (
     FakeSimulationModels,
     pasted,
     pasted_finding,
-    running_simulation,
 )
-from tests.rules_simulation_postgres import SIMULATION, run_scenario, store_simulation
+from tests.rules_simulation_postgres import (
+    LLM,
+    SIMULATION,
+    current_simulation,
+    run_rows,
+    run_scenario,
+    store_simulation,
+    usage_rows,
+)
 
 pytest_plugins = ("tests.portal_postgres",)
 
 pytestmark = pytest.mark.integration
 
-_LLM = LlmSettings(
-    primary=ModelProfile(
-        provider="router",
-        base_url="https://router.test/v1",
-        model="primary-model",
-        context_window=100_000,
-        max_output_tokens=1_000,
-        price=ModelPrice(Decimal("1"), Decimal("2")),
-        api_keys=("sk-test-1",),
-    ),
-    fallback=None,
-)
+_DEACTIVATE = "UPDATE prompt_versions SET is_active = false WHERE key = '{}'"
 
 
 async def _seed_stand(factory: async_sessionmaker[Any]) -> None:
@@ -142,45 +135,41 @@ def test_the_review_prompt_of_the_repository_wins_over_the_active_one(portal_env
 
 
 @pytest.mark.parametrize(
-    "missing",
+    ("repository_id", "missing"),
     [
-        "UPDATE rule_versions SET is_active = false",
-        "UPDATE prompt_versions SET is_active = false WHERE key = 'review.system'",
-        "UPDATE prompt_versions SET is_active = false WHERE key = 'review.verifier'",
-        "UPDATE prompt_versions SET is_active = false WHERE key = 'review.conventions'",
+        (REPO_A, "UPDATE rule_versions SET is_active = false"),
+        (REPO_A, _DEACTIVATE.format("review.system")),
+        (REPO_A, _DEACTIVATE.format("review.verifier")),
+        (REPO_A, _DEACTIVATE.format("review.conventions")),
+        (UUID(int=9), "SELECT 1"),
     ],
-    ids=["rules", "review-prompt", "verifier-prompt", "conventions-prompt"],
+    ids=["rules", "review-prompt", "verifier-prompt", "conventions-prompt", "unknown-repository"],
 )
-def test_a_repository_without_an_active_version_has_no_pins(portal_env: Env, missing: str) -> None:
+def test_a_repository_without_an_active_version_has_no_pins(
+    portal_env: Env, repository_id: UUID, missing: str
+) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         await _seed_stand(factory)
         await _execute(factory, missing)
 
-        assert await SqlAlchemySimulationPinsSource(factory).load(REPO_A) is None
+        assert await SqlAlchemySimulationPinsSource(factory).load(repository_id) is None
 
     run_scenario(portal_env, scenario)
 
 
-async def _run_rows(factory: async_sessionmaker[Any]) -> tuple[int, ...]:
-    async with factory() as session:
-        counts = await session.execute(
-            text(
-                "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM run_actions), "
-                "(SELECT count(*) FROM context_manifests), (SELECT count(*) FROM findings), "
-                "(SELECT count(*) FROM run_policy_snapshots)"
-            )
-        )
-        return tuple(counts.one())
-
-
 def test_the_composed_review_spends_as_a_simulation_and_calls_only_the_model(
-    portal_env: Env,
+    portal_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The real prompts, gateway and verifier pass; every request of the client is recorded."""
+    """The real prompts, gateway and verifier pass. A client of its own, as a GitHub adapter
+    would have, reaches the network transport, which records the host and refuses."""
+    others: list[str] = []
+
+    async def refuse(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        others.append(request.url.host)
+        raise httpx.ConnectError("no network in this test")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse)
     models = FakeSimulationModels([pasted_finding(2, rule_name=".review/rules.md")])
-    simulation = dataclasses.replace(
-        running_simulation(), id=SIMULATION, repository_id=REPO_A, created_at=datetime.now(UTC)
-    )
     request = dataclasses.replace(
         pasted("import os\nprint(os.environ)\n", rules_md="Never print secrets.\n"),
         repository_id=REPO_A,
@@ -189,16 +178,16 @@ def test_the_composed_review_spends_as_a_simulation_and_calls_only_the_model(
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         await _seed_stand(factory)
         await store_simulation(factory, SIMULATION)
-        before = await _run_rows(factory)
+        before = await run_rows(factory)
         async with httpx.AsyncClient(transport=httpx.MockTransport(models.handle)) as client:
             review = build_rules_simulation_review(
-                build_simulation_gateway(_LLM, client, factory),
+                build_simulation_gateway(LLM, client, factory),
                 factory,
                 execution_profile=make_complete_execution_profile(
                     "fast", review_model="primary-model", verifier_model="primary-model"
                 ),
             )
-            result = await review.execute(simulation, request)
+            result = await review.execute(current_simulation(), request)
 
         [finding] = result.findings
         assert (finding.path, finding.line, finding.rule_name) == (
@@ -206,25 +195,11 @@ def test_the_composed_review_spends_as_a_simulation_and_calls_only_the_model(
             2,
             ".review/rules.md",
         )
-        assert {url.host for url in models.urls} == {"router.test"}
-        assert await _run_rows(factory) == before
-        async with factory() as session:
-            spend = await session.execute(
-                text(
-                    "SELECT operation, run_id, rules_simulation_id, workspace_id "
-                    "FROM usage_events ORDER BY created_at"
-                )
-            )
-            assert [tuple(row) for row in spend] == [
-                ("review", None, SIMULATION, WS_A),
-                ("verification", None, SIMULATION, WS_A),
-            ]
-
-    run_scenario(portal_env, scenario)
-
-
-def test_an_unknown_repository_has_no_pins(portal_env: Env) -> None:
-    async def scenario(factory: async_sessionmaker[Any]) -> None:
-        assert await SqlAlchemySimulationPinsSource(factory).load(UUID(int=9)) is None
+        assert ({url.host for url in models.urls}, others) == ({"router.test"}, [])
+        assert await run_rows(factory) == before
+        assert [row[:4] for row in await usage_rows(factory)] == [
+            (None, SIMULATION, WS_A, "review"),
+            (None, SIMULATION, WS_A, "verification"),
+        ]
 
     run_scenario(portal_env, scenario)
