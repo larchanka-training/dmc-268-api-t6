@@ -111,6 +111,13 @@ TOOL_PASS_THROUGH = frozenset(
             "RunActionProjection",
             "action.tool",
         ),
+        # Anonymizes request/response/response_ref only; never writes tool.
+        (
+            "app/modules/workspaces/infrastructure/purge_workspace_data_store.py",
+            "_anonymize_run_entities",
+            _REFERENCE,
+            "RunAction",
+        ),
         # UsageLedger.record(context, usage) shares the method name; it is not a trace.
         (
             f"{_REVIEWS}/infrastructure/llm/gateway.py",

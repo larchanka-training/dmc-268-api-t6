@@ -440,6 +440,7 @@ def test_empty_gitlab_migration_round_trips_preserving_github_receipts_and_setti
                 assert after.pop("status") == "active"
                 assert after.pop("deleted_at") is None
                 assert after.pop("deleted_by") is None
+                assert after.pop("data_purged_at") is None
             assert after == before[table]
         # Alembic does not compare CHECK constraints: retain explicit physical and
         # metadata names; the adversarial tests above exercise their SQL semantics.

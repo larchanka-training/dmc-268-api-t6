@@ -264,6 +264,43 @@ async def _anonymize_run_entities(
     )
 
 
+async def _load_workspace_targets(
+    session: AsyncSession, workspace_id: UUID
+) -> tuple[list[UUID], list[UUID], list[str], list[UUID]]:
+    installation_ids = list(
+        await session.scalars(
+            select(ProviderInstallation.id).where(ProviderInstallation.workspace_id == workspace_id)
+        )
+    )
+    repo_rows = (
+        list(
+            (
+                await session.execute(
+                    select(Repository.id, Repository.full_name).where(
+                        Repository.provider_installation_id.in_(installation_ids)
+                    )
+                )
+            ).all()
+        )
+        if installation_ids
+        else []
+    )
+    repository_ids = [row.id for row in repo_rows]
+    full_names = [row.full_name for row in repo_rows]
+    run_ids = (
+        list(
+            await session.scalars(
+                select(Run.id)
+                .join(CodeChange, CodeChange.id == Run.code_change_id)
+                .where(CodeChange.repository_id.in_(repository_ids))
+            )
+        )
+        if repository_ids
+        else []
+    )
+    return installation_ids, repository_ids, full_names, run_ids
+
+
 class SqlAlchemyPurgeWorkspaceDataStore(PurgeWorkspaceDataStore):
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -299,36 +336,8 @@ class SqlAlchemyPurgeWorkspaceDataStore(PurgeWorkspaceDataStore):
     async def purge_and_anonymize(
         self, workspace_id: UUID, *, now: datetime
     ) -> PurgeWorkspaceDataResult:
-        installation_ids = list(
-            await self._session.scalars(
-                select(ProviderInstallation.id).where(
-                    ProviderInstallation.workspace_id == workspace_id
-                )
-            )
-        )
-        repo_rows = list(
-            (
-                await self._session.execute(
-                    select(Repository.id, Repository.full_name).where(
-                        Repository.provider_installation_id.in_(installation_ids)
-                    )
-                )
-            ).all()
-            if installation_ids
-            else []
-        )
-        repository_ids = [row.id for row in repo_rows]
-        full_names = [row.full_name for row in repo_rows]
-        run_ids = (
-            list(
-                await self._session.scalars(
-                    select(Run.id)
-                    .join(CodeChange, CodeChange.id == Run.code_change_id)
-                    .where(CodeChange.repository_id.in_(repository_ids))
-                )
-            )
-            if repository_ids
-            else []
+        installation_ids, repository_ids, full_names, run_ids = await _load_workspace_targets(
+            self._session, workspace_id
         )
         agent_flows_deleted = await _delete_agent_flows(self._session, full_names)
         access_rows_deleted = await _delete_access_rows(
