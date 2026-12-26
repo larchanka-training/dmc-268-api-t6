@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
@@ -10,6 +11,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Self
 from uuid import UUID
+
+import httpx
 
 from app.modules.reviews.application.ast_symbols import (
     SuggestionValidationRequest,
@@ -34,6 +37,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationRequest,
     RulesSimulationStatus,
 )
+from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_complete_prompt_bindings
 
 CALLER_ID = 42
@@ -202,6 +206,7 @@ class FakeSimulationModels:
     reason: str = "Shown in the paste."
     contexts: list[ReviewContext] = field(default_factory=list)
     verifier_prompts: list[str] = field(default_factory=list)
+    urls: list[httpx.URL] = field(default_factory=list)
 
     def __call__(
         self, context: RunCallContext, meta: PullRequestMetaSource
@@ -216,17 +221,31 @@ class FakeSimulationModels:
         self.contexts.append(context)
         if isinstance(self.answer, Exception):
             raise self.answer
+        return self._review()
+
+    def _review(self) -> dict[str, Any]:
         summary = {"problem": "One problem.", "done_well": "Small.", "effort": "small"}
         return {"findings": self.answer, "summary": summary}
 
     async def verify(self, *, system_prompt: str, user_prompt: str, **_: object) -> VerifierReply:
+        return VerifierReply(output=self._verify(user_prompt))
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        """The same two models behind the provider's HTTP API."""
+        self.urls.append(request.url)
+        body = json.loads(request.content)
+        if body["response_format"]["json_schema"]["name"] == "VerificationOutput":
+            return completion(json.dumps(self._verify(body["messages"][1]["content"])))
+        return completion(json.dumps(self._review()))
+
+    def _verify(self, user_prompt: str) -> dict[str, Any]:
         self.verifier_prompts.append(user_prompt)
         candidates = re.findall(
             r'<candidate candidate_id="([^"]+)" ([^>]*)>\n(.*?)</candidate>',
             user_prompt,
             flags=re.DOTALL,
         )
-        return VerifierReply(output={"decisions": [self._decide(*item) for item in candidates]})
+        return {"decisions": [self._decide(*item) for item in candidates]}
 
     def _decide(self, candidate_id: str, anchor: str, text: str) -> dict[str, Any]:
         [line] = re.findall(r'\bline="(\d+)"', anchor)
