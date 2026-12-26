@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "indexed_commit_sha": "60440ccbfd4c661c1713e864704e23f6a5ea1f46",
+  "extractor": {
+    "limits_version": "limits/v1:fdf4e4d96f1a13a708d0af7b941297dc",
+    "parser_profile": "39409961245fa4d8e7284fe26c974a79dea7225e088d7bdbbd17c83384e1271a",
+    "exclusions_version": "index-exclusions/v2"
+  },
+  "file_count": 4,
+  "symbol_count": 5,
+  "files": [
+    {
+      "path": "lockers/__init__.py",
+      "blob_sha": "f9b23b02d3b66d7dd7a0f88fadde189f361e4e88"
+    },
+    {
+      "path": "lockers/dropoff.py",
+      "blob_sha": "b3cf07363d8d6e695e64637f912df08ced63ac5a"
+    },
+    {
+      "path": "lockers/limits.py",
+      "blob_sha": "c719edc6a88a0402d9b3c2f9d303a1d36ffcef78"
+    },
+    {
+      "path": "lockers/store.py",
+      "blob_sha": "fc9ae2513307fb90db0f2970afa3b954d5ee0cd7"
+    }
+  ],
+  "edges": [
+    {
+      "path": "lockers/dropoff.py",
+      "kind": "imports",
+      "target_path": "lockers/limits.py",
+      "target_name": ""
+    },
+    {
+      "path": "lockers/dropoff.py",
+      "kind": "imports",
+      "target_path": "lockers/store.py",
+      "target_name": ""
+    },
+    {
+      "path": "lockers/dropoff.py",
+      "kind": "uses_imported",
+      "target_path": "lockers/limits.py",
+      "target_name": "fits_locker"
+    },
+    {
+      "path": "lockers/dropoff.py",
+      "kind": "uses_imported",
+      "target_path": "lockers/store.py",
+      "target_name": "put_parcel"
+    }
+  ]
+}

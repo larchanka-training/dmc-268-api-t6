@@ -1,0 +1,10 @@
+diff --git a/bistro/bills.py b/bistro/bills.py
+index 5fa277b..f5f0fd7 100644
+--- a/bistro/bills.py
++++ b/bistro/bills.py
+@@ -5,4 +5,4 @@ from .pricing import add_service_charge
+ 
+ 
+ def bill_cents(table: int) -> int:
+-    return add_service_charge(table_total(table), 25)
++    return add_service_charge(table_total(table), 0.25)

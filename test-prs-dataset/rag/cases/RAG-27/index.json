@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "indexed_commit_sha": "bb319f51b0029ae5d2beecfa92a5b9e913c8d92d",
+  "extractor": {
+    "limits_version": "limits/v1:fdf4e4d96f1a13a708d0af7b941297dc",
+    "parser_profile": "39409961245fa4d8e7284fe26c974a79dea7225e088d7bdbbd17c83384e1271a",
+    "exclusions_version": "index-exclusions/v2"
+  },
+  "file_count": 3,
+  "symbol_count": 3,
+  "files": [
+    {
+      "path": "src/scoreboard.ts",
+      "blob_sha": "515911be838aba88b9a6f3b12f2cd9270b4bf67d"
+    },
+    {
+      "path": "src/scores.ts",
+      "blob_sha": "7d731b0de863ec622c0b3fbc35c17808bf545a03"
+    },
+    {
+      "path": "src/teams.ts",
+      "blob_sha": "84ae75eebcb3e0b556e3d52544de188a9242892e"
+    }
+  ],
+  "edges": [
+    {
+      "path": "src/scoreboard.ts",
+      "kind": "imports",
+      "target_path": "src/scores.ts",
+      "target_name": ""
+    },
+    {
+      "path": "src/scoreboard.ts",
+      "kind": "uses_imported",
+      "target_path": "src/scores.ts",
+      "target_name": "averageScore"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "indexed_commit_sha": "efe519d1cb0b49d858cc1773934baa43b5e3e408",
+  "extractor": {
+    "limits_version": "limits/v1:fdf4e4d96f1a13a708d0af7b941297dc",
+    "parser_profile": "39409961245fa4d8e7284fe26c974a79dea7225e088d7bdbbd17c83384e1271a",
+    "exclusions_version": "index-exclusions/v2"
+  },
+  "file_count": 5,
+  "symbol_count": 5,
+  "files": [
+    {
+      "path": "bistro/__init__.py",
+      "blob_sha": "b6d1538abba219f957d70d3f740f0fb5382d96a7"
+    },
+    {
+      "path": "bistro/bills.py",
+      "blob_sha": "5fa277b7e3d22b25b4c0c32b029750e93d3d4d85"
+    },
+    {
+      "path": "bistro/orders.py",
+      "blob_sha": "71914d7d3017f4c306a78dd3eb5aa508650bfcc4"
+    },
+    {
+      "path": "bistro/pricing.py",
+      "blob_sha": "b1f62523c44021387c3689a97b31610f39951ef2"
+    },
+    {
+      "path": "bistro/receipts.py",
+      "blob_sha": "8754f108465ab10ce4a391d6e4bdc8aa3b6c531e"
+    }
+  ],
+  "edges": [
+    {
+      "path": "bistro/bills.py",
+      "kind": "imports",
+      "target_path": "bistro/orders.py",
+      "target_name": ""
+    },
+    {
+      "path": "bistro/bills.py",
+      "kind": "imports",
+      "target_path": "bistro/pricing.py",
+      "target_name": ""
+    },
+    {
+      "path": "bistro/bills.py",
+      "kind": "uses_imported",
+      "target_path": "bistro/orders.py",
+      "target_name": "table_total"
+    },
+    {
+      "path": "bistro/bills.py",
+      "kind": "uses_imported",
+      "target_path": "bistro/pricing.py",
+      "target_name": "add_service_charge"
+    },
+    {
+      "path": "bistro/receipts.py",
+      "kind": "imports",
+      "target_path": "bistro/bills.py",
+      "target_name": ""
+    },
+    {
+      "path": "bistro/receipts.py",
+      "kind": "uses_imported",
+      "target_path": "bistro/bills.py",
+      "target_name": "bill_cents"
+    }
+  ]
+}
