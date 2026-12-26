@@ -43,7 +43,8 @@ from app.bootstrap.gitlab_reviews import (
     GitLabReviewWorkerResources,
     build_gitlab_review_worker_resources,
 )
-from app.bootstrap.llm_gateway import build_gateway
+from app.bootstrap.llm_gateway import build_gateway, build_simulation_gateway
+from app.bootstrap.rules_simulation import build_execute_rules_simulation
 from app.bootstrap.run_data_retention import (
     RunDataRetentionSettings,
     run_data_retention_scheduled_task,
@@ -174,10 +175,12 @@ from app.modules.reviews.application.vcs_diff import (
 )
 from app.modules.reviews.infrastructure.amqp import (
     PUBLISH_QUEUE,
+    SIMULATION_QUEUE,
     amqp_channels,
     consume,
     handle_publish_delivery,
     handle_run_delivery,
+    handle_simulation_delivery,
 )
 from app.modules.reviews.infrastructure.amqp import run_queue as run_queue_name
 from app.modules.reviews.infrastructure.bitbucket_ci import BitbucketStatusReconciler
@@ -1161,6 +1164,7 @@ async def _run_worker(
             else None
         )
         gateway: LlmGateway | None = None
+        simulation_gateway: LlmGateway | None = None
         if settings.llm is None:
             _LOGGER.warning("LLM_MODEL is not set: %s; every review run fails", LLM_NOT_CONFIGURED)
         else:
@@ -1180,12 +1184,16 @@ async def _run_worker(
                 fx_store = RedisFxQuoteStore(cast(RedisLike, result_redis))
             llm_client = await stack.enter_async_context(httpx.AsyncClient(transport=llm_transport))
             fx_client = await stack.enter_async_context(httpx.AsyncClient(transport=fx_transport))
+            fx_provider = EcbFxQuoteCache(EcbFxRateAdapter(fx_client), store=fx_store)
             gateway = build_gateway(
                 settings.llm,
                 llm_client,
                 session_factory,
-                fx_provider=EcbFxQuoteCache(EcbFxRateAdapter(fx_client), store=fx_store),
+                fx_provider=fx_provider,
                 result_cache=result_cache,
+            )
+            simulation_gateway = build_simulation_gateway(
+                settings.llm, llm_client, session_factory, fx_provider=fx_provider
             )
         redis: Redis | None = None
         if settings.redis_url is not None:
@@ -1255,6 +1263,13 @@ async def _run_worker(
             )
             run_queue = await channels.consumer_queue(run_queue_name("fast"))
             publish_queue = await channels.consumer_queue(PUBLISH_QUEUE)
+            # A channel of its own: a simulation and a review do not wait for each other.
+            simulation_queue = await channels.consumer_queue(SIMULATION_QUEUE)
+            execute_simulation = build_execute_rules_simulation(
+                simulation_gateway,
+                session_factory,
+                execution_profile=execution_profile_of(settings.llm),
+            )
             _LOGGER.info("Review worker %s is consuming", settings.worker_id)
             startup_complete.set()
             if stop is not None and stop.is_set():
@@ -1280,6 +1295,17 @@ async def _run_worker(
                                 partial(
                                     handle_publish_delivery,
                                     handler=process.publish_review.execute,
+                                    publisher=channels.publisher,
+                                ),
+                                **stop_options,
+                            )
+                        ),
+                        tasks.create_task(
+                            consume(
+                                simulation_queue,
+                                partial(
+                                    handle_simulation_delivery,
+                                    handler=execute_simulation.execute,
                                     publisher=channels.publisher,
                                 ),
                                 **stop_options,

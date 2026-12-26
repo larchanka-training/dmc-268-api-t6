@@ -199,7 +199,7 @@ def test_actual_worker_composition_handles_real_sigterm(during_startup: bool) ->
         cancelled = []
         async def consumer(name, stop):
             started.append(name)
-            if len(started) == 3:
+            if len(started) == 4:
                 os.kill(os.getpid(), signal.SIGTERM)
             try:
                 await stop.wait()
@@ -223,7 +223,7 @@ def test_actual_worker_composition_handles_real_sigterm(during_startup: bool) ->
         worker.main()
         assert cancelled == []
         assert harness.resources_closed[-1] == "database"
-        assert len(started) == (0 if {during_startup!r} else 3)
+        assert len(started) == (0 if {during_startup!r} else 4)
         print("composition_stopped", flush=True)
         """
     )
@@ -253,7 +253,7 @@ def test_actual_composition_preserves_resources_under_resistant_cleanup_until_ba
         cancellations = []
         async def consumer(name, stop):
             started.append(name)
-            if len(started) == 3:
+            if len(started) == 4:
                 os.kill(os.getpid(), signal.SIGTERM)
             try:
                 await asyncio.Event().wait()
@@ -267,7 +267,7 @@ def test_actual_composition_preserves_resources_under_resistant_cleanup_until_ba
         async def run(settings, *, stop):
             async def inspect_after_cleanup_budget():
                 await asyncio.sleep(0.12)
-                assert len(cancellations) == 3
+                assert len(cancellations) == 4
                 assert harness.resources_closed == []
                 print("resources_open_after_cleanup_budget", flush=True)
             inspector = asyncio.create_task(inspect_after_cleanup_budget())
@@ -283,7 +283,7 @@ def test_actual_composition_preserves_resources_under_resistant_cleanup_until_ba
         [sys.executable, "-c", program], capture_output=True, text=True, timeout=8, check=False
     )
     assert result.returncode == 143, (result.returncode, result.stdout, result.stderr)
-    assert result.stdout.count("cleanup_started:") == 3
+    assert result.stdout.count("cleanup_started:") == 4
     assert "resources_open_after_cleanup_budget" in result.stdout
     assert "Worker cleanup deadline exceeded" in result.stderr
 

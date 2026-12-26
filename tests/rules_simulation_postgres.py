@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -13,9 +14,12 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.modules.reviews.application.prompt_builder import DEFAULT_BACKEND_V1_CHECKSUM
 from app.modules.reviews.application.rules_simulation import RulesSimulation
 from app.modules.reviews.infrastructure.llm.settings import LlmSettings, ModelPrice, ModelProfile
 from tests.portal_postgres import REPO_A, Env
+from tests.prompt_assets_fakes import _packaged, _seed
+from tests.review_prompt_fakes import REPO_ROOT
 from tests.rules_simulation_fakes import running_simulation
 
 SIMULATION = UUID("00000000-0000-4000-8000-000000031101")
@@ -98,4 +102,17 @@ async def store_simulation(
                 "'src/app.py', 'print(1)', '', 'running', now())"
             ),
             {"id": simulation_id, "repo": REPO_A, "user": user_id},
+        )
+
+
+async def seed_stand(factory: async_sessionmaker[Any]) -> None:
+    """The packaged prompts, their newest versions active, and the default backend rules."""
+    await _seed(factory, _packaged())
+    defaults = json.loads(
+        (REPO_ROOT / "review" / "rules" / "default-backend.v1.json").read_text("utf-8")
+    )
+    async with factory.begin() as session:
+        await session.execute(
+            text("UPDATE rule_versions SET rules = CAST(:rules AS jsonb), checksum = :checksum"),
+            {"rules": json.dumps(defaults["rules"]), "checksum": DEFAULT_BACKEND_V1_CHECKSUM},
         )

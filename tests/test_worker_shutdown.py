@@ -961,7 +961,7 @@ def test_worker_composition_wires_same_stop_to_all_intakes_and_stops_leader(
 
         async def consumer(name: str, consumer_stop: asyncio.Event | None) -> None:
             seen.append(consumer_stop)
-            if len(seen) == 3:
+            if len(seen) == 4:
                 attached.set()
             if consumer_stop is None:
                 await asyncio.Event().wait()
@@ -974,8 +974,13 @@ def test_worker_composition_wires_same_stop_to_all_intakes_and_stops_leader(
             await attached.wait()
             stop.set()
             await task
-        assert seen == [stop, stop, stop]
-        assert harness.consumer_names == ["review.run.fast", "review.publish", "index.repo"]
+        assert seen == [stop] * 4
+        assert harness.consumer_names == [
+            "review.run.fast",
+            "review.publish",
+            "review.simulation",
+            "index.repo",
+        ]
         assert harness.leader_stopped.is_set()
         assert harness.resources_closed == ["amqp", "index", "database"]
 
@@ -1023,13 +1028,13 @@ def test_worker_drain_then_cancel_once_keeps_resources_open_until_cleanup(
         async def consumer(name: str, consumer_stop: asyncio.Event | None) -> None:
             assert consumer_stop is stop
             started.append(name)
-            if len(started) == 3:
+            if len(started) == 4:
                 attached.set()
             try:
                 await release.wait()
             except asyncio.CancelledError:
                 cancelled.append(name)
-                if len(cancelled) == 3:
+                if len(cancelled) == 4:
                     all_cleaning.set()
                 await cleanup_release.wait()
             finished.append(name)
@@ -1047,7 +1052,7 @@ def test_worker_drain_then_cancel_once_keeps_resources_open_until_cleanup(
                 else:
                     await all_cleaning.wait()
                     assert harness.resources_closed == []
-                    assert len(cancelled) == 3
+                    assert len(cancelled) == 4
                     if phase == "cleanup_overrun":
                         while "cleanup deadline exceeded" not in caplog.text:
                             await asyncio.sleep(0.001)
@@ -1056,7 +1061,7 @@ def test_worker_drain_then_cancel_once_keeps_resources_open_until_cleanup(
                     cleanup_release.set()
                 await task
             assert sorted(finished) == sorted(started)
-            assert len(cancelled) == (0 if phase == "drain" else 3)
+            assert len(cancelled) == (0 if phase == "drain" else 4)
             assert harness.resources_closed == ["amqp", "index", "database"]
         finally:
             release.set()
@@ -1141,7 +1146,7 @@ def test_background_heartbeat_is_owned_and_external_runtime_cancel_propagates(
         consumer_cancelled: list[str] = []
 
         async def consumer(name: str, consumer_stop: asyncio.Event | None) -> None:
-            if len(harness.consumer_names) == 3:
+            if len(harness.consumer_names) == 4:
                 attached.set()
             assert consumer_stop is stop
             try:
@@ -1175,7 +1180,7 @@ def test_background_heartbeat_is_owned_and_external_runtime_cancel_propagates(
                 stop.set()
                 await task
         assert heartbeat_cancel_counts == [1]
-        assert len(consumer_cancelled) == (3 if caller_cancel else 0)
+        assert len(consumer_cancelled) == (4 if caller_cancel else 0)
         assert harness.leader_stopped.is_set()
         assert harness.resources_closed == ["amqp", "index", "database"]
 

@@ -7,7 +7,6 @@ the model provider is an ``httpx.MockTransport``.
 from __future__ import annotations
 
 import dataclasses
-import json
 from typing import Any
 from uuid import UUID
 
@@ -22,8 +21,6 @@ from app.modules.reviews.application.prompt_builder import DEFAULT_BACKEND_V1_CH
 from app.modules.reviews.infrastructure.simulation_pins import SqlAlchemySimulationPinsSource
 from tests.policy_snapshot_fakes import make_complete_execution_profile
 from tests.portal_postgres import REPO_A, REPO_B, RULE_A, WS_A, Env
-from tests.prompt_assets_fakes import _packaged, _seed
-from tests.review_prompt_fakes import REPO_ROOT
 from tests.rules_simulation_fakes import (
     PASTED_PATH,
     FakeSimulationModels,
@@ -36,6 +33,7 @@ from tests.rules_simulation_postgres import (
     current_simulation,
     run_rows,
     run_scenario,
+    seed_stand,
     store_simulation,
     usage_rows,
 )
@@ -45,20 +43,6 @@ pytest_plugins = ("tests.portal_postgres",)
 pytestmark = pytest.mark.integration
 
 _DEACTIVATE = "UPDATE prompt_versions SET is_active = false WHERE key = '{}'"
-
-
-async def _seed_stand(factory: async_sessionmaker[Any]) -> None:
-    """The packaged prompts, their newest versions active, and the default backend rules."""
-    await _seed(factory, _packaged())
-    defaults = json.loads(
-        (REPO_ROOT / "review" / "rules" / "default-backend.v1.json").read_text("utf-8")
-    )
-    await _execute(
-        factory,
-        "UPDATE rule_versions SET rules = CAST(:rules AS jsonb), checksum = :checksum",
-        rules=json.dumps(defaults["rules"]),
-        checksum=DEFAULT_BACKEND_V1_CHECKSUM,
-    )
 
 
 async def _active(factory: async_sessionmaker[Any], key: str) -> Any:
@@ -80,7 +64,7 @@ async def _execute(factory: async_sessionmaker[Any], sql: str, **values: Any) ->
 
 def test_a_simulation_pins_what_a_new_run_of_the_repository_would(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _seed_stand(factory)
+        await seed_stand(factory)
         review = await _active(factory, "review.system")
         verifier = await _active(factory, "review.verifier")
         conventions = await _active(factory, "review.conventions")
@@ -115,7 +99,7 @@ def test_a_simulation_pins_what_a_new_run_of_the_repository_would(portal_env: En
 
 def test_the_review_prompt_of_the_repository_wins_over_the_active_one(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _seed_stand(factory)
+        await seed_stand(factory)
         await _execute(
             factory,
             "UPDATE repositories SET prompt_version_id = (SELECT id FROM prompt_versions "
@@ -149,7 +133,7 @@ def test_a_repository_without_an_active_version_has_no_pins(
     portal_env: Env, repository_id: UUID, missing: str
 ) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _seed_stand(factory)
+        await seed_stand(factory)
         await _execute(factory, missing)
 
         assert await SqlAlchemySimulationPinsSource(factory).load(repository_id) is None
@@ -176,7 +160,7 @@ def test_the_composed_review_spends_as_a_simulation_and_calls_only_the_model(
     )
 
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _seed_stand(factory)
+        await seed_stand(factory)
         await store_simulation(factory, SIMULATION)
         before = await run_rows(factory)
         async with httpx.AsyncClient(transport=httpx.MockTransport(models.handle)) as client:

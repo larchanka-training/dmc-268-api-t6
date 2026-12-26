@@ -574,7 +574,7 @@ def test_the_heartbeat_stays_fresh_with_three_consumers(
             connection = await aio_pika.connect(broker)
             try:
                 channel = await connection.channel()
-                names = ("review.run.fast", "review.publish", "index.repo")
+                names = ("review.run.fast", "review.publish", "review.simulation", "index.repo")
                 consumers = {name: (await _count(channel, name))[1] for name in names}
             finally:
                 await connection.close()
@@ -585,7 +585,7 @@ def test_the_heartbeat_stays_fresh_with_three_consumers(
 
     assert asyncio.run(scenario()) == (
         True,
-        {"review.run.fast": 1, "review.publish": 1, "index.repo": 1},
+        {"review.run.fast": 1, "review.publish": 1, "review.simulation": 1, "index.repo": 1},
     )
 
 
