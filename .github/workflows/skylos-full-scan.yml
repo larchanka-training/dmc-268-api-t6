@@ -1,0 +1,51 @@
+name: Skylos full scan
+
+# Report only (#263): the whole tree through Skylos, legacy included, as a JSON artifact. Findings
+# never fail the job, a scan that breaks does. The gate on new findings is the job "Skylos quality"
+# of ci-cd.yml; this one is not a required check of ruleset `main`.
+on:
+  push:
+    branches: [main]
+  # A PR that changes the scan or its config shows the report before the merge.
+  pull_request:
+    paths:
+      - ".github/workflows/skylos-full-scan.yml"
+      - "scripts/skylos_quality.sh"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest tree of a branch matters: a scan takes many minutes.
+concurrency:
+  group: skylos-full-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  skylos-full-scan:
+    name: Skylos full scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.12.11"
+          python-version: "3.13"
+
+      - name: Skylos full scan
+        run: scripts/skylos_quality.sh --full "${RUNNER_TEMP}/skylos"
+
+      - name: Upload Skylos report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skylos-full-scan
+          path: ${{ runner.temp }}/skylos/
+          if-no-files-found: error
