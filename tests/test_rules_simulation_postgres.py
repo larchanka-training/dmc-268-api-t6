@@ -244,6 +244,31 @@ def test_two_simultaneous_creates_store_one_and_refuse_the_other(portal_env: Env
     run_scenario(portal_env, scenario)
 
 
+@pytest.mark.parametrize("taken", [False, True], ids=["refused", "taken-by-a-worker"])
+def test_a_refused_message_fails_the_simulation_no_worker_took(
+    portal_env: Env, taken: bool
+) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        class RefusingQueue:
+            async def publish_simulation(self, simulation_id: UUID) -> None:
+                if taken:
+                    await _set_status(factory, simulation_id, "running")
+                raise ConnectionError
+
+        unit = partial(SqlAlchemyRulesSimulationUnitOfWork, factory, _ALICE)
+        created = await CreateRulesSimulation(unit, RefusingQueue(), now=lambda: _T0).execute(
+            _request()
+        )
+        [row] = await _rows(factory)
+
+        assert created is not None and created.status is RulesSimulationStatus.QUEUED
+        assert (row.id, row.status, row.error_code) == (
+            (created.id, "running", None) if taken else (created.id, "failed", "internal_error")
+        )
+
+    run_scenario(portal_env, scenario)
+
+
 def test_an_overdue_simulation_reads_as_failed_and_frees_the_user(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         first = await _create(factory, _ALICE, _T0).execute(_request())
