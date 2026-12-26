@@ -82,7 +82,7 @@ All content is synthetic, authored for api#146 and api#498; no third-party code.
 | `A-run1`, `A-run2`, `A-run3` | A, no retrieved code (`none`) | 51942555346, 51943202949, 51943840988 |
 | `B-run1`, `B-run2`, `B-run3` | B, reverse-edge blocks (`graph`) | 51942876577, 51943490544, 51944136455 |
 
-Their gate output is [`reports/gate.json`](reports/gate.json) (no `--oracle`, so the hallucination condition is `undefined`).
+Their gate output is [`reports/gate.json`](reports/gate.json) (no `--oracle`, so the hallucination condition is `undefined`); the measurement and its reading are in [the suppression report](../../docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md), pinned by `tests/test_rag_report_v10_suppression.py`.
 
 ```sh
 for d in test-prs-dataset/rag/responses/*/; do

@@ -8,7 +8,8 @@ about 40 seconds of CPU (it revalidates the 29 cases), so it is left to that CI 
 repeated in the unit job. The frozen records live in ``reports/``: #146 (v5, 24 cases, with its
 hallucination oracle) in ``146-v5/``, pinned by ``tests/test_rag_report.py``, #498 Part 3 (v7)
 in ``498-p3-v7/``, pinned by ``tests/test_rag_report_v7.py``, and #498 Part 4 (v10, 25 cases) in
-``498-p4-v10/``, pinned by ``tests/test_rag_report_v10.py``.
+``498-p4-v10/``, pinned by ``tests/test_rag_report_v10.py``. ``498-p5-v5/`` is the four-run v5
+control of #498 Part 5, pinned by ``tests/test_rag_report_v10_suppression.py``.
 """
 
 from __future__ import annotations

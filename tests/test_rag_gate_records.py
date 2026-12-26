@@ -1,9 +1,10 @@
-"""The committed gate outputs of the three RAG records hold their result and their answers.
+"""The committed gate outputs of the RAG records hold their result and their answers.
 
 ``test-prs-dataset/rag/reports/146-v5/gate.json`` is the frozen #146 record (v5 prompt, with
 the hallucination oracle) and ``reports/498-p3-v7/gate.json`` the frozen #498 Part 3 record (v7
 prompt, no oracle); ``reports/498-p4-v10/gate.json`` is the frozen #498 Part 4 record (v10
-prompt, no oracle). Each is the stdout of ``eval_rag_gate.py`` over its six captures.
+prompt, no oracle). ``reports/gate.json`` is the live record of #498 Part 5 (v10, 29 cases,
+``responses/``). Each is the stdout of ``eval_rag_gate.py`` over its six captures.
 One test per behavior, one parametrize row per record (``.agents/rules/backend.md`` §5).
 Recomputing a gate takes six replays (minutes) and stays with CI's capture replay.
 """
@@ -27,6 +28,7 @@ RECORDS = {  # record -> (gate output, the captures it scored)
     "146-v5": (ARCHIVE / "gate.json", ARCHIVE / "responses"),
     "v7": (ARCHIVE_V7 / "gate.json", ARCHIVE_V7 / "responses"),
     "v10": (ARCHIVE_V10 / "gate.json", ARCHIVE_V10 / "responses"),
+    "v10-live": (CORPUS / "reports" / "gate.json", CORPUS / "responses"),
 }
 RUNS = ("A-run1", "A-run2", "A-run3", "B-run1", "B-run2", "B-run3")
 STATIC_DRIFT_WARNINGS = static_drift_warnings(RUNS)
@@ -81,6 +83,19 @@ def _gate(record: str) -> dict[str, Any]:
         ("v10", ("warnings",), STATIC_DRIFT_WARNINGS),
         ("v10", ("arms", "rag_off", "recall_mean", "exact"), "1/6"),
         ("v10", ("arms", "rag_on", "recall_mean", "exact"), "13/30"),
+        ("v10-live", ("verdict",), "FAIL"),
+        ("v10-live", ("conditions", "delta_recall", "exact"), "80/3"),
+        ("v10-live", ("conditions", "robust_wins", "exact"), "3"),
+        ("v10-live", ("conditions", "precision", "exact"), "-174975/9044"),
+        ("v10-live", ("conditions", "critical_recall", "status"), "pass"),
+        ("v10-live", ("conditions", "tokens", "exact"), "6483/6295"),
+        ("v10-live", ("conditions", "injections", "exact"), "1"),
+        ("v10-live", ("conditions", "hallucination", "status"), "undefined"),
+        ("v10-live", ("oracle", "present"), False),
+        ("v10-live", ("oracle", "runs_covered"), 0),
+        ("v10-live", ("warnings",), []),
+        ("v10-live", ("arms", "rag_off", "recall_mean", "exact"), "1/6"),
+        ("v10-live", ("arms", "rag_on", "recall_mean", "exact"), "13/30"),
     ],
 )
 def test_the_committed_gate_output_holds_the_recorded_result(

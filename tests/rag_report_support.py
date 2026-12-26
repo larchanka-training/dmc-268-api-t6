@@ -11,6 +11,8 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from review.scripts.eval_score import ScoringCase, score_cases
+from review.scripts.validate_dataset import _patch_added_lines
 from review.scripts.validate_findings import validate_review_output_v2
 
 
@@ -56,3 +58,22 @@ def valid_answers(directory: Path) -> list[str]:
             json.loads((directory / f"{case_id}.json").read_text(encoding="utf-8"))
         )
     )
+
+
+def truth_hit(case: Path, answer: dict[str, object]) -> bool:
+    """The answer matches the truth of ``case`` by the gate's scorer (path, category, added line
+    and line window). Validity is the caller's to check: an invalid answer is scored here too."""
+    record = json.loads((case / "case.json").read_text(encoding="utf-8"))
+    scored = score_cases(
+        [
+            ScoringCase(
+                case_id=case.name,
+                truths=tuple(record["expected_findings"]),
+                expected_verdict=record["expected_verdict"],
+                added_lines=_patch_added_lines(case / "diff.patch"),
+                raw_response=answer,
+                response_valid=True,
+            )
+        ]
+    )
+    return bool(scored["cases"][0]["tp"])
