@@ -1040,7 +1040,10 @@ def test_python_syntax_error_fails_open_and_logs_warning(
         body="Missing Foo.",
     )
     assert audit_candidate_claim(finding, bad_py).status == "supported"
-    assert any("Python AST parse failed" in rec.message for rec in caplog.records)
+    # The type alone: the text of a syntax error may quote the source.
+    assert [rec.getMessage() for rec in caplog.records] == [
+        "Python AST parse failed during claim audit for app/bad.py: SyntaxError"
+    ]
 
 
 def test_oversized_source_file_fails_open_as_supported(
