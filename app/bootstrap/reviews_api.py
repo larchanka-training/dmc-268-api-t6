@@ -126,6 +126,7 @@ from app.modules.reviews.application.rerun_run import RerunUnitOfWork
 from app.modules.reviews.application.rules_simulation import (
     CreateRulesSimulation,
     GetRulesSimulation,
+    RulesSimulationQueue,
 )
 from app.modules.reviews.application.run_events import (
     InMemoryRunUpdateHub,
@@ -512,7 +513,9 @@ def get_create_rules_simulation(
     scope: Annotated[AuthScope, Depends(get_auth_scope)],
 ) -> CreateRulesSimulation:
     return CreateRulesSimulation(
-        partial(SqlAlchemyRulesSimulationUnitOfWork, _resources(request).session_factory, scope)
+        partial(SqlAlchemyRulesSimulationUnitOfWork, _resources(request).session_factory, scope),
+        # The publisher of the API process, as ``get_run_publisher``; ``None`` without RabbitMQ.
+        cast(RulesSimulationQueue | None, getattr(request.app.state, "run_publisher", None)),
     )
 
 

@@ -77,6 +77,10 @@ class FakeRulesSimulations:
     def simulations(self) -> Self:
         return self
 
+    @property
+    def in_transaction(self) -> bool:
+        return self._working is not None
+
     async def __aenter__(self) -> Self:
         self.entered += 1
         self._working = dict(self.rows)
@@ -139,6 +143,19 @@ class FakeRulesSimulations:
         )
         self._rows[simulation_id] = (self.user_id, simulation)
         return simulation
+
+    async def fail_queued(self, simulation_id: UUID, error_code: str, *, now: datetime) -> None:
+        owner, item = self._rows[simulation_id]
+        if item.status is RulesSimulationStatus.QUEUED:
+            self._rows[simulation_id] = (
+                owner,
+                dataclasses.replace(
+                    item,
+                    status=RulesSimulationStatus.FAILED,
+                    error_code=error_code,
+                    finished_at=now,
+                ),
+            )
 
     async def active_id(self) -> UUID | None:
         return next(

@@ -257,6 +257,70 @@ def test_a_created_simulation_is_queued_and_read_back() -> None:
     assert read == expected
 
 
+class RecordingQueue:
+    """The publisher of the API process; it must be called after the commit."""
+
+    def __init__(self, store: FakeRulesSimulations, error: Exception | None = None) -> None:
+        self._store = store
+        self._error = error
+        self.published: list[UUID] = []
+
+    async def publish_simulation(self, simulation_id: UUID) -> None:
+        assert not self._store.in_transaction, "a broker call inside a database transaction"
+        assert simulation_id in self._store.rows, "a worker would not find the simulation"
+        self.published.append(simulation_id)
+        if self._error is not None:
+            raise self._error
+
+
+def test_a_created_simulation_is_sent_to_the_worker_once_it_is_stored() -> None:
+    store, clock = FakeRulesSimulations(), Clock()
+    queue = RecordingQueue(store)
+    create = CreateRulesSimulation(lambda: store, queue, now=clock, new_id=Ids())
+
+    created = asyncio.run(create.execute(_request()))
+    with pytest.raises(ActiveRulesSimulationExists):
+        asyncio.run(create.execute(_request()))
+
+    assert created is not None and created.status is RulesSimulationStatus.QUEUED
+    assert queue.published == [FIRST_ID]
+
+
+def test_a_simulation_the_broker_refused_fails_and_frees_its_user(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store, clock = FakeRulesSimulations(), Clock()
+    queue = RecordingQueue(store, ConnectionError("broker is down"))
+    create = CreateRulesSimulation(lambda: store, queue, now=clock, new_id=Ids())
+    get = GetRulesSimulation(lambda: store, now=clock)
+
+    first = asyncio.run(create.execute(_request()))
+    read = asyncio.run(get.execute(FIRST_ID))
+    second = asyncio.run(create.execute(_request()))
+
+    # The answer of the POST stays the accepted one; the page reads the failure with GET.
+    assert first is not None and first.status is RulesSimulationStatus.QUEUED
+    assert read is not None
+    assert (read.status, read.error_code) == (RulesSimulationStatus.FAILED, "internal_error")
+    assert second is not None and second.id == SECOND_ID
+    assert str(FIRST_ID) in caplog.text
+
+
+def test_a_simulation_a_worker_took_is_not_failed_by_a_lost_confirm() -> None:
+    """The broker may deliver a message whose confirm the API never got."""
+    store, clock = FakeRulesSimulations(), Clock()
+
+    class LostConfirm(RecordingQueue):
+        async def publish_simulation(self, simulation_id: UUID) -> None:
+            _finish(store, status=RulesSimulationStatus.RUNNING)
+            raise TimeoutError
+
+    create = CreateRulesSimulation(lambda: store, LostConfirm(store), now=clock, new_id=Ids())
+    asyncio.run(create.execute(_request()))
+
+    assert store.rows[FIRST_ID][1].status is RulesSimulationStatus.RUNNING
+
+
 def test_a_repository_the_caller_cannot_see_creates_nothing() -> None:
     store, clock = FakeRulesSimulations(visible=frozenset()), Clock()
     create, _ = _use_cases(store, clock)

@@ -144,6 +144,22 @@ class SqlAlchemyRulesSimulationStore:
             finished_at=None,
         )
 
+    async def fail_queued(self, simulation_id: UUID, error_code: str, *, now: datetime) -> None:
+        await self._session.execute(
+            update(RulesSimulationRow)
+            .where(
+                RulesSimulationRow.id == simulation_id,
+                RulesSimulationRow.github_user_id == self._scope.user_id,
+                RulesSimulationRow.status == RulesSimulationStatus.QUEUED,
+            )
+            .values(
+                status=RulesSimulationStatus.FAILED,
+                error_code=error_code,
+                finished_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+
     async def active_id(self) -> UUID | None:
         active: UUID | None = await self._session.scalar(
             select(RulesSimulationRow.id).where(
