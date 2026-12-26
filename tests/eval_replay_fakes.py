@@ -1,9 +1,11 @@
-"""Replay dataset fixtures shared by the eval replay and score tests."""
+"""Shared fixed inputs for offline replay tests."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from review.scripts.eval_provenance import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATASET_ROOT = REPO_ROOT / "test-prs-dataset"
+SCRIPT = REPO_ROOT / "review" / "scripts" / "eval_replay.py"
 
 
 def finding() -> dict[str, Any]:
@@ -87,3 +90,42 @@ def record(root: Path, responses: dict[str, object]) -> None:
         "responses": {case_id: f"responses/{case_id}.json" for case_id in responses},
     }
     (root / "responses" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _record_with_digests(root: Path, repo: Path) -> tuple[Path, Path]:
+    record(root, {"SEC-01": review_output()})
+    prompt = repo / "review/prompts/review.system.v1.md"
+    rule = repo / "review/rules/default-backend.v1.json"
+    prompt.parent.mkdir(parents=True)
+    rule.parent.mkdir(parents=True)
+    prompt.write_text("recorded prompt\n")
+    rule.write_text('{"rules": []}\n')
+    static_paths = static_input_paths(
+        "review/prompts/review.system.v1.md",
+        ["review/rules/default-backend.v1.json"],
+    )
+    for relative in static_paths:
+        path = repo / relative
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if relative.startswith("test-prs-dataset/cases/"):
+                shutil.copy2(REPO_ROOT / relative, path)
+            else:
+                path.write_text(f"fixture {relative}\n")
+    manifest_path = root / "responses/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["prompt_sha"] = hashlib.sha256(prompt.read_bytes()).hexdigest()
+    manifest["static_inputs"] = static_paths
+    manifest["static_digest"] = digest_files(repo, static_paths)
+    case_dir = root / "cases/SEC-01"
+    records = [(case_dir, json.loads((case_dir / "case.json").read_text()))]
+    manifest["corpus_digest"] = digest_files(root, corpus_input_paths(root, records))
+    manifest_path.write_text(json.dumps(manifest))
+    return prompt, rule
+
+
+def edit_manifest(responses: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    path = responses / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    edit(manifest)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
