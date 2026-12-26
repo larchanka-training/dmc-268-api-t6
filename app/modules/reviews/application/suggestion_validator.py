@@ -169,13 +169,13 @@ async def _validate_path_suggestions(
                 _log_retained(run_id, f, val.reason)
             continue
         reason_code = val.reason.value if val.reason else "invalid"
+        # Without ``val.detail``: a syntax error may quote the reviewed code.
         _LOGGER.info(
-            "Suggestion stripped run_id=%s path=%r line=%s reason=%s detail=%s",
+            "Suggestion stripped run_id=%s path=%r line=%s reason=%s",
             run_id,
             f.path,
             f.line,
             reason_code,
-            val.detail,
         )
         updated_findings[idx] = f.model_copy(update={"suggestion": None})
 

@@ -33,7 +33,8 @@ from tests.rules_simulation_fakes import (
 
 RULES = "# Rules\n\nNever print secrets.\n"
 CODE = "import os\n\n\ndef run() -> None:\n    print(os.environ)\n"
-SECRET = "sk-sandbox-SECRET-4f1c"
+# Shaped as an identifier: some audits lift identifiers out of a finding.
+SECRET = "sk_sandbox_SECRET_4f1c"
 
 
 def _review(
@@ -246,14 +247,32 @@ def test_pasted_code_rules_and_answers_about_them_stay_out_of_the_logs(
             pasted_finding(99, **quoting),
             pasted_finding(1, rule_name="AGENTS.md", **quoting),
             pasted_finding(1, suggestion=f"k = '{SECRET}'", **quoting),
+            pasted_finding(
+                3,
+                title="Security leak",
+                body=f"Other tools use `{SECRET}` here.",
+                suggestion=f"k = {SECRET}",
+            ),
         ],
         contradicted={f"Prints {SECRET}"},
         reason=f"The code holds {SECRET}.",
     )
 
-    with caplog.at_level(logging.DEBUG):
-        _review(models, content=f"key = '{SECRET}'\n" * 3, rules_md=f"# Never {SECRET}\n")
+    parser = RecordingSuggestionParser(
+        SuggestionValidationResult(is_valid=False, detail=f"duplicate argument '{SECRET}'")
+    )
 
+    with caplog.at_level(logging.DEBUG):
+        review = _review(
+            models,
+            content=f"key = '{SECRET}'\n" * 3,
+            rules_md=f"# Never {SECRET}\n",
+            parser=parser,
+        )
+
+    # The last finding survives the audit of its remark, and its suggestion was checked.
+    assert [finding.title for finding in review.findings] == ["Security leak"]
+    assert parser.requests
     assert models.verifier_prompts, "the verifier must see the quoting candidates"
     assert SECRET not in caplog.text
     assert not [record for record in caplog.records if SECRET in repr(vars(record))]
