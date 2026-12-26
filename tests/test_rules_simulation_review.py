@@ -13,7 +13,7 @@ import pytest
 from app.modules.reviews.application.ast_symbols import SuggestionValidationResult
 from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
-from app.modules.reviews.application.prompt_builder import PromptBuilder, file_block_id
+from app.modules.reviews.application.prompt_builder import PromptBuilder
 from app.modules.reviews.application.review_rules_simulation import (
     ReviewRulesSimulation,
     SimulationReview,
@@ -27,31 +27,13 @@ from tests.rules_simulation_fakes import (
     FakeSimulationModels,
     RecordingSuggestionParser,
     pasted,
+    pasted_finding,
     running_simulation,
 )
 
 RULES = "# Rules\n\nNever print secrets.\n"
 CODE = "import os\n\n\ndef run() -> None:\n    print(os.environ)\n"
 SECRET = "sk-sandbox-SECRET-4f1c"
-
-
-def _finding(line: int, **changes: Any) -> dict[str, Any]:
-    finding: dict[str, Any] = {
-        "path": PASTED_PATH,
-        "line": line,
-        "start_line": None,
-        "severity": "high",
-        "category": "security",
-        "title": f"Problem on line {line}",
-        "body": "The environment is printed.",
-        "suggestion": None,
-        "confidence": 0.9,
-        "rule_name": None,
-        **changes,
-    }
-    first = finding["start_line"] or line
-    evidence = {"block_id": file_block_id(PASTED_PATH), "start_line": first, "end_line": line}
-    return {**finding, "evidence_refs": [evidence]}
 
 
 def _review(
@@ -90,7 +72,7 @@ def _lines(review: SimulationReview) -> list[tuple[int | None, int]]:
 
 def test_a_finding_of_pasted_code_names_a_line_of_the_paste() -> None:
     # Only LF ends a line: U+2028 and a form feed are literal content of line 2.
-    models = FakeSimulationModels([_finding(5, start_line=4)])
+    models = FakeSimulationModels([pasted_finding(5, start_line=4)])
     content = "import os\nx = '\u2028\x0c'\n\ndef run():\n    print(os.environ)\n"
 
     review = _review(models, content=content)
@@ -114,7 +96,9 @@ def test_a_finding_of_a_pasted_diff_names_a_line_of_its_right_side() -> None:
         "@@ -1,2 +1,3 @@\n import os\n+import sys\n x = 1\n"
         "@@ -40,2 +41,2 @@\n def run():\n-    pass\n+    print(os.environ)\n"
     )
-    models = FakeSimulationModels([_finding(2), _finding(42, start_line=41), _finding(40)])
+    models = FakeSimulationModels(
+        [pasted_finding(2), pasted_finding(42, start_line=41), pasted_finding(40)]
+    )
 
     review = _review(models, content=diff, mode=RulesSimulationMode.DIFF)
 
@@ -152,7 +136,7 @@ def test_the_prompt_holds_the_defaults_and_the_rules_and_nothing_of_the_reposito
 def test_a_finding_names_the_rule_it_was_shown(
     rules_md: str, rule_name: str | None, kept: bool
 ) -> None:
-    models = FakeSimulationModels([_finding(5, rule_name=rule_name)])
+    models = FakeSimulationModels([pasted_finding(5, rule_name=rule_name)])
 
     review = _review(models, rules_md=rules_md)
 
@@ -160,7 +144,9 @@ def test_a_finding_names_the_rule_it_was_shown(
 
 
 def test_a_finding_the_verifier_contradicts_is_not_returned() -> None:
-    models = FakeSimulationModels([_finding(4), _finding(5)], contradicted={"Problem on line 4"})
+    models = FakeSimulationModels(
+        [pasted_finding(4), pasted_finding(5)], contradicted={"Problem on line 4"}
+    )
 
     review = _review(models)
 
@@ -182,7 +168,7 @@ def test_a_finding_the_verifier_contradicts_is_not_returned() -> None:
 def test_a_paste_a_run_would_not_show_reaches_no_model(
     changes: dict[str, Any], reason: str
 ) -> None:
-    models = FakeSimulationModels([_finding(1)])
+    models = FakeSimulationModels([pasted_finding(1)])
 
     review = _review(models, **changes)
 
@@ -191,13 +177,13 @@ def test_a_paste_a_run_would_not_show_reaches_no_model(
 
 
 def test_a_paste_of_3000_changed_lines_is_still_reviewed() -> None:
-    models = FakeSimulationModels([_finding(3_000)])
+    models = FakeSimulationModels([pasted_finding(3_000)])
 
     assert _lines(_review(models, content="x\n" * 3_000)) == [(None, 3_000)]
 
 
 def test_the_simulation_is_bound_to_a_snapshot_review_prompt() -> None:
-    models = FakeSimulationModels([_finding(1)])
+    models = FakeSimulationModels([pasted_finding(1)])
     legacy = dataclasses.replace(SIMULATION_PINS.prompt_bindings, review_system_version="v3")
 
     with pytest.raises(PolicyError) as refused:
@@ -208,7 +194,7 @@ def test_the_simulation_is_bound_to_a_snapshot_review_prompt() -> None:
 
 
 def test_a_repository_without_active_versions_cannot_be_simulated() -> None:
-    models = FakeSimulationModels([_finding(1)])
+    models = FakeSimulationModels([pasted_finding(1)])
 
     with pytest.raises(RunFailure) as failure:
         _review(models, pins=None)
@@ -240,7 +226,7 @@ def test_a_suggestion_is_checked_when_the_whole_file_was_pasted(
     mode: RulesSimulationMode, content: str, checked: list[bytes], kept: str | None
 ) -> None:
     parser = RecordingSuggestionParser(SuggestionValidationResult(is_valid=False))
-    models = FakeSimulationModels([_finding(1, suggestion="import re")])
+    models = FakeSimulationModels([pasted_finding(1, suggestion="import re")])
 
     review = _review(models, mode=mode, content=content, parser=parser)
 
@@ -255,11 +241,11 @@ def test_pasted_code_rules_and_answers_about_them_stay_out_of_the_logs(
     quoting: Mapping[str, Any] = {"title": f"Prints {SECRET}", "body": f"It is {SECRET}."}
     models = FakeSimulationModels(
         [
-            _finding(1, **quoting),
-            _finding(2, **quoting),
-            _finding(99, **quoting),
-            _finding(1, rule_name="AGENTS.md", **quoting),
-            _finding(1, suggestion=f"k = '{SECRET}'", **quoting),
+            pasted_finding(1, **quoting),
+            pasted_finding(2, **quoting),
+            pasted_finding(99, **quoting),
+            pasted_finding(1, rule_name="AGENTS.md", **quoting),
+            pasted_finding(1, suggestion=f"k = '{SECRET}'", **quoting),
         ],
         contradicted={f"Prints {SECRET}"},
         reason=f"The code holds {SECRET}.",
