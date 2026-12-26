@@ -8,9 +8,10 @@ about 40 seconds of CPU (it revalidates the 29 cases), so it is left to that CI 
 repeated in the unit job. The frozen records live in ``reports/``: #146 (v5, 24 cases, with its
 hallucination oracle) in ``146-v5/``, pinned by ``tests/test_rag_report.py``, #498 Part 3 (v7)
 in ``498-p3-v7/``, pinned by ``tests/test_rag_report_v7.py``, and #498 Part 4 (v10, 25 cases) in
-``498-p4-v10/``, pinned by ``tests/test_rag_report_v10.py``. ``498-p5-v5/`` is the four-run v5
-control of #498 Part 5 and ``498-p5-v10/`` its first six v10 captures, both made before the
-forced anchors of RAG-22 and RAG-25 moved and pinned by
+``498-p4-v10/``, pinned by ``tests/test_rag_report_v10.py``. #498 Part 5 was recorded twice:
+``498-p5-v10/`` and its four-run v5 control ``498-p5-v5/`` are the first recording, made before
+the forced anchors of RAG-22 and RAG-25 moved; the live set here is the second, with its
+``reports/gate.json``, and ``498-p5b-v5/`` is its six-run v5 control. Both are pinned by
 ``tests/test_rag_report_v10_suppression.py``.
 """
 

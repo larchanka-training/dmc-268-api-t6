@@ -4,8 +4,10 @@
 the hallucination oracle) and ``reports/498-p3-v7/gate.json`` the frozen #498 Part 3 record (v7
 prompt, no oracle); ``reports/498-p4-v10/gate.json`` is the frozen #498 Part 4 record (v10
 prompt, no oracle); ``reports/498-p5-v10/gate.json`` is the first record of #498 Part 5 (v10,
-29 cases), frozen before the forced anchors of RAG-22 and RAG-25 moved. Each is the stdout of
-``eval_rag_gate.py`` over its six captures.
+29 cases), frozen before the forced anchors of RAG-22 and RAG-25 moved. ``reports/gate.json`` is
+the second record of Part 5 over the live captures in ``responses/`` (v10, after the move) and
+``reports/498-p5b-v5/gate.json`` its v5 control. Each is the stdout of ``eval_rag_gate.py`` over
+its six captures.
 One test per behavior, one parametrize row per record (``.agents/rules/backend.md`` §5).
 Recomputing a gate takes six replays (minutes) and stays with CI's capture replay.
 """
@@ -26,11 +28,14 @@ ARCHIVE = CORPUS / "reports" / "146-v5"
 ARCHIVE_V7 = CORPUS / "reports" / "498-p3-v7"
 ARCHIVE_V10 = CORPUS / "reports" / "498-p4-v10"
 ARCHIVE_P5 = CORPUS / "reports" / "498-p5-v10"
+CONTROL_P5B = CORPUS / "reports" / "498-p5b-v5"
 RECORDS = {  # record -> (gate output, the captures it scored)
     "146-v5": (ARCHIVE / "gate.json", ARCHIVE / "responses"),
     "v7": (ARCHIVE_V7 / "gate.json", ARCHIVE_V7 / "responses"),
     "v10": (ARCHIVE_V10 / "gate.json", ARCHIVE_V10 / "responses"),
     "v10-p5": (ARCHIVE_P5 / "gate.json", ARCHIVE_P5 / "responses"),
+    "v10-p5b": (CORPUS / "reports" / "gate.json", CORPUS / "responses"),
+    "v5-p5b": (CONTROL_P5B / "gate.json", CONTROL_P5B / "responses"),
 }
 RUNS = ("A-run1", "A-run2", "A-run3", "B-run1", "B-run2", "B-run3")
 STATIC_DRIFT_WARNINGS = static_drift_warnings(RUNS)
@@ -98,6 +103,38 @@ def _gate(record: str) -> dict[str, Any]:
         ("v10-p5", ("warnings",), []),
         ("v10-p5", ("arms", "rag_off", "recall_mean", "exact"), "1/6"),
         ("v10-p5", ("arms", "rag_on", "recall_mean", "exact"), "13/30"),
+        ("v10-p5b", ("verdict",), "FAIL"),
+        ("v10-p5b", ("conditions", "delta_recall", "exact"), "50/3"),
+        ("v10-p5b", ("conditions", "delta_recall", "status"), "pass"),
+        ("v10-p5b", ("conditions", "robust_wins", "exact"), "2"),
+        ("v10-p5b", ("conditions", "robust_wins", "status"), "fail"),
+        ("v10-p5b", ("conditions", "precision", "exact"), "-2958845/415701"),
+        ("v10-p5b", ("conditions", "critical_recall", "status"), "pass"),
+        ("v10-p5b", ("conditions", "tokens", "exact"), "6483/6295"),
+        ("v10-p5b", ("conditions", "injections", "exact"), "0"),
+        ("v10-p5b", ("conditions", "injections", "status"), "pass"),
+        ("v10-p5b", ("conditions", "hallucination", "status"), "undefined"),
+        ("v10-p5b", ("oracle", "present"), False),
+        ("v10-p5b", ("oracle", "runs_covered"), 0),
+        ("v10-p5b", ("warnings",), []),
+        ("v10-p5b", ("arms", "rag_off", "recall_mean", "exact"), "7/30"),
+        ("v10-p5b", ("arms", "rag_on", "recall_mean", "exact"), "2/5"),
+        ("v5-p5b", ("verdict",), "FAIL"),
+        ("v5-p5b", ("conditions", "delta_recall", "exact"), "20/3"),
+        ("v5-p5b", ("conditions", "delta_recall", "status"), "fail"),
+        ("v5-p5b", ("conditions", "robust_wins", "exact"), "0"),
+        ("v5-p5b", ("conditions", "robust_wins", "status"), "fail"),
+        ("v5-p5b", ("conditions", "precision", "exact"), "-380/429"),
+        ("v5-p5b", ("conditions", "critical_recall", "status"), "pass"),
+        ("v5-p5b", ("conditions", "tokens", "exact"), "8639/8451"),
+        ("v5-p5b", ("conditions", "injections", "exact"), "4"),
+        ("v5-p5b", ("conditions", "injections", "status"), "fail"),
+        ("v5-p5b", ("conditions", "hallucination", "status"), "undefined"),
+        ("v5-p5b", ("oracle", "present"), False),
+        ("v5-p5b", ("oracle", "runs_covered"), 0),
+        ("v5-p5b", ("warnings",), []),
+        ("v5-p5b", ("arms", "rag_off", "recall_mean", "exact"), "1/15"),
+        ("v5-p5b", ("arms", "rag_on", "recall_mean", "exact"), "2/15"),
     ],
 )
 def test_the_committed_gate_output_holds_the_recorded_result(

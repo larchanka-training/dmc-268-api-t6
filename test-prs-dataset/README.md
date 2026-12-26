@@ -1123,7 +1123,9 @@ in a review. It shares [the case schema](schema/case.schema.json) but not the ma
 corpus, its 24 cases, their `responses/` or the main `--final` distribution: the main
 `--final` rejects any case with policy-arm fields. `rules/` has no recorded capture yet.
 The graph-RAG sub-corpus (#146) is `rag/`, described in [rag/README.md](rag/README.md); its
-live captures (#498 Part 5, prompt v10, 29 cases) are read in [the suppression report](../docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md).
+live captures (#498 Part 5, second recording, prompt v10, 29 cases, `rag/responses/` with `rag/reports/gate.json`)
+and their v5 control `rag/reports/498-p5b-v5/` are read in [the suppression report](../docs/test-plan/RAG_V10_SUPPRESSION_REPORT.md).
+The first recording (`rag/reports/498-p5-v10/`, `498-p5-v5/`) does not replay on the changed RAG-22 and RAG-25.
 
 ```text
 rules/cases/RUL-05/
