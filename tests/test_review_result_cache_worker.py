@@ -121,7 +121,10 @@ def _start_worker_gateway(
     assert engine.closed
     assert len(seen) == 1
     assert isinstance(seen[0], LlmGateway)
-    assert len(constructed.caches) == 1
+    # The gateway of runs, then the one of simulations: a run must never be served an answer
+    # about pasted code.
+    assert len(constructed.caches) == 2
+    assert constructed.caches[1] is None
     assert callable(constructed.source_run_states[0])
     return constructed.caches[0], redis
 
