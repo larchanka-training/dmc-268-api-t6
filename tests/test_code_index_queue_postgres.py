@@ -87,7 +87,12 @@ async def _reset_topology(url: str) -> None:
     connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel()
-        names = [*_INDEX_QUEUES, review_amqp.DEAD_LETTER_QUEUE, review_amqp.PUBLISH_QUEUE]
+        names = [
+            *_INDEX_QUEUES,
+            review_amqp.DEAD_LETTER_QUEUE,
+            review_amqp.PUBLISH_QUEUE,
+            review_amqp.SIMULATION_QUEUE,
+        ]
         for engine in review_amqp.ENGINES:
             names.append(review_amqp.run_queue(engine))
             names.extend(review_amqp.retry_queue(key, engine) for key in review_amqp.RETRY_KEYS)

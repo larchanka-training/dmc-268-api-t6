@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/larchanka-training/dmc-268-api-t6/main/contracts/schemas/review.simulation.v1.schema.json",
+  "title": "review.simulation/v1 queue message",
+  "description": "Pointer message published onto the `reviews` exchange (routing key `review.simulation`) by portal-api after `POST /api/repos/{repo_id}/rules-simulations` stored a simulation, and consumed by the simulation consumer inside the worker process (SYSTEM_DESIGN.md §7.2). Carries neither the pasted code nor the rules: the worker reads them from PostgreSQL by `simulation_id`.",
+  "$ref": "#/$defs/ReviewSimulationV1",
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Lowercase, unprefixed UUID (application ids are plain uuid4, no prefixes). `format: uuid` documents intent; the pattern is what actually enforces the shape, since `format` is not asserted unless the validator opts in with a FormatChecker."
+    },
+    "ReviewSimulationV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "message_id", "simulation_id"],
+      "properties": {
+        "schema": { "const": "review.simulation/v1" },
+        "message_id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "Equals `simulation_id`: a simulation has one attempt and one message. JSON Schema cannot assert the equality, so it is kept by the producer."
+        },
+        "simulation_id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "rules_simulations.id to review."
+        }
+      }
+    }
+  }
+}

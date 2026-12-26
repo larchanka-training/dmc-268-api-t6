@@ -1,4 +1,4 @@
-"""Transport models of the queue messages (contracts/schemas/review.{run,publish}.v1)."""
+"""Transport models of the queue messages (contracts/schemas/review.{run,publish,simulation}.v1)."""
 
 from __future__ import annotations
 
@@ -100,3 +100,11 @@ class ReviewPublishMessage(_Message):
         return ReviewPublishPointer(
             self.run_id, self.head_sha, self.findings_hash, self.review_event
         )
+
+
+class ReviewSimulationMessage(_Message):
+    schema_name: Literal["review.simulation/v1"] = Field(
+        default="review.simulation/v1", alias="schema"
+    )
+    message_id: UUID
+    simulation_id: UUID

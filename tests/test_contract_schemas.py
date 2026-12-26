@@ -1,5 +1,5 @@
-"""Contract tests for the review.run/v1, review.publish/v1 (#20) and index.repo/v1 (#142)
-queue message schemas.
+"""Contract tests for the review.run/v1, review.publish/v1 (#20), index.repo/v1 (#142) and
+review.simulation/v1 (#311) queue message schemas.
 
 No database involved: these schemas and fixtures describe RabbitMQ pointer messages
 (SYSTEM_DESIGN.md §7.2), not HTTP or persistence contracts.
@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS_DIR = REPO_ROOT / "contracts" / "schemas"
 EXAMPLES_DIR = REPO_ROOT / "contracts" / "examples"
 
-MESSAGES = ["review.run.v1", "review.publish.v1", "index.repo.v1"]
+MESSAGES = ["review.run.v1", "review.publish.v1", "index.repo.v1", "review.simulation.v1"]
 
 Mutator = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -229,7 +229,31 @@ INDEX_MUTATIONS = [
 ]
 
 
-@pytest.mark.parametrize(("name", "mutate"), [*RUN_MUTATIONS, *PUBLISH_MUTATIONS, *INDEX_MUTATIONS])
+SIMULATION_MUTATIONS = [
+    *_missing_key_cases("review.simulation.v1", ["schema", "message_id", "simulation_id"]),
+    # The pasted code never travels in the message.
+    pytest.param(
+        "review.simulation.v1",
+        (lambda d: _set(d, "content", "print(1)")),
+        id="review.simulation.v1-pasted-code",
+    ),
+    pytest.param(
+        "review.simulation.v1",
+        (lambda d: _set(d, "simulation_id", "sim_1")),
+        id="review.simulation.v1-prefixed-id",
+    ),
+    pytest.param(
+        "review.simulation.v1",
+        (lambda d: _set(d, "schema", "review.simulation/v2")),
+        id="review.simulation.v1-foreign-schema",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "mutate"),
+    [*RUN_MUTATIONS, *PUBLISH_MUTATIONS, *INDEX_MUTATIONS, *SIMULATION_MUTATIONS],
+)
 def test_mutation_is_rejected(name: str, mutate: Mutator) -> None:
     mutated = mutate(_example(name))
 
