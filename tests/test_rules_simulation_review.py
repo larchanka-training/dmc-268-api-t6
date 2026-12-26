@@ -1,0 +1,273 @@
+"""The review of pasted code (#311 Part 3): the snapshot path of a run, without a Run."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from collections.abc import Mapping
+from typing import Any
+
+import pytest
+
+from app.modules.reviews.application.ast_symbols import SuggestionValidationResult
+from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
+from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
+from app.modules.reviews.application.prompt_builder import PromptBuilder, file_block_id
+from app.modules.reviews.application.review_rules_simulation import (
+    ReviewRulesSimulation,
+    SimulationReview,
+)
+from app.modules.reviews.application.rules_simulation import RulesSimulationMode
+from app.modules.reviews.application.run_failures import RunFailure
+from tests.policy_snapshot_fakes import make_complete_execution_profile
+from tests.rules_simulation_fakes import (
+    PASTED_PATH,
+    SIMULATION_PINS,
+    FakeSimulationModels,
+    RecordingSuggestionParser,
+    pasted,
+    running_simulation,
+)
+
+RULES = "# Rules\n\nNever print secrets.\n"
+CODE = "import os\n\n\ndef run() -> None:\n    print(os.environ)\n"
+SECRET = "sk-sandbox-SECRET-4f1c"
+
+
+def _finding(line: int, **changes: Any) -> dict[str, Any]:
+    finding: dict[str, Any] = {
+        "path": PASTED_PATH,
+        "line": line,
+        "start_line": None,
+        "severity": "high",
+        "category": "security",
+        "title": f"Problem on line {line}",
+        "body": "The environment is printed.",
+        "suggestion": None,
+        "confidence": 0.9,
+        "rule_name": None,
+        **changes,
+    }
+    first = finding["start_line"] or line
+    evidence = {"block_id": file_block_id(PASTED_PATH), "start_line": first, "end_line": line}
+    return {**finding, "evidence_refs": [evidence]}
+
+
+def _review(
+    models: FakeSimulationModels,
+    *,
+    content: str = CODE,
+    mode: RulesSimulationMode = RulesSimulationMode.CODE,
+    parser: RecordingSuggestionParser | None = None,
+    opened: list[RecordingSuggestionParser] | None = None,
+    pins: Any = SIMULATION_PINS,
+    **changes: str,
+) -> SimulationReview:
+    class Pins:
+        async def load(self, repository_id: object) -> Any:
+            return pins
+
+    def open_parser() -> RecordingSuggestionParser:
+        parsers = [] if opened is None else opened
+        parsers.append(parser or RecordingSuggestionParser())
+        return parsers[-1]
+
+    use_case = ReviewRulesSimulation(
+        Pins(),
+        models,
+        execution_profile=make_complete_execution_profile("fast"),
+        suggestion_parser=open_parser,
+    )
+    return asyncio.run(
+        use_case.execute(running_simulation(), pasted(content, mode=mode, **changes))
+    )
+
+
+def _lines(review: SimulationReview) -> list[tuple[int | None, int]]:
+    return [(finding.start_line, finding.line) for finding in review.findings]
+
+
+def test_a_finding_of_pasted_code_names_a_line_of_the_paste() -> None:
+    # Only LF ends a line: U+2028 and a form feed are literal content of line 2.
+    models = FakeSimulationModels([_finding(5, start_line=4)])
+    content = "import os\nx = '\u2028\x0c'\n\ndef run():\n    print(os.environ)\n"
+
+    review = _review(models, content=content)
+
+    assert _lines(review) == [(4, 5)]
+    [shown] = models.contexts[0].changed_files
+    assert (shown.path, shown.status) == (PASTED_PATH, "added")
+    assert [(line.number, line.type, line.content) for line in shown.lines] == [
+        (1, "added", "import os"),
+        (2, "added", "x = '\u2028\x0c'"),
+        (3, "added", ""),
+        (4, "added", "def run():"),
+        (5, "added", "    print(os.environ)"),
+    ]
+    assert (review.stop_reason, review.coverage.status) == (None, "complete")
+
+
+def test_a_finding_of_a_pasted_diff_names_a_line_of_its_right_side() -> None:
+    diff = (
+        f"--- a/{PASTED_PATH}\n+++ b/{PASTED_PATH}\n"
+        "@@ -1,2 +1,3 @@\n import os\n+import sys\n x = 1\n"
+        "@@ -40,2 +41,2 @@\n def run():\n-    pass\n+    print(os.environ)\n"
+    )
+    models = FakeSimulationModels([_finding(2), _finding(42, start_line=41), _finding(40)])
+
+    review = _review(models, content=diff, mode=RulesSimulationMode.DIFF)
+
+    # Line 40 is a line of the left side only.
+    assert sorted(_lines(review), key=str) == [(41, 42), (None, 2)]
+
+
+def test_the_prompt_holds_the_defaults_and_the_rules_and_nothing_of_the_repository() -> None:
+    models = FakeSimulationModels([])
+
+    _review(models, rules_md=RULES)
+
+    [context] = models.contexts
+    prompt = PromptBuilder().build_prompt(context)
+    assert prompt.system == SIMULATION_PINS.system
+    assert '<check id="E1">' in prompt.user
+    assert '<line n="3">Never print secrets.</line>' in prompt.user
+    assert context.policy_snapshot is not None
+    assert context.policy_snapshot.agents.is_missing
+    assert context.agents_md is None
+    assert (context.conventions.key_patterns, context.conventions.recommendations) == ((), ())
+    assert (context.context_blocks, context.retrieved) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("rules_md", "rule_name", "kept"),
+    [
+        (RULES, ".review/rules.md", True),
+        (RULES, "service-defaults:E1", True),
+        ("", "service-defaults:E1", True),
+        ("", None, True),
+        ("", ".review/rules.md", False),
+    ],
+)
+def test_a_finding_names_the_rule_it_was_shown(
+    rules_md: str, rule_name: str | None, kept: bool
+) -> None:
+    models = FakeSimulationModels([_finding(5, rule_name=rule_name)])
+
+    review = _review(models, rules_md=rules_md)
+
+    assert [finding.rule_name for finding in review.findings] == ([rule_name] if kept else [])
+
+
+def test_a_finding_the_verifier_contradicts_is_not_returned() -> None:
+    models = FakeSimulationModels([_finding(4), _finding(5)], contradicted={"Problem on line 4"})
+
+    review = _review(models)
+
+    assert _lines(review) == [(None, 5)]
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        (
+            {"rules_md": "```review-ignore\napp/generated/**\n```\n", "path": "app/generated/a.py"},
+            "all_changes_ignored",
+        ),
+        ({"path": "package-lock.json"}, "all_changes_ignored"),
+        ({"content": "x = 1\n" * 3_001}, "diff_too_large"),
+    ],
+    ids=["masked", "built-in-exclusion", "too-many-lines"],
+)
+def test_a_paste_a_run_would_not_show_reaches_no_model(
+    changes: dict[str, Any], reason: str
+) -> None:
+    models = FakeSimulationModels([_finding(1)])
+
+    review = _review(models, **changes)
+
+    assert (review.findings, review.stop_reason) == ((), reason)
+    assert (models.contexts, models.verifier_prompts) == ([], [])
+
+
+def test_a_paste_of_3000_changed_lines_is_still_reviewed() -> None:
+    models = FakeSimulationModels([_finding(3_000)])
+
+    assert _lines(_review(models, content="x\n" * 3_000)) == [(None, 3_000)]
+
+
+def test_the_simulation_is_bound_to_a_snapshot_review_prompt() -> None:
+    models = FakeSimulationModels([_finding(1)])
+    legacy = dataclasses.replace(SIMULATION_PINS.prompt_bindings, review_system_version="v3")
+
+    with pytest.raises(PolicyError) as refused:
+        _review(models, pins=dataclasses.replace(SIMULATION_PINS, prompt_bindings=legacy))
+
+    assert refused.value.code is PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR
+    assert models.contexts == []
+
+
+def test_a_repository_without_active_versions_cannot_be_simulated() -> None:
+    models = FakeSimulationModels([_finding(1)])
+
+    with pytest.raises(RunFailure) as failure:
+        _review(models, pins=None)
+
+    assert failure.value.error_code == "internal_error"
+    assert models.contexts == []
+
+
+def test_a_paste_that_overflows_the_context_fails_instead_of_looking_clean() -> None:
+    models = FakeSimulationModels(LlmCallFailed(LlmErrorCode.CONTEXT_OVERFLOW, "too long"))
+    opened: list[RecordingSuggestionParser] = []
+
+    with pytest.raises(RunFailure) as failure:
+        _review(models, opened=opened)
+
+    assert failure.value.error_code == "llm_context_overflow"
+    assert opened == [], "a failed review leaves a parser process behind"
+
+
+@pytest.mark.parametrize(
+    ("mode", "content", "checked", "kept"),
+    [
+        (RulesSimulationMode.CODE, CODE, [CODE.encode()], None),
+        (RulesSimulationMode.DIFF, f"@@ -0,0 +1 @@\n+{CODE.splitlines()[0]}\n", [], "import re"),
+    ],
+    ids=["against-the-pasted-file", "without-the-file"],
+)
+def test_a_suggestion_is_checked_when_the_whole_file_was_pasted(
+    mode: RulesSimulationMode, content: str, checked: list[bytes], kept: str | None
+) -> None:
+    parser = RecordingSuggestionParser(SuggestionValidationResult(is_valid=False))
+    models = FakeSimulationModels([_finding(1, suggestion="import re")])
+
+    review = _review(models, mode=mode, content=content, parser=parser)
+
+    assert [request.source for request in parser.requests] == checked
+    assert [finding.suggestion for finding in review.findings] == [kept]
+    assert parser.closed
+
+
+def test_pasted_code_rules_and_answers_about_them_stay_out_of_the_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    quoting: Mapping[str, Any] = {"title": f"Prints {SECRET}", "body": f"It is {SECRET}."}
+    models = FakeSimulationModels(
+        [
+            _finding(1, **quoting),
+            _finding(2, **quoting),
+            _finding(99, **quoting),
+            _finding(1, rule_name="AGENTS.md", **quoting),
+            _finding(1, suggestion=f"k = '{SECRET}'", **quoting),
+        ],
+        contradicted={f"Prints {SECRET}"},
+        reason=f"The code holds {SECRET}.",
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        _review(models, content=f"key = '{SECRET}'\n" * 3, rules_md=f"# Never {SECRET}\n")
+
+    assert models.verifier_prompts, "the verifier must see the quoting candidates"
+    assert SECRET not in caplog.text
+    assert not [record for record in caplog.records if SECRET in repr(vars(record))]
