@@ -1,20 +1,40 @@
-"""An in-memory rules simulation store of one caller, shared by the #311 unit and contract tests."""
+"""Fakes of rules simulations (#311): the store of one caller, and the models of one review."""
 
 from __future__ import annotations
 
 import dataclasses
-from datetime import datetime
+import re
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Self
+from typing import Any, Self
 from uuid import UUID
 
+from app.modules.reviews.application.ast_symbols import (
+    SuggestionValidationRequest,
+    SuggestionValidationResult,
+)
+from app.modules.reviews.application.execute_review import PullRequestMetaSource, ReviewModel
+from app.modules.reviews.application.llm import RunCallContext
+from app.modules.reviews.application.prompt_builder import (
+    DEFAULT_BACKEND_V1_CHECKSUM,
+    PullRequestMeta,
+    ReviewContext,
+    ReviewRule,
+    file_block_id,
+)
+from app.modules.reviews.application.reflection_pass import ReflectionPass, VerifierReply
+from app.modules.reviews.application.review_rules_simulation import SimulationPins
 from app.modules.reviews.application.rules_simulation import (
     ACTIVE_SIMULATION_STATUSES,
     DEADLINE_EXCEEDED,
     RulesSimulation,
+    RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
 )
+from tests.policy_snapshot_fakes import make_complete_prompt_bindings
 
 CALLER_ID = 42
 VISIBLE_REPOSITORY_ID = UUID("00000000-0000-4000-8000-0000000000a2")
@@ -129,3 +149,119 @@ class FakeRulesSimulations:
         if row is None or row[0] != self.user_id or row[1].repository_id not in self.visible:
             return None
         return row[1]
+
+
+PASTED_PATH = "app/service.py"
+# What a new run of the repository would pin: the pinned backend defaults and prompt v10.
+SIMULATION_PINS = SimulationPins(
+    workspace_id=UUID(int=0xA),
+    provider="github",
+    system="SYSTEM PROMPT",
+    rules=(ReviewRule("Error Handling Standards", ("app/**/*.py",), (), ("a", "b", "c", "d")),),
+    service_defaults_rule_version_id=UUID(int=0xB),
+    defaults_checksum=DEFAULT_BACKEND_V1_CHECKSUM,
+    prompt_bindings=dataclasses.replace(
+        make_complete_prompt_bindings(), review_system_version="v10"
+    ),
+)
+
+
+def running_simulation() -> RulesSimulation:
+    return RulesSimulation(
+        id=UUID(int=0x311),
+        repository_id=VISIBLE_REPOSITORY_ID,
+        mode=RulesSimulationMode.CODE,
+        path=PASTED_PATH,
+        status=RulesSimulationStatus.RUNNING,
+        error_code=None,
+        created_at=datetime(2026, 12, 26, 12, 0, tzinfo=UTC),
+        finished_at=None,
+    )
+
+
+def pasted(
+    content: str,
+    *,
+    mode: RulesSimulationMode = RulesSimulationMode.CODE,
+    path: str = PASTED_PATH,
+    rules_md: str = "",
+) -> RulesSimulationRequest:
+    return RulesSimulationRequest(VISIBLE_REPOSITORY_ID, mode, path, content, rules_md)
+
+
+@dataclass
+class FakeSimulationModels:
+    """The two models of one simulation: a scripted review and a verifier that supports it.
+
+    The verifier contradicts the candidates whose title is in ``contradicted`` and cites, for a
+    finding with a rule, the shown line of that rule.
+    """
+
+    answer: list[dict[str, Any]] | Exception
+    contradicted: AbstractSet[str] = frozenset()
+    reason: str = "Shown in the paste."
+    contexts: list[ReviewContext] = field(default_factory=list)
+    verifier_prompts: list[str] = field(default_factory=list)
+
+    def __call__(
+        self, context: RunCallContext, meta: PullRequestMetaSource
+    ) -> tuple[ReviewModel, ReflectionPass]:
+        self._meta = meta
+        return self, ReflectionPass(self)
+
+    async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta | None:
+        return await self._meta.get_pull_request_meta(run_id)
+
+    async def draft_review(self, *, context: ReviewContext) -> dict[str, Any]:
+        self.contexts.append(context)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        summary = {"problem": "One problem.", "done_well": "Small.", "effort": "small"}
+        return {"findings": self.answer, "summary": summary}
+
+    async def verify(self, *, system_prompt: str, user_prompt: str, **_: object) -> VerifierReply:
+        self.verifier_prompts.append(user_prompt)
+        candidates = re.findall(
+            r'<candidate candidate_id="([^"]+)" ([^>]*)>\n(.*?)</candidate>',
+            user_prompt,
+            flags=re.DOTALL,
+        )
+        return VerifierReply(output={"decisions": [self._decide(*item) for item in candidates]})
+
+    def _decide(self, candidate_id: str, anchor: str, text: str) -> dict[str, Any]:
+        [line] = re.findall(r'\bline="(\d+)"', anchor)
+        [title] = re.findall(r"<title>(.*)</title>", text)
+        evidence = {"block_id": file_block_id(PASTED_PATH), "start_line": int(line)}
+        evidence["end_line"] = evidence["start_line"]
+        requirement = None
+        if ".review/rules.md" in text:
+            requirement = {"block_id": "policy-rules", "check_id": None}
+        elif "service-defaults:E1" in text:
+            requirement = {"block_id": "service-defaults", "check_id": "E1"}
+        return {
+            "candidate_id": candidate_id,
+            "status": "contradicted" if title in self.contradicted else "supported",
+            "reason": self.reason,
+            "evidence_refs": [evidence],
+            "requirement_refs": []
+            if requirement is None
+            else [{**requirement, "start_line": 1, "end_line": 1}],
+        }
+
+
+@dataclass
+class RecordingSuggestionParser:
+    """A suggestion parser that gives every request ``result`` and records what it was sent."""
+
+    result: SuggestionValidationResult = SuggestionValidationResult(is_valid=True)
+    requests: list[SuggestionValidationRequest] = field(default_factory=list)
+    closed: bool = False
+
+    async def validate_suggestions(
+        self, requests: tuple[SuggestionValidationRequest, ...]
+    ) -> dict[str, SuggestionValidationResult]:
+        self.requests.extend(requests)
+        return {request.key: self.result for request in requests}
+
+    async def aclose(self) -> None:
+        self.closed = True
