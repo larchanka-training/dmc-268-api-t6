@@ -55,19 +55,22 @@ def pasted_code(repository_id: UUID, path: str, content: str) -> PastedChange:
 def pasted_diff(repository_id: UUID, path: str, content: str) -> PastedChange:
     """The hunks of a unified diff of one file; ``path`` names it, whatever its headers say.
 
-    ``UnifiedDiffError`` refuses a paste without a hunk, with a hunk that disagrees with its
-    header, or with a second file.
+    ``UnifiedDiffError`` refuses a paste without a hunk or a changed line, with a hunk that
+    disagrees with its header, or with a second file.
     """
     change = _change(repository_id, path, content, _hunk_lines(content), status="modified")
     if not change.diff_map.files[0].anchorable:
         raise UnifiedDiffError("The hunks of the pasted diff are out of order")
+    if not change.file.changes:
+        raise UnifiedDiffError("The pasted diff changes no line")
     return change
 
 
 def _hunk_lines(content: str) -> list[str]:
     lines = split_lf(content)
-    if lines and all(line.endswith("\r") for line in lines):
-        lines = [line[:-1] for line in lines]
+    # CRLF framing; the last line of a paste may have lost its line end.
+    if lines and all(line.endswith("\r") for line in lines[:-1] or lines):
+        lines = [line.removesuffix("\r") for line in lines]
     first = next((n for n, line in enumerate(lines) if HUNK_HEADER.match(line)), len(lines))
     return list(_with_blank_context(lines[first:]))
 
