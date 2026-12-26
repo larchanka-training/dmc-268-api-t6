@@ -1,8 +1,8 @@
 # Worker shutdown and delivery resilience
 
 The Compose `worker` service runs `python -m app.worker` directly. It owns the
-`review.run.fast`, `review.publish` and `index.repo` consumers, the leader loop and
-its heartbeat. The local and staging worker definitions both set
+`review.run.fast`, `review.publish`, `review.simulation` and `index.repo` consumers, the
+leader loop and its heartbeat. The local and staging worker definitions both set
 `stop_grace_period: 40s`. The webhook worker has its own lifecycle.
 
 ## First-signal deadline
@@ -50,6 +50,11 @@ channel beneath an active handler. The SDK returns its internally buffered
 messages using the existing broker requeue behavior. A delivery fetched at the
 stop boundary but never dispatched stays unprocessed until its dedicated channel
 closes, allowing broker redelivery. No handler starts after an observed stop.
+
+A cancelled rules simulation (#311) has no lease and no second attempt: it is stored as
+`failed` with `internal_error`, which frees its user at once. The delivery returns to
+the queue, and the next worker acknowledges it without calling the model. A process
+killed before that write leaves the simulation `running` until its 10-minute deadline.
 
 An interrupted review keeps its consumer pending until its pipeline stops. Only
 then does a fresh short transaction lock the Run, require `running` and expire

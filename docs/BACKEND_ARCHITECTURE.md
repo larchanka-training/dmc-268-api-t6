@@ -195,6 +195,7 @@ HEAD default branch, TTL-очистку и физическое удаление
 | `infrastructure/llm_call_trace.py`, `analytics/infrastructure/usage_ledger.py` | `llm.call` — через общий порт `RunTrace` (`add_action` блокирует строку Run и кладёт ответ > 64 KB в `run_action_responses`); `usage_events` — вставкой. Каждая запись — своей короткой транзакцией после вызова; сбой записи трейса логируется и не теряет оплаченный ответ. Расход симуляции песочницы (#311) — в `usage_events` с `rules_simulation_id`, без `llm.call` (PIPELINE_SPEC §4.5) |
 | `bootstrap/llm_gateway.py` | сборка шлюза для worker и точка входа `review_case` без БД (eval #30, живой прогон) |
 | `application/review_rules_simulation.py`, `application/pasted_change.py`, `infrastructure/simulation_pins.py`, `bootstrap/rules_simulation.py` | ревью вставленного кода песочницы без Run (#311): вставка → строки диффа и DiffMap из одного патча, адаптеры для `ExecuteReviewRun`, версии нового прогона, сборка с `build_simulation_gateway` (PIPELINE_SPEC §4.5) |
+| `application/execute_rules_simulation.py`, `infrastructure/rules_simulation_jobs.py` | выполнение симуляции в worker (#311): claim `queued`, дедлайн от `created_at`, результат или код сбоя; UoW без пользователя в отличие от `rules_simulation_store.py` у API |
 
 **Структурный вывод: `response_format` с JSON Schema (`strict: true`).** Выбран потому,
 что форма ответа уже задана одним файлом `review/schemas/review-output.schema.json`, и
@@ -286,7 +287,7 @@ app/
     portal/                    # portal-api: FastAPI routes и response schemas
     auth/                      # auth-api: GitHub OAuth, JWT и сессии
     webhook/                   # webhook-api: GitHub webhook FastAPI app
-    worker/                    # worker: review.run и index.repo (RAG v1) AMQP consumers
+    worker/                    # worker: review.run, review.simulation и index.repo (RAG v1) AMQP consumers
     publisher/                 # publisher: review.publish AMQP consumer
 ```
 
@@ -410,12 +411,13 @@ connection, origin HTTP — его `instance_origin`, код добавляет 
 При старте worker объявляет топологию SD §7.1 целиком — ревью
 ([amqp.py](../app/modules/reviews/infrastructure/amqp.py)) и, на своём confirm-канале,
 `code_index` ([amqp.py](../app/modules/code_index/infrastructure/amqp.py),
-[code_index_worker.py](../app/bootstrap/code_index_worker.py)) — и запускает четыре задачи:
+[code_index_worker.py](../app/bootstrap/code_index_worker.py)) — и запускает пять задач:
 
 | Задача | Что делает | Use case |
 |---|---|---|
 | consumer `review.run.fast` (prefetch 1) | RunGuard, claim по lease, попытка под watchdog, retry и DLQ | [HandleReviewRun](../app/modules/reviews/application/handle_review_run.py) |
 | consumer `review.publish` (prefetch 1) | T14–T16: `github.publish_review`, `gitlab.publish_review` или `bitbucket.publish_review` (#333); check-run только для GitHub, Bitbucket commit status обслуживается отдельно | [PublishRunReview](../app/modules/reviews/application/publish_run_review.py) |
+| consumer `review.simulation` (prefetch 1, #311) | симуляция песочницы правил: одна попытка, без публикации и Run; свой канал, поэтому симуляция и ревью PR не ждут друг друга. Без `LLM_MODEL` симуляция завершается `failed` с `llm_unavailable` | [ExecuteRulesSimulation](../app/modules/reviews/application/execute_rules_simulation.py) |
 | consumer `index.repo` (prefetch 1, #142) | задание графа RAG: claim lease, HEAD default branch, архив, публикация; retry и DLQ по исходу (SD §7.4). Свой `SubprocessSourceParser` и HTTP-клиент; для GitHub нужен GitHub App, для Bitbucket Cloud — keyring и snapshot source. Consumer запускается, если настроен хотя бы один из этих провайдеров | [BuildRepositoryIndex](../app/modules/code_index/application/build_index.py) |
 | лидер-цикл (`pg_advisory_lock`, 30 с) | sweep «2 мин без CI» и повторная отправка outbox (`message_published_at IS NULL`, сигналы отмены T6); после них в общем планировщике `LeaderTasks` с единым бюджетом 10 с на тик (#556) по порядку идут leader-задачи индекса графа (#143: `converge`, `dispatch`, `gc`, `ttl`), раз в час очистка устаревших данных прогонов (#457, SD §10) и последней — `reconcile` (где `dispatch` и `reconcile` включаются при наличии настроенного GitHub App или Bitbucket keyring и consumer; `reconcile` берёт остаток бюджета тика, а при наличии бэклога очистки с `remains=True` задержка сверки ограничивается временем догона бэклога). Затем с собственным бюджетом идёт `BitbucketStatusReconciler` | `SweepNoCi`, `TryEnqueueWebhookRun.replay_pending_publications`, [`LeaderTasks`](../app/common/application/leader_tasks.py), [`PurgeExpiredRunData`](../app/modules/reviews/application/run_data_retention.py) |
 
