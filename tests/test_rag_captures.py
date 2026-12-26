@@ -1,13 +1,14 @@
 """The six RAG captures of #498 (``test-prs-dataset/rag/responses``) are all there and labelled.
 
 Three runs of arm A (``rag_arm`` ``none``) and three of arm B (``graph``), all recorded by the
-paid ``eval-live`` workflow on one model, one prompt (``review.system`` v10) and one corpus of 25
+paid ``eval-live`` workflow on one model, one prompt (``review.system`` v10) and one corpus of 29
 cases. The CI step "RAG sub-corpus" replays every one of them offline; this file is the fast local
 signal that a capture was not dropped, relabelled or mixed in from another run. A replay takes
-about 40 seconds of CPU (it revalidates the 25 cases), so it is left to that CI step and not
+about 40 seconds of CPU (it revalidates the 29 cases), so it is left to that CI step and not
 repeated in the unit job. The frozen records live in ``reports/``: #146 (v5, 24 cases, with its
-hallucination oracle) in ``146-v5/``, pinned by ``tests/test_rag_report.py``, and #498 Part 3
-(v7) in ``498-p3-v7/``, pinned by ``tests/test_rag_report_v7.py``.
+hallucination oracle) in ``146-v5/``, pinned by ``tests/test_rag_report.py``, #498 Part 3 (v7)
+in ``498-p3-v7/``, pinned by ``tests/test_rag_report_v7.py``, and #498 Part 4 (v10, 25 cases) in
+``498-p4-v10/``, pinned by ``tests/test_rag_report_v10.py``.
 """
 
 from __future__ import annotations
@@ -96,7 +97,7 @@ def _problems(captures: Path, case_ids: set[str]) -> list[str]:
 
 def test_six_labelled_publishable_captures_share_one_model_prompt_and_corpus() -> None:
     assert _problems(CAPTURES, _case_ids()) == []
-    assert len(_case_ids()) == 25
+    assert len(_case_ids()) == 29
 
 
 def _rewrite(directory: Path, mutate: Callable[[dict[str, Any]], object]) -> None:
