@@ -193,6 +193,26 @@ def pasted(
     return RulesSimulationRequest(VISIBLE_REPOSITORY_ID, mode, path, content, rules_md)
 
 
+def pasted_finding(line: int, **changes: Any) -> dict[str, Any]:
+    """A review answer on the pasted file that cites the lines it is about."""
+    finding: dict[str, Any] = {
+        "path": PASTED_PATH,
+        "line": line,
+        "start_line": None,
+        "severity": "high",
+        "category": "security",
+        "title": f"Problem on line {line}",
+        "body": "The environment is printed.",
+        "suggestion": None,
+        "confidence": 0.9,
+        "rule_name": None,
+        **changes,
+    }
+    first = finding["start_line"] or line
+    evidence = {"block_id": file_block_id(PASTED_PATH), "start_line": first, "end_line": line}
+    return {**finding, "evidence_refs": [evidence]}
+
+
 @dataclass
 class FakeSimulationModels:
     """The two models of one simulation: a scripted review and a verifier that supports it.
