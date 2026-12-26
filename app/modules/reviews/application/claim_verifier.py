@@ -516,12 +516,11 @@ def _audit_comparative_external_claim(
 
     if not external_refs:
         if _is_primary_defect_finding(finding):
+            # The remark names an identifier of the reviewed code: it stays out of the log.
             _LOGGER.info(
-                "Retaining primary defect candidate %s:%s "
-                "despite unverified comparative remark '%s'",
+                "Retaining primary defect candidate %s:%s despite an unverified comparative remark",
                 finding.path,
                 finding.line,
-                param,
             )
             return ClaimAuditResult(status="supported")
         return ClaimAuditResult(
@@ -624,7 +623,10 @@ def _parse_python_ast(file_path: str, source_bytes: bytes) -> ast.AST | None:
     try:
         return ast.parse(text, filename=file_path)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
-        _LOGGER.warning("Python AST parse failed during claim audit for %s: %s", file_path, exc)
+        # The type alone: a syntax error may quote the source.
+        _LOGGER.warning(
+            "Python AST parse failed during claim audit for %s: %s", file_path, type(exc).__name__
+        )
         return None
 
 
