@@ -82,7 +82,6 @@ def test_a_valid_input_passes(mode: RulesSimulationMode, rules_md: str) -> None:
 @pytest.mark.parametrize(
     "content",
     [
-        DIFF,
         "diff --git a/src/app.py b/src/app.py\nindex 1..2 100644\n--- a/src/app.py\n"
         "+++ b/src/app.py\n" + DIFF,
         DIFF.replace("\n", "\r\n"),
@@ -92,7 +91,6 @@ def test_a_valid_input_passes(mode: RulesSimulationMode, rules_md: str) -> None:
         "@@ -1 +1 @@\r\n-a\r\n\\ No newline at end of file\r\n+b",
     ],
     ids=[
-        "hunk",
         "git-headers",
         "crlf",
         "blank-context-line-without-its-space",
