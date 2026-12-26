@@ -104,8 +104,19 @@ def test_a_pasted_diff_of_one_file_passes(content: str) -> None:
         "@@ -0,0 +0 @@\n+b\n",
         "@@ -5 +5 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+b\n",
         DIFF + "diff --git a/src/b.py b/src/b.py\n" + DIFF,
+        f"@@ -{'9' * 5_000} +1 @@\n-a\n+b\n",
+        f"@@ -1 +1,{'9' * 11} @@\n-a\n+b\n",
     ],
-    ids=["no-hunk", "cut", "extra-line", "line-zero", "hunks-out-of-order", "two-files"],
+    ids=[
+        "no-hunk",
+        "cut",
+        "extra-line",
+        "line-zero",
+        "hunks-out-of-order",
+        "two-files",
+        "number-python-cannot-convert",
+        "number-past-any-file",
+    ],
 )
 def test_a_pasted_diff_that_cannot_be_read_is_rejected(content: str) -> None:
     rejection = _rejection(_request(mode=RulesSimulationMode.DIFF, content=content))

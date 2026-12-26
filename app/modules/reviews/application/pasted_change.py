@@ -7,6 +7,7 @@ pasted. Both views are read from one patch, so an anchor of a finding is a line 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
@@ -28,6 +29,9 @@ from app.modules.reviews.application.unified_diff import (
 
 # Git's null object id: no commit stands behind the old side or the policy of a paste.
 NULL_REVISION = "0" * 40
+# A line number or count of a pasted hunk header: no file of the size limit needs more digits,
+# and ``int`` raises on thousands of them.
+_MAX_NUMBER_DIGITS = 10
 
 
 @dataclass(frozen=True)
@@ -77,15 +81,22 @@ def _with_blank_context(lines: list[str]) -> Iterator[str]:
     for line in lines:
         header = HUNK_HEADER.match(line)
         if header is not None:
-            old_left, new_left = int(header.group(2) or 1), int(header.group(4) or 1)
-        elif line == "":
+            old_left, new_left = _line_counts(header)
+            yield line
+            continue
+        if not line:
             if not old_left and not new_left:
                 continue
             line = " "
-        if header is None:
-            old_left -= line[0] in " -"
-            new_left -= line[0] in " +"
+        old_left -= line[0] in " -"
+        new_left -= line[0] in " +"
         yield line
+
+
+def _line_counts(header: re.Match[str]) -> tuple[int, int]:
+    if any(len(number or "") > _MAX_NUMBER_DIGITS for number in header.groups()):
+        raise UnifiedDiffError("A hunk header of the pasted diff has an oversized number")
+    return int(header.group(2) or 1), int(header.group(4) or 1)
 
 
 def _change(
