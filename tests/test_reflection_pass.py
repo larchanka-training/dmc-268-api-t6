@@ -1149,7 +1149,7 @@ def test_verifier_prompt_envelope_contains_block_id_and_defaults_and_candidate_a
     assert "<title>SQL Injection</title>" in prompt.user
     assert "<body>Raw formatting used</body>" in prompt.user
     assert "<suggestion>Use params</suggestion>" in prompt.user
-    assert '<rule_attribution name=".review/rules.md" />' in prompt.user
+    assert '<rule_attribution name=".review/rules.md" block_id="policy-rules" />' in prompt.user
 
 
 @pytest.mark.anyio
@@ -3040,3 +3040,230 @@ def test_verifier_rejects_candidate_and_conventions_as_evidence_refs(
         asyncio.run(ReflectionPass(model).verify(candidates=(candidate,), context=context))
     assert exc_info.value.error_code == "verification_invalid_output"
     assert f"has non-code role '{expected_role}'" in str(exc_info.value)
+
+
+_SANDBOX_RULES = (
+    "# Security\n\nSQL queries with user values must be parameterized.\n\n## Python\n\n"
+    "In Python files (`**/*.py`) an expected error is caught by its specific exception type.\n"
+    "Catching `Exception` is allowed only at the outer boundary of a background job.\n"
+)
+
+
+def _broad_except_context() -> ReviewContext:
+    """Both sources forbid ``except Exception``: rules.md lines 7-8 and the default check E2."""
+    return replace(
+        _query_context(),
+        rules=(
+            ReviewRule("Naming Consistency", ("*.py",), (), ("n1", "n2", "n3", "n4")),
+            ReviewRule("Error Handling Standards", ("*.py",), (), ("e1", "e2", "e3", "e4")),
+        ),
+        policy_snapshot=replace(
+            make_snapshot(),
+            rules=make_policy_document_present(".review/rules.md", _SANDBOX_RULES),
+            agents=make_policy_document_present("AGENTS.md", "Money is kept in integer cents.\n"),
+        ),
+    )
+
+
+def _broad_except_answer(*requirement_refs: dict[str, object]) -> dict[str, object]:
+    return {
+        "decisions": [
+            {
+                "candidate_id": "c-1",
+                "status": "supported",
+                "reason": "Catches every exception and returns 0.",
+                "evidence_refs": [
+                    {"block_id": file_block_id("app/query.py"), "start_line": 10, "end_line": 10}
+                ],
+                "requirement_refs": list(requirement_refs),
+            }
+        ]
+    }
+
+
+_DEFAULT_E2_REF: dict[str, object] = {
+    "block_id": "service-defaults",
+    "start_line": 6,
+    "end_line": 6,
+    "check_id": "E2",
+}
+_RULES_MD_REF: dict[str, object] = {
+    "block_id": "policy-rules",
+    "start_line": 7,
+    "end_line": 8,
+    "check_id": None,
+}
+
+
+def _verify_broad_except(
+    rule_name: str, answer: dict[str, object]
+) -> tuple[VerificationDecision, ...]:
+    candidate = make_candidate("c-1", rule_name=rule_name, title="Bare except swallows all errors")
+    return asyncio.run(
+        ReflectionPass(FakeVerifierModel(answer)).verify(
+            candidates=(candidate,), context=_broad_except_context()
+        )
+    )
+
+
+def test_a_requirement_of_another_source_names_the_block_to_cite() -> None:
+    # #596, staging runs b7442013 (repair, fallback) and 29ebdd80 (all three answers): the
+    # finding named .review/rules.md and the verifier proved it by the service default E2.
+    with pytest.raises(VerificationInvalidOutputError) as exc_info:
+        _verify_broad_except(".review/rules.md", _broad_except_answer(_DEFAULT_E2_REF))
+
+    error = str(exc_info.value)
+    assert "requires at least one matching requirement_ref for this rule" in error
+    assert "'policy-rules'" in error
+    assert "'insufficient_context'" in error
+
+
+@pytest.mark.parametrize(
+    ("rule_name", "refs"),
+    [
+        (".review/rules.md", (_RULES_MD_REF,)),
+        (".review/rules.md", (_DEFAULT_E2_REF, _RULES_MD_REF)),
+        # The runs that passed (6c197e5b, 5ffa0fbe): the finding named the default itself.
+        ("service-defaults:E2", (_DEFAULT_E2_REF,)),
+    ],
+    ids=["rules-md", "both-sources", "service-default"],
+)
+def test_a_requirement_of_the_attributed_source_is_accepted(
+    rule_name: str, refs: tuple[dict[str, object], ...]
+) -> None:
+    (decision,) = _verify_broad_except(rule_name, _broad_except_answer(*refs))
+
+    assert decision.status == "supported"
+
+
+@pytest.mark.parametrize(
+    ("rule_name", "attribution", "block_id"),
+    [
+        (
+            ".review/rules.md",
+            '<rule_attribution name=".review/rules.md" block_id="policy-rules" />',
+            "policy-rules",
+        ),
+        (
+            "AGENTS.md",
+            '<rule_attribution name="AGENTS.md" block_id="policy-agents" />',
+            "policy-agents",
+        ),
+        (
+            "service-defaults:E2",
+            '<rule_attribution name="service-defaults:E2" block_id="service-defaults" '
+            'check_id="E2" />',
+            "service-defaults",
+        ),
+    ],
+    ids=["rules-md", "agents-md", "service-default"],
+)
+def test_the_candidate_names_the_policy_block_its_verdict_must_cite(
+    rule_name: str, attribution: str, block_id: str
+) -> None:
+    # The fallback gets the original prompt without the validation errors, so the block is
+    # named in the candidate and not only in the repair turn (#596).
+    prompt, manifest = VerifierPromptBuilder().build_verifier_prompt(
+        candidates=(make_candidate("c-1", rule_name=rule_name),), context=_broad_except_context()
+    )
+
+    assert attribution in prompt.user
+    assert manifest.get_block(block_id) is not None
+
+
+_DEFAULT_E3_REF: dict[str, object] = {
+    "block_id": "service-defaults",
+    "start_line": 7,
+    "end_line": 7,
+    "check_id": "E3",
+}
+_SQL_RULE_REF: dict[str, object] = {**_RULES_MD_REF, "start_line": 3, "end_line": 3}
+_AGENTS_REF: dict[str, object] = {
+    **_RULES_MD_REF,
+    "block_id": "policy-agents",
+    "start_line": 1,
+    "end_line": 1,
+}
+
+
+def _verify_run_6251e7a0(
+    broad_except_refs: tuple[dict[str, object], ...],
+    division_refs: tuple[dict[str, object], ...],
+) -> tuple[VerificationDecision, ...]:
+    """Statuses and requirement refs of the answers recorded in staging run 6251e7a0 (#596)."""
+
+    def decision(
+        candidate_id: str, status: str, refs: tuple[dict[str, object], ...]
+    ) -> dict[str, object]:
+        return {
+            **_broad_except_answer(*refs)["decisions"][0],  # type: ignore[index]
+            "candidate_id": candidate_id,
+            "status": status,
+        }
+
+    answer: dict[str, object] = {
+        "decisions": [
+            decision("c-sql", "supported", (_SQL_RULE_REF,)),
+            decision("c-except", "supported", broad_except_refs),
+            decision("c-division", "contradicted", division_refs),
+        ]
+    }
+    candidates = (
+        make_candidate("c-sql", rule_name=".review/rules.md"),
+        make_candidate("c-except", rule_name="service-defaults:E2"),
+        make_candidate("c-division", rule_name="AGENTS.md"),
+    )
+    return asyncio.run(
+        ReflectionPass(FakeVerifierModel(answer)).verify(
+            candidates=candidates, context=_broad_except_context()
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "broad_except_refs",
+    [(_DEFAULT_E2_REF, _DEFAULT_E3_REF), (_DEFAULT_E3_REF, _DEFAULT_E2_REF)],
+    ids=["recorded-fallback", "reversed"],
+)
+def test_another_existing_default_beside_the_attributed_one_is_accepted(
+    broad_except_refs: tuple[dict[str, object], ...],
+) -> None:
+    # The fallback answer cited E2 and also E3: CVS §7.2 asks for at least one matching ref.
+    decisions = _verify_run_6251e7a0(broad_except_refs, (_AGENTS_REF,))
+
+    assert [d.status for d in decisions] == ["supported", "supported", "contradicted"]
+
+
+def test_only_another_default_does_not_prove_the_attributed_one() -> None:
+    with pytest.raises(VerificationInvalidOutputError) as exc_info:
+        _verify_run_6251e7a0((_DEFAULT_E3_REF,), (_AGENTS_REF,))
+
+    assert str(exc_info.value) == (
+        "Decision c-except check_id 'E3' does not match service defaults rule 'E2': "
+        "cite block_id 'service-defaults' check_id 'E2', or answer 'insufficient_context'"
+    )
+
+
+@pytest.mark.parametrize(
+    "broad_except_refs",
+    [(_DEFAULT_E2_REF, _DEFAULT_E3_REF), (_DEFAULT_E2_REF,)],
+    ids=["recorded-primary", "recorded-repair"],
+)
+def test_a_contradicted_rule_finding_without_a_requirement_is_still_rejected(
+    broad_except_refs: tuple[dict[str, object], ...],
+) -> None:
+    with pytest.raises(VerificationInvalidOutputError) as exc_info:
+        _verify_run_6251e7a0(broad_except_refs, ())
+
+    error = str(exc_info.value)
+    assert error.startswith("Decision c-division for candidate with rule_name 'AGENTS.md'")
+    assert "cite block_id 'policy-agents'" in error
+
+
+def test_an_unknown_default_beside_the_attributed_one_is_rejected() -> None:
+    unknown = {**_DEFAULT_E3_REF, "check_id": "E99"}
+    with pytest.raises(
+        VerificationInvalidOutputError,
+        match="check_id 'E99' does not match service defaults rule 'E2'",
+    ):
+        _verify_run_6251e7a0((_DEFAULT_E2_REF, unknown), (_AGENTS_REF,))
