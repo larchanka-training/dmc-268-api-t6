@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The function is now private, which better reflects its usage only within this module.", "effort": "none"}}
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The exported function was made private, which aligns with its sole internal usage in postPath and reduces the public API surface.", "effort": "none"}}

@@ -250,6 +250,8 @@ class RagPlan:
     # The pinned prompt shows the comments of a retrieved block as markers (#498):
     # ``hides_retrieved_comments`` decides it for the review and for the eval build alike.
     hide_comments: bool = False
+    # Likewise for the bare strings: ``hides_retrieved_strings`` decides it (#498).
+    hide_strings: bool = False
 
 
 @dataclass(frozen=True)
@@ -762,6 +764,7 @@ class BuildReviewContext:
                         shown=displayed,
                         denied=denied,
                         hide_comments=rag is not None and rag.hide_comments,
+                        hide_strings=rag is not None and rag.hide_strings,
                     )
                 except Exception as exc:
                     if ends_the_run(exc):

@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new pagination helper uses the existing `paginate` function and validates the offset before use.", "effort": "none"}}
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new `pageAtOffset` function validates the offset and uses the existing `paginate` utility with consistent page numbering starting from 1.", "effort": "none"}}

@@ -50,6 +50,7 @@ from app.modules.reviews.application.rag_index import (
     RagReadiness,
     has_retrieved_section,
     hides_retrieved_comments,
+    hides_retrieved_strings,
 )
 from app.modules.reviews.application.review_context import (
     BuildReviewContext,
@@ -326,7 +327,10 @@ def _rag_readiness(
         plan = RagPlan(
             hide_comments=hides_retrieved_comments(
                 prompt.review_system_key, prompt.review_system_version
-            )
+            ),
+            hide_strings=hides_retrieved_strings(
+                prompt.review_system_key, prompt.review_system_version
+            ),
         )
         response = {"outcome": "used", "reason": _RAG_BUILD_FAILED}
     else:

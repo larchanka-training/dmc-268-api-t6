@@ -84,7 +84,7 @@ from app.modules.reviews.application.graph_retriever import (
     GraphTarget,
 )
 from app.modules.reviews.application.prompt_budget import TokenCounter
-from app.modules.reviews.application.rag_comments import hide_comments as hidden
+from app.modules.reviews.application.rag_strings import UntrustedSpans, hide_spans
 from app.modules.reviews.application.run_failures import degraded_budget_error_code
 
 _LOGGER = logging.getLogger(__name__)
@@ -448,10 +448,12 @@ class ReverseEdgeSelector:
         shown: Collection[str],
         denied: Callable[[str], bool],
         hide_comments: bool,
+        hide_strings: bool,
     ) -> RagCandidates:
         """Select on what L4 left: the head ``tree``, the PR files with head facts in
         their L4 order, what L4 loaded, and the symbol ids of the definitions it shows.
-        ``hide_comments``: every block shows the comments of its file as markers (#498)."""
+        ``hide_comments`` and ``hide_strings``: every block shows the comments, or the bare
+        strings, of its file as markers (#498)."""
         files = _RevisionFiles(
             tree=tree,
             blobs=self._blobs,
@@ -501,6 +503,7 @@ class ReverseEdgeSelector:
             counter=self._counter,
             index_commit_sha=commit,
             hide_comments=hide_comments,
+            hide_strings=hide_strings,
         )
         for omission in removed.omissions:
             selection.drop(omission.reason, omission.path)
@@ -674,6 +677,7 @@ class _Selection:
         counter: TokenCounter,
         index_commit_sha: str,
         hide_comments: bool,
+        hide_strings: bool,
     ) -> None:
         self._diff_map = diff_map
         self._tree = tree
@@ -687,11 +691,24 @@ class _Selection:
         self._counter = counter
         self._index_commit_sha = index_commit_sha
         self._hide_comments = hide_comments
+        self._hide_strings = hide_strings
         self._files_shown = 0
         self.places: list[RetrievedPlace] = []
         self.omissions: list[RagOmission] = []
         self.confirmed = 0
         self.dropped: dict[str, int] = {}
+
+    @property
+    def _hides(self) -> bool:
+        return self._hide_comments or self._hide_strings
+
+    def _hidden(self, lines: list[str], facts: AstFacts) -> list[str]:
+        """``lines`` with the comments and the bare strings the plan hides replaced (#498)."""
+        return hide_spans(
+            lines,
+            facts.comments if self._hide_comments else (),
+            facts.strings if self._hide_strings else (),
+        )
 
     def drop(self, reason: str, path: str | None, count: int = 1) -> None:
         self.dropped[reason] = self.dropped.get(reason, 0) + count
@@ -719,15 +736,24 @@ class _Selection:
         if isinstance(facts, FileUnavailable):
             self.drop(_UNREADABLE.get(facts.reason, RAG_EDGE_UNCONFIRMED), path)
             return
-        if self._hide_comments and facts.has_errors:
-            # Its comment spans cannot be trusted: a comment that never closes has no node,
-            # and its text would be shown as code (#498).
+        if self._hides and facts.has_errors:
+            # Its comment and string spans cannot be trusted: a comment or a string that never
+            # closes has no node, and its text would be shown as code (#498).
             self.drop(RAG_EDGE_UNCONFIRMED, path)
             return
         text = await self._files.text(path)
         if isinstance(text, FileUnavailable):
             self.drop(_UNREADABLE.get(text.reason, RAG_EDGE_UNCONFIRMED), path)
             return
+        lines = text.split("\n")
+        if self._hides:
+            try:
+                lines = self._hidden(lines, facts)
+            except UntrustedSpans:
+                # The spans do not fit the text: nothing is replaced at a stale offset and
+                # the block is not shown (#498).
+                self.drop(RAG_EDGE_UNCONFIRMED, path)
+                return
         found: list[_Reader] = []
         limited = False
         if broken and base is not None:
@@ -759,9 +785,6 @@ class _Selection:
         if not new:
             return
         self._files_shown += 1
-        lines = text.split("\n")
-        if self._hide_comments:
-            lines = hidden(lines, facts.comments)
         for reader in new[:MAX_RAG_PLACES_PER_FILE]:
             self.places.append(self._place(path, lines, reader))
         if len(new) > MAX_RAG_PLACES_PER_FILE:
@@ -963,13 +986,16 @@ class _Selection:
         if isinstance(text, FileUnavailable):
             return None
         lines = text.split("\n")
-        if self._hide_comments:
+        if self._hides:
             # The removal was found in these facts, and the base resolution accepts no file
             # with syntax errors; a file without clean spans is never shown all the same.
             facts = await base.files.facts_for(ref.path)
             if isinstance(facts, FileUnavailable) or facts.has_errors:
                 return None
-            lines = hidden(lines, facts.comments)
+            try:
+                lines = self._hidden(lines, facts)
+            except UntrustedSpans:
+                return None
         ranges = _merged(ref.signature_ranges)
         body = "\n".join(
             line for part in ranges for line in lines[part.start_line - 1 : part.end_line]

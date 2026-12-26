@@ -310,10 +310,12 @@ def _select(
     store: BlobStore | None = None,
     reader: CachedBlobSource | None = None,
     hide_comments: bool = False,
+    hide_strings: bool = False,
 ) -> RagCandidates:
     """Select on what L4 leaves behind: the head tree and the texts and facts of the PR
     files it loaded, which are no RAG read; ``reader`` is the run's blob reader.
-    ``hide_comments`` is what the plan of a run pinned to the prompt says (#498)."""
+    ``hide_comments`` and ``hide_strings`` are what the plan of a run pinned to the prompt
+    says (#498)."""
     blobs = store or BlobStore()
 
     async def run() -> RagCandidates:
@@ -355,6 +357,7 @@ def _select(
             shown=shown,
             denied=denied,
             hide_comments=hide_comments,
+            hide_strings=hide_strings,
         )
 
     return asyncio.run(run())

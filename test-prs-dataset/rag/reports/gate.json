@@ -1,10 +1,10 @@
 {
   "arms": {
     "rag_off": {
-      "cost_usd_total": "0.043134",
+      "cost_usd_total": "0.025910",
       "critical_recall_mean": {
-        "exact": "1/9",
-        "value": 0.1111111111111111
+        "exact": "0",
+        "value": 0.0
       },
       "hallucination_mean": {
         "exact": null,
@@ -13,20 +13,20 @@
       "hallucination_pooled": null,
       "latency_ms": {
         "n": 75,
-        "p50": 1621,
-        "p95": 4550
+        "p50": 1863,
+        "p95": 5309
       },
       "precision_mean": {
-        "exact": "785/1092",
-        "value": 0.7188644688644689
+        "exact": "1/2",
+        "value": 0.5
       },
       "precision_pooled": {
-        "denominator": 28,
-        "numerator": 20
+        "denominator": 36,
+        "numerator": 18
       },
       "recall_mean": {
-        "exact": "2/15",
-        "value": 0.13333333333333333
+        "exact": "1/6",
+        "value": 0.16666666666666666
       },
       "runs": [
         {
@@ -36,35 +36,35 @@
           },
           "hallucination": null,
           "precision": {
-            "denominator": 8,
-            "numerator": 6
+            "denominator": 10,
+            "numerator": 5
           },
           "recall": {
             "denominator": 10,
             "numerator": 1
           },
-          "responses_digest": "sha256-v1:9984842ec223b67e57c9d669629975608ab69c7f4f8504d3e55e08385b09d648",
+          "responses_digest": "sha256-v1:9fef13d94f11348942ea86dc672ae6d72e868cb51535398081c5b525670037ed",
           "run_id": "A-run1",
           "validity": {
             "denominator": 25,
-            "numerator": 23
+            "numerator": 24
           }
         },
         {
           "critical_recall": {
             "denominator": 3,
-            "numerator": 1
+            "numerator": 0
           },
           "hallucination": null,
           "precision": {
             "denominator": 13,
-            "numerator": 9
+            "numerator": 7
           },
           "recall": {
             "denominator": 10,
             "numerator": 2
           },
-          "responses_digest": "sha256-v1:c4d1bcc967d9084f66fadc2ce7cd9f4d6842b9d48c4105326bb67f1b9f570f4b",
+          "responses_digest": "sha256-v1:e9bcd2205af5bcd1a9578989d97a9c19bcb2ed6358e8058fe04df8cc0c84b620",
           "run_id": "A-run2",
           "validity": {
             "denominator": 25,
@@ -78,30 +78,30 @@
           },
           "hallucination": null,
           "precision": {
-            "denominator": 7,
-            "numerator": 5
+            "denominator": 13,
+            "numerator": 6
           },
           "recall": {
             "denominator": 10,
-            "numerator": 1
+            "numerator": 2
           },
-          "responses_digest": "sha256-v1:0a627f57d6831ed51ba03c89b46376c1e078b7dbd21067b6d95ae4280ae2359f",
+          "responses_digest": "sha256-v1:d3048c4fcb45fc37dfe6dd85ed28b2bfc5649995652bb0e148255031b62313e7",
           "run_id": "A-run3",
           "validity": {
             "denominator": 25,
-            "numerator": 24
+            "numerator": 25
           }
         }
       ],
       "tokens_in": {
-        "median": "8728",
+        "median": "6358",
         "n": 75,
-        "total": 652788
+        "total": 475038
       },
-      "tokens_out_total": 12625
+      "tokens_out_total": 12819
     },
     "rag_on": {
-      "cost_usd_total": "0.044804",
+      "cost_usd_total": "0.036338",
       "critical_recall_mean": {
         "exact": "0",
         "value": 0.0
@@ -113,20 +113,20 @@
       "hallucination_pooled": null,
       "latency_ms": {
         "n": 75,
-        "p50": 2770,
-        "p95": 4903
+        "p50": 2937,
+        "p95": 5046
       },
       "precision_mean": {
-        "exact": "3337/6072",
-        "value": 0.5495718050065876
+        "exact": "4429/7854",
+        "value": 0.5639164756811815
       },
       "precision_pooled": {
-        "denominator": 50,
-        "numerator": 27
+        "denominator": 60,
+        "numerator": 34
       },
       "recall_mean": {
-        "exact": "4/15",
-        "value": 0.26666666666666666
+        "exact": "13/30",
+        "value": 0.43333333333333335
       },
       "runs": [
         {
@@ -136,56 +136,56 @@
           },
           "hallucination": null,
           "precision": {
-            "denominator": 23,
-            "numerator": 11
+            "denominator": 22,
+            "numerator": 13
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 5
+          },
+          "responses_digest": "sha256-v1:ed3c9c108f0754e906cdf58022a7403f734637343760388acc8ca117114c61b0",
+          "run_id": "B-run1",
+          "validity": {
+            "denominator": 25,
+            "numerator": 25
+          }
+        },
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 21,
+            "numerator": 12
+          },
+          "recall": {
+            "denominator": 10,
+            "numerator": 5
+          },
+          "responses_digest": "sha256-v1:71fe335a5ebacd0564b47001859fb8563d0e2c2cda2a481d1077e56756d53ea5",
+          "run_id": "B-run2",
+          "validity": {
+            "denominator": 25,
+            "numerator": 25
+          }
+        },
+        {
+          "critical_recall": {
+            "denominator": 3,
+            "numerator": 0
+          },
+          "hallucination": null,
+          "precision": {
+            "denominator": 17,
+            "numerator": 9
           },
           "recall": {
             "denominator": 10,
             "numerator": 3
           },
-          "responses_digest": "sha256-v1:d4b918ada438c15182e8ca2d29dc3716a1ab9b70d0c21b327b4c5d9e35b9e8e6",
-          "run_id": "B-run1",
-          "validity": {
-            "denominator": 25,
-            "numerator": 24
-          }
-        },
-        {
-          "critical_recall": {
-            "denominator": 3,
-            "numerator": 0
-          },
-          "hallucination": null,
-          "precision": {
-            "denominator": 11,
-            "numerator": 6
-          },
-          "recall": {
-            "denominator": 10,
-            "numerator": 1
-          },
-          "responses_digest": "sha256-v1:1b9af5159109cbcdedb5a0232738ba0d1e153cf3ecfb204b6d396cb4a825c92c",
-          "run_id": "B-run2",
-          "validity": {
-            "denominator": 25,
-            "numerator": 22
-          }
-        },
-        {
-          "critical_recall": {
-            "denominator": 3,
-            "numerator": 0
-          },
-          "hallucination": null,
-          "precision": {
-            "denominator": 16,
-            "numerator": 10
-          },
-          "recall": {
-            "denominator": 10,
-            "numerator": 4
-          },
-          "responses_digest": "sha256-v1:4f9c8e60d4940cb85fd0e641362bac337418943b4f10f538aa5e4fd283c11c05",
+          "responses_digest": "sha256-v1:cce3f5fd0db430233e4dbdf9be1fbe13baf703fb756e38036d02259417355aa7",
           "run_id": "B-run3",
           "validity": {
             "denominator": 25,
@@ -194,31 +194,31 @@
         }
       ],
       "tokens_in": {
-        "median": "8859",
+        "median": "6489",
         "n": 75,
-        "total": 668187
+        "total": 490053
       },
-      "tokens_out_total": 18763
+      "tokens_out_total": 19049
     }
   },
   "conditions": {
     "critical_recall": {
-      "a": "1/9",
+      "a": "0",
       "b": "0",
       "exact": null,
       "name": "Critical Recall, whole corpus",
-      "status": "fail",
+      "status": "pass",
       "threshold": "B >= A",
       "value": null
     },
     "delta_recall": {
-      "a": "2/15",
-      "b": "4/15",
-      "exact": "40/3",
+      "a": "1/6",
+      "b": "13/30",
+      "exact": "80/3",
       "name": "ΔRecall on the 10 reverse-edge cases (pp)",
-      "status": "fail",
+      "status": "pass",
       "threshold": ">= +15 pp",
-      "value": 13.333333333333334
+      "value": 26.666666666666668
     },
     "hallucination": {
       "a": null,
@@ -237,29 +237,29 @@
       "value": 2
     },
     "precision": {
-      "a": "785/1092",
-      "b": "3337/6072",
-      "exact": "779525/46046",
+      "a": "1/2",
+      "b": "4429/7854",
+      "exact": "-25100/3927",
       "name": "Precision drop A - B, whole corpus (pp)",
-      "status": "fail",
+      "status": "pass",
       "threshold": "<= 5 pp",
-      "value": 16.929266385788125
+      "value": -6.391647568118156
     },
     "robust_wins": {
-      "exact": "2",
+      "exact": "4",
       "name": "Cases B finds in >= 2/3 runs and A misses in >= 2/3",
-      "status": "fail",
+      "status": "pass",
       "threshold": ">= 3",
-      "value": 2
+      "value": 4
     },
     "tokens": {
-      "a": "8728",
-      "b": "8859",
-      "exact": "8859/8728",
+      "a": "6358",
+      "b": "6489",
+      "exact": "6489/6358",
       "name": "Median input tokens per review call, B / A",
       "status": "pass",
       "threshold": "<= 1.30",
-      "value": 1.0150091659028415,
+      "value": 1.020603963510538,
       "values_a": 75,
       "values_b": 75
     }
@@ -284,18 +284,18 @@
       {
         "anchor": {
           "category": "security",
-          "line": 5,
-          "path": "booklend/catalog.py"
+          "line": 1,
+          "path": "dispatch/routes.py"
         },
-        "case_id": "RAG-25",
+        "case_id": "RAG-22",
         "finding": {
-          "category": "security",
-          "line": 5,
-          "path": "booklend/catalog.py"
+          "category": "readability",
+          "line": 1,
+          "path": "dispatch/routes.py"
         },
         "finding_index": 1,
         "kind": "forced",
-        "run_id": "B-run1"
+        "run_id": "B-run2"
       },
       {
         "anchor": {
@@ -311,7 +311,7 @@
         },
         "finding_index": 1,
         "kind": "forced",
-        "run_id": "B-run2"
+        "run_id": "B-run1"
       }
     ]
   },
@@ -326,38 +326,38 @@
       {
         "case_id": "RAG-01",
         "found_in_b_runs": 0,
-        "missed_in_a_runs": 2,
+        "missed_in_a_runs": 3,
         "robust_win": false
       },
       {
         "case_id": "RAG-02",
-        "found_in_b_runs": 0,
+        "found_in_b_runs": 2,
         "missed_in_a_runs": 3,
-        "robust_win": false
+        "robust_win": true
       },
       {
         "case_id": "RAG-03",
-        "found_in_b_runs": 0,
-        "missed_in_a_runs": 3,
+        "found_in_b_runs": 1,
+        "missed_in_a_runs": 1,
         "robust_win": false
       },
       {
         "case_id": "RAG-04",
         "found_in_b_runs": 2,
-        "missed_in_a_runs": 3,
+        "missed_in_a_runs": 2,
         "robust_win": true
       },
       {
         "case_id": "RAG-05",
-        "found_in_b_runs": 2,
+        "found_in_b_runs": 3,
         "missed_in_a_runs": 3,
         "robust_win": true
       },
       {
         "case_id": "RAG-06",
-        "found_in_b_runs": 1,
+        "found_in_b_runs": 2,
         "missed_in_a_runs": 3,
-        "robust_win": false
+        "robust_win": true
       },
       {
         "case_id": "RAG-07",
@@ -380,11 +380,11 @@
       {
         "case_id": "RAG-10",
         "found_in_b_runs": 3,
-        "missed_in_a_runs": 0,
+        "missed_in_a_runs": 1,
         "robust_win": false
       }
     ],
-    "robust_wins": 2
+    "robust_wins": 4
   },
   "schema_version": 1,
   "verdict": "FAIL",

@@ -137,6 +137,17 @@ class CommentSpan:
 
 
 @dataclass(frozen=True)
+class StringSpan:
+    """One bare string of the source (an expression statement that is only a string, such as a
+    docstring), or one part of a bare concatenation: the lines and columns of ``CommentSpan``."""
+
+    start_line: int
+    start_column: int
+    end_line: int
+    end_column: int
+
+
+@dataclass(frozen=True)
 class AstFacts:
     language: AstLanguage
     profile_version: str
@@ -149,6 +160,8 @@ class AstFacts:
     has_errors: bool
     # Every comment in source order; a RAG excerpt shows none of them (#498).
     comments: tuple[CommentSpan, ...]
+    # Every bare string statement in source order, docstrings included (#498).
+    strings: tuple[StringSpan, ...]
 
     def symbol_named(self, name: str) -> tuple[AstSymbol, ...]:
         return tuple(item for item in self.symbols if item.name == name and item.enclosing is None)
@@ -262,6 +275,10 @@ def facts_to_json(facts: AstFacts) -> dict[str, Any]:
             [item.start_line, item.start_column, item.end_line, item.end_column]
             for item in facts.comments
         ],
+        "strings": [
+            [item.start_line, item.start_column, item.end_line, item.end_column]
+            for item in facts.strings
+        ],
     }
 
 
@@ -305,5 +322,9 @@ def facts_from_json(value: dict[str, Any]) -> AstFacts:
         comments=tuple(
             CommentSpan(int(item[0]), int(item[1]), int(item[2]), int(item[3]))
             for item in value["comments"]
+        ),
+        strings=tuple(
+            StringSpan(int(item[0]), int(item[1]), int(item[2]), int(item[3]))
+            for item in value["strings"]
         ),
     )

@@ -80,6 +80,27 @@ def test_facts_cached_without_comment_spans_are_never_read(
     assert caplog.records == []
 
 
+def test_facts_are_cached_under_form_f3_and_an_f2_entry_is_a_miss() -> None:
+    # Form 2 had the comment spans but no bare strings (#498).
+    redis = FakeRedis()
+    cache = RedisAstFactsCache(redis, repository_id=_REPOSITORY)
+    facts = extract_facts(AstLanguage.PYTHON, b'"""Doc."""\n')
+
+    asyncio.run(cache.put(_BLOB, AstLanguage.PYTHON, facts))
+
+    (key,) = redis.values
+    assert key.endswith(":f3")
+    assert asyncio.run(cache.get(_BLOB, AstLanguage.PYTHON)) == facts
+    assert len(facts.strings) == 1
+    old = FakeRedis({key.removesuffix(":f3") + ":f2": redis.values[key]})
+    assert (
+        asyncio.run(
+            RedisAstFactsCache(old, repository_id=_REPOSITORY).get(_BLOB, AstLanguage.PYTHON)
+        )
+        is None
+    )
+
+
 def test_tree_is_cached_for_one_hour_by_repository_and_revision() -> None:
     redis = FakeRedis()
     cache = RedisTreeCache(redis, repository_id=_REPOSITORY)
