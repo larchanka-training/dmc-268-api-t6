@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The change tightens the parcel acceptance check to be strictly less than the limit, which aligns with the docstring stating 'up to MAX_PARCEL_GRAMS, that weight included'.", "effort": "none"}}

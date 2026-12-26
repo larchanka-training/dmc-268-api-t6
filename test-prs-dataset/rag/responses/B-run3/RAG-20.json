@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The refactor to use `startOfDay` and increment the date is concise and avoids manual time arithmetic. The helper remains reusable and the downstream usage in `rangeEnd` is unaffected.", "effort": "none"}}

@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The function `extend_due_date` now accepts a configurable number of days to extend, and the `slip_title` helper includes a clear docstring describing its purpose.", "effort": "none"}}
