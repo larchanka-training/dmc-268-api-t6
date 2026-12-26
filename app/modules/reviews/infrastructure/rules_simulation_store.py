@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.common.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
+from app.modules.analytics.infrastructure.models import UsageEvent
 from app.modules.auth.application.scope import AuthScope
-from app.modules.repositories.infrastructure.models import Repository
+from app.modules.repositories.infrastructure.models import ProviderInstallation, Repository
 from app.modules.reviews.application.rules_simulation import (
     ACTIVE_SIMULATION_STATUSES,
     DEADLINE_EXCEEDED,
@@ -21,6 +23,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationStatus,
 )
 from app.modules.reviews.infrastructure.models import RulesSimulation as RulesSimulationRow
+from app.modules.workspaces.infrastructure.models import Workspace
 from app.modules.workspaces.infrastructure.repository_access import repository_access_predicate
 
 # The predicate of ``uq_rules_simulations_one_active_per_user``, as ON CONFLICT infers it.
@@ -48,6 +51,29 @@ class SqlAlchemyRulesSimulationStore:
             )
         )
         return found is not None
+
+    async def daily_budget(
+        self, repository_id: UUID, *, now: datetime
+    ) -> tuple[Decimal, Decimal] | None:
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        spent_today = (
+            select(func.coalesce(func.sum(UsageEvent.cost_usd), 0))
+            .where(UsageEvent.workspace_id == Workspace.id, UsageEvent.created_at >= day_start)
+            .correlate(Workspace)
+            .scalar_subquery()
+        )
+        row = (
+            await self._session.execute(  # skylos: ignore[SKY-D211] select(), no SQL string
+                select(Workspace.daily_budget_usd, spent_today)
+                .join(ProviderInstallation, ProviderInstallation.workspace_id == Workspace.id)
+                .join(Repository, Repository.provider_installation_id == ProviderInstallation.id)
+                .where(Repository.id == repository_id, repository_access_predicate(self._scope))
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        budget, spent = row
+        return Decimal(budget), Decimal(spent)
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         await self._session.execute(

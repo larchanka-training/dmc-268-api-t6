@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     INTEGER,
+    CheckConstraint,
     ForeignKey,
     Index,
     Numeric,
@@ -26,8 +27,13 @@ from app.common.infrastructure.db.columns import timestamp_column
 
 
 class UsageEvent(Base):
+    """The spend of one provider call of a Run or of a rules playground simulation (#311)."""
+
     __tablename__ = "usage_events"
     __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(run_id, rules_simulation_id) = 1", name="ck_usage_events_one_source"
+        ),
         Index("ix_usage_events_workspace_created", "workspace_id", "created_at"),
         Index("ix_usage_events_run_created", "run_id", "created_at"),
         Index(
@@ -35,10 +41,16 @@ class UsageEvent(Base):
             "run_id",
             postgresql_include=["tokens_in", "tokens_out", "cost_usd"],
         ),
+        Index(
+            "ix_usage_events_rules_simulation_id",
+            "rules_simulation_id",
+            postgresql_where=text("rules_simulation_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id"), nullable=False)
+    run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id"))
+    rules_simulation_id: Mapped[UUID | None] = mapped_column(ForeignKey("rules_simulations.id"))
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)

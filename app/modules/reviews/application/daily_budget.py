@@ -1,4 +1,4 @@
-"""The Workspace daily budget rule of PIPELINE_SPEC §5.3, one for worker and summary (#401)."""
+"""The Workspace daily budget rule of PIPELINE_SPEC §5.3 for runs, simulations and summary."""
 
 from __future__ import annotations
 
