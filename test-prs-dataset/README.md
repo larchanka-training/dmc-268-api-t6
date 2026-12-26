@@ -207,9 +207,10 @@ worker's `GatewayReviewModel`); `run_trace.py` (only the production `build_gatew
 `unified_diff.py` (only production patch parsing in `vcs_diff.parse_file_patch`; the eval
 uses `prompt_builder.parse_unified_diff`); `check_runs.py` (`RunProviderCheckpoint` is a
 type alias); `ecb_fx.py` (the quote prices calls for the budget check and usage cost; a
-missing quote or exceeded budget fails the case before a call, which replay reports as not
-publishable, and never changes request bytes, answer validation or the captured answer;
-the rate is live ECB data no pin can freeze). The historical 2026-10-15 manifest retains the earlier 49-pin list. Before the
+recording shares one quote cache, refreshed hourly, and a EUrouter run that gets no first
+quote stops before the first model call with nothing written; an exceeded budget fails the case before a call, which replay
+reports as not publishable; neither changes request bytes, answer validation or the captured
+answer; the rate is live ECB data no pin can freeze). The historical 2026-10-15 manifest retains the earlier 49-pin list. Before the
 #178 replacement, replay printed `Static input path set changed; refresh the complete baseline`.
 The complete 2026-10-20 capture records the active 46 pins and replayed with `warnings=[]`
 until #168 and #219 changed pinned files and #163 added three policy modules to the pins

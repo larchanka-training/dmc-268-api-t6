@@ -42,7 +42,8 @@ VALID = json.dumps(
 )
 
 
-RULES_ROOT = REPO_ROOT / "test-prs-dataset" / "rules"
+DATASET_ROOT = REPO_ROOT / "test-prs-dataset"
+RULES_ROOT = DATASET_ROOT / "rules"
 
 
 def settings() -> LlmSettings:
@@ -108,6 +109,13 @@ class FakeTransport:
         if isinstance(outcome, TransportError):
             raise outcome
         return outcome
+
+
+def fixture_root(tmp_path: Path, case_ids: tuple[str, ...]) -> Path:
+    root = tmp_path / "dataset"
+    for case_id in case_ids:
+        shutil.copytree(DATASET_ROOT / "cases" / case_id, root / "cases" / case_id)
+    return root
 
 
 def rules_fixture_root(tmp_path: Path, case_ids: tuple[str, ...]) -> Path:
