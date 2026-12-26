@@ -44,10 +44,11 @@ from tests.eval_live_fakes import (
     VALID,
     FakeTransport,
     answer,
+    fixture_root,
     settings,
 )
 from tests.rag_case_fakes import _rag_metadata
-from tests.test_eval_live import INVALID, fixture_root
+from tests.test_eval_live import INVALID
 
 SYSTEM_V5 = REPO_ROOT / "review" / "prompts" / "review.system.v5.md"
 SYSTEM_V7 = REPO_ROOT / "review" / "prompts" / "review.system.v7.md"

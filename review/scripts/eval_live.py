@@ -26,6 +26,11 @@ as production binds the pinned prompt row; a version with a pin must be the pinn
 must have a known answer schema. ``legacy`` refuses a snapshot-path prompt (v4, v5, v7, v8, v10),
 which is only reviewed with a policy snapshot. All three checks run before the first call.
 
+One recording shares one ECB quote cache over a client without credentials. When the primary
+or fallback route is EUrouter, the recorder obtains a quote before the first model call, in at
+most 6 attempts; without one it stops, so nothing is paid and nothing is written. A later
+failed refresh keeps the usable quote. The rate is always live ECB data.
+
 --rag-arm (#146) records the RAG A/B over a root of RAG cases (``class: rag``): ``none`` is arm
 A, ``graph`` arm B. Both run the production context build offline (``eval_rag_context``) and
 the review.system version of ``--system`` with policy arm ``none`` on the fast engine; it must
@@ -50,7 +55,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -132,10 +137,17 @@ from app.modules.reviews.application.run_failures import RunFailure  # noqa: E40
 from app.modules.reviews.infrastructure.llm.answers import (  # noqa: E402
     review_answer_contract,
 )
+from app.modules.reviews.infrastructure.llm.ecb_fx import (  # noqa: E402
+    COLD_FAILURE_BACKOFF_SECONDS,
+    EcbFxQuoteCache,
+    EcbFxRateAdapter,
+    FxQuoteProvider,
+)
 from app.modules.reviews.infrastructure.llm.settings import (  # noqa: E402
     LlmConfigError,
     LlmSettings,
     ModelProfile,
+    is_eurouter_route,
 )
 from app.modules.reviews.infrastructure.llm.transport import (  # noqa: E402
     ChatRequest,
@@ -198,6 +210,11 @@ _PUBLIC_SERVING_PROVIDERS = frozenset(
         "infercom",
     }
 )
+
+# How often a recording asks ECB for its first quote. The margin ends the cache's backoff,
+# so every attempt really reaches ECB.
+FX_QUOTE_ATTEMPTS = 6
+FX_QUOTE_PAUSE_MARGIN_SECONDS = 1.0
 
 
 class RecorderError(Exception):
@@ -760,6 +777,55 @@ async def _chat_transport(
         yield OpenAICompatibleTransport(client)
 
 
+@asynccontextmanager
+async def _shared_fx(
+    settings: LlmSettings,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> AsyncIterator[FxQuoteProvider]:
+    """The one ECB quote cache of a recording, over a client without credentials.
+
+    A EUrouter route sends nothing without a quote, so such a run gets one here, before the
+    first paid call, or stops. ``transport``, ``clock`` and ``sleep`` are test seams.
+    """
+    async with httpx.AsyncClient(transport=transport) as client:
+        cache = EcbFxQuoteCache(EcbFxRateAdapter(client), monotonic_clock=clock)
+        profiles = (settings.primary, settings.fallback)
+        if any(profile and is_eurouter_route(profile) for profile in profiles):
+            for attempt in range(FX_QUOTE_ATTEMPTS):
+                if attempt:
+                    await sleep(COLD_FAILURE_BACKOFF_SECONDS + FX_QUOTE_PAUSE_MARGIN_SECONDS)
+                if (await cache.get_quote()).quote is not None:
+                    break
+            else:
+                raise RecorderError(
+                    f"no ECB EUR/USD quote after {FX_QUOTE_ATTEMPTS} attempts "
+                    "(the log above names each cause); no model was called, nothing was written"
+                )
+        yield cache
+
+
+@dataclass(frozen=True)
+class _RunNetwork:
+    """What all cases of a recording share: the model transport and the ECB quote cache."""
+
+    chat: ChatTransport | None
+    fx: FxQuoteProvider
+
+
+@asynccontextmanager
+async def _run_network(
+    settings: LlmSettings, transport: ChatTransport | None, *, tapped: bool
+) -> AsyncIterator[_RunNetwork]:
+    async with (
+        _shared_fx(settings) as fx,
+        _chat_transport(transport, tapped=tapped) as chat,
+    ):
+        yield _RunNetwork(chat, fx)
+
+
 @dataclass(frozen=True)
 class _RagRecord:
     """What a RAG case adds to the manifest: its review call's latency and its evidence."""
@@ -999,7 +1065,7 @@ async def _record_case(
     settings: LlmSettings,
     *,
     engine: EngineName,
-    transport: ChatTransport | None,
+    net: _RunNetwork,
     staging_dir: Path,
     commit_prefix: CommitMessagePrefix,
     policy_snapshot: PolicySnapshot | None,
@@ -1012,7 +1078,7 @@ async def _record_case(
     latency and evidence record, else ``None``.
     """
     rag = rag_input is not None
-    tap = _FirstRequestTap(transport) if rag_input is not None else None
+    tap = _FirstRequestTap(net.chat) if rag_input is not None else None
     case = (
         rag_input
         if rag_input is not None
@@ -1028,7 +1094,7 @@ async def _record_case(
     )
     started = clock() if rag else 0.0
     try:
-        result = await review_case(case, settings, transport=tap or transport)
+        result = await review_case(case, settings, transport=tap or net.chat, fx_provider=net.fx)
         calls = result.calls
         usage = result.usage
         gateway_status = "accepted"
@@ -1219,7 +1285,7 @@ async def record_live(
     paths: dict[str, str] = {}
     # Staged next to the target, so the final rename never crosses a filesystem.
     staging_parent = responses_dir.absolute().parent
-    async with _chat_transport(transport, tapped=rag) as chat_transport:
+    async with _run_network(settings, transport, tapped=rag) as net:
         with TemporaryDirectory(prefix=".responses-", dir=staging_parent) as staging_name:
             staging_dir = Path(staging_name)
             for case_dir, record in records:
@@ -1230,7 +1296,7 @@ async def record_live(
                     inputs,
                     settings,
                     engine=engine,
-                    transport=chat_transport,
+                    net=net,
                     staging_dir=staging_dir,
                     commit_prefix=commit_context[case_id],
                     policy_snapshot=snapshots[case_id],
