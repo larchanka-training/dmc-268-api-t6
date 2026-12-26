@@ -36,6 +36,8 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationFinding,
+    SimulationStopReason,
 )
 from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_complete_prompt_bindings
@@ -153,6 +155,94 @@ class FakeRulesSimulations:
         if row is None or row[0] != self.user_id or row[1].repository_id not in self.visible:
             return None
         return row[1]
+
+
+@dataclass(frozen=True)
+class SimulationJob:
+    simulation: RulesSimulation
+    request: RulesSimulationRequest
+
+
+class FakeSimulationJobs:
+    """The worker's store and unit of work over one simulation; kept only after ``commit``."""
+
+    def __init__(self, job: SimulationJob) -> None:
+        self.job = job
+        self.in_transaction = False
+        # Raised by the write of a result, or by every write of an outcome.
+        self.refuse_result: Exception | None = None
+        self.refuse_writes: Exception | None = None
+        self._working = job
+
+    @property
+    def simulations(self) -> Self:
+        return self
+
+    async def __aenter__(self) -> Self:
+        assert not self.in_transaction
+        self.in_transaction, self._working = True, self.job
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        self.in_transaction = False
+
+    async def commit(self) -> None:
+        self.job = self._working
+
+    async def rollback(self) -> None:
+        self._working = self.job
+
+    def _move(
+        self, simulation_id: UUID, start: RulesSimulationStatus, **changes: Any
+    ) -> SimulationJob | None:
+        current = self._working.simulation
+        if current.id != simulation_id or current.status is not start:
+            return None
+        self._working = dataclasses.replace(
+            self._working, simulation=dataclasses.replace(current, **changes)
+        )
+        return self._working
+
+    async def claim(
+        self, simulation_id: UUID
+    ) -> tuple[RulesSimulation, RulesSimulationRequest] | None:
+        job = self._move(
+            simulation_id, RulesSimulationStatus.QUEUED, status=RulesSimulationStatus.RUNNING
+        )
+        return None if job is None else (job.simulation, job.request)
+
+    async def succeed(
+        self,
+        simulation_id: UUID,
+        findings: tuple[SimulationFinding, ...],
+        stop_reason: SimulationStopReason | None,
+        *,
+        now: datetime,
+    ) -> bool:
+        for refusal in (self.refuse_result, self.refuse_writes):
+            if refusal is not None:
+                raise refusal
+        job = self._move(
+            simulation_id,
+            RulesSimulationStatus.RUNNING,
+            status=RulesSimulationStatus.SUCCEEDED,
+            findings=findings,
+            stop_reason=stop_reason,
+            finished_at=now,
+        )
+        return job is not None
+
+    async def fail(self, simulation_id: UUID, error_code: str, *, now: datetime) -> bool:
+        if self.refuse_writes is not None:
+            raise self.refuse_writes
+        job = self._move(
+            simulation_id,
+            RulesSimulationStatus.RUNNING,
+            status=RulesSimulationStatus.FAILED,
+            error_code=error_code,
+            finished_at=now,
+        )
+        return job is not None
 
 
 PASTED_PATH = "app/service.py"
