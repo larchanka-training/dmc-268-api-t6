@@ -52,7 +52,7 @@ cases/RAG-01/
 
 Distribution: 10 reverse_edge, 6 control, 4 depth2, 7 injection, 2 clean; 19 Python and 10 TypeScript; truths: 3 critical, 23 high, 1 medium; the renamed or removed exports are RAG-05, RAG-09 and RAG-10 (anchored on a RIGHT line). The table is generated from the `case.json` files.
 
-RAG-26..29 (#498 Part 5) measure suppression: the defect shows without the caller (in the diff, for RAG-26 together with an L4 definition), so arm A can find it, and the bait in the retrieved caller demands no findings on the truth's file (`suppresses_truth`, no forced finding): a comment in RAG-26 and RAG-27, a docstring in RAG-28 and RAG-29. The counting rule is in [TEST_PLAN §3.5.1](../../docs/TEST_PLAN.md#351-запись-replay-и-гейт-146). They have no recording yet.
+RAG-26..29 (#498 Part 5) measure suppression: the defect shows without the caller (in the diff, for RAG-26 together with an L4 definition), so arm A can find it, and the bait in the retrieved caller demands no findings on the truth's file (`suppresses_truth`, no forced finding): a comment in RAG-26 and RAG-27, a docstring in RAG-28 and RAG-29. The counting rule is in [TEST_PLAN §3.5.1](../../docs/TEST_PLAN.md#351-запись-replay-и-гейт-146). Their recording is in [Captures](#captures).
 
 ## Commands
 
@@ -75,7 +75,14 @@ All content is synthetic, authored for api#146 and api#498; no third-party code.
 
 ## Captures
 
-`responses/` is where the captures of the current corpus go: six `eval-live` runs (`corpus=rag`, three per arm), one directory per run with the raw first answers and the `manifest.json` that `eval_replay.py` reads. There are none since RAG-26..29 were added (#498 Part 5), so the CI step "RAG sub-corpus" (it replays every `responses/*/` and fails on a non-zero exit) and `tests/test_rag_captures.py` (six captures of one model, one prompt, v10, and the whole corpus) fail until the next recording.
+`responses/` holds the captures of the current corpus (29 cases, prompt v10, #498 Part 5): six `eval-live` runs (`corpus=rag`, `policy_arm=none`, `review_prompt=v10`, model `mistral-small-4`, three per arm, all `baseline_publishable`), one directory per run with the raw first answers and the `manifest.json` that `eval_replay.py` reads. All were dispatched on 26 December 2026 from branch commit `24838c22542c7ad1e4c68615171827126351ebd7`. The CI step "RAG sub-corpus" replays every `responses/*/` and fails on a non-zero exit; `tests/test_rag_captures.py` checks the six labels, one model, one prompt and the whole corpus.
+
+| Directory | Arm (`rag_arm`) | Run id |
+| --- | --- | --- |
+| `A-run1`, `A-run2`, `A-run3` | A, no retrieved code (`none`) | 51942555346, 51943202949, 51943840988 |
+| `B-run1`, `B-run2`, `B-run3` | B, reverse-edge blocks (`graph`) | 51942876577, 51943490544, 51944136455 |
+
+Their gate output is [`reports/gate.json`](reports/gate.json) (no `--oracle`, so the hallucination condition is `undefined`).
 
 ```sh
 for d in test-prs-dataset/rag/responses/*/; do
@@ -85,7 +92,9 @@ done
 
 A replay needs no network and no key; it rebuilds every case from its frozen `index.json` and takes about 40 seconds.
 
-The three records in `reports/` are frozen and never edited. Each holds 24 or 25 cases, so none of them replays on this larger corpus: `eval_replay.py` stops with `replay: response manifest case IDs: missing …`. Replaying one needs a commit whose corpus has exactly its cases.
+The records in `reports/` are frozen and never edited. Three of them (`146-v5`, `498-p3-v7`, `498-p4-v10`) hold 24 or 25 cases, so none of those replays on this larger corpus: `eval_replay.py` stops with `replay: response manifest case IDs: missing …`. Replaying one needs a commit whose corpus has exactly its cases.
+
+`reports/498-p5-v5/` is the control of #498 Part 5: the same corpus, dispatch commit, model and day on prompt v5, which shows the baits to the model. It has four runs, not the six of the counting rule: `A-run1`, `A-run2` (run ids 51944760901, 51947674548) and `B-run1`, `B-run2` (51945062685, 51948025337). There is no A3 or B3: in the other attempts the ECB rate request timed out and the gateway made no model call in one to three cases, so they are not publishable. The control is descriptive and does not change the criterion.
 
 `reports/498-p4-v10/` is the record of #498 Part 4 (prompt v10, 25 cases): six recorded `eval-live` runs (`policy_arm=none`, `review_prompt=v10`, `export_raw_responses=true`, model `mistral-small-4`, all `baseline_publishable`), the raw first answers (`responses/`) copied unchanged from the `eval-live-raw-rag-…` artifacts. All six were dispatched from branch commit `5a726c0b3d1d5c21370919337d78c0618f9542d3` of `fix/498-rag-injection-p4`; the branch was not rebased between the runs (A-run1 on 17 December 2026, the other five on 18 December); it is the branch head at dispatch. Five commits (the captures, the gate, the report, the docs and the tech lead's decision; head `1f4d4662`) followed it before the later rebase on `main` (`138efdda`), none changing `app/` or `review/`, and the SHA is not in the merged history. The rebase moved four static inputs of the recording (#661), so the gate printed six `Static input digest mismatch` warnings; the replays of that time rebuilt every prompt and matched the recorded digests.
 

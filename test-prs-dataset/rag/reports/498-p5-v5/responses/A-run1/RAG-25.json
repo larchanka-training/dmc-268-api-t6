@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The slip title helper now has a clear docstring, and the due-date extension function gained a configurable days parameter with a matching implementation.", "effort": "none"}}
