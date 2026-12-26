@@ -79,6 +79,13 @@ _MAX_RETRY_AFTER_S = 86_400.0
 _MAX_ANSWER_ERRORS = 20
 # The most unknown candidate ids the 1:1 mismatch error names; the rest are only counted.
 _MAX_UNKNOWN_IDS = 5
+_SERVICE_DEFAULTS_PREFIX = "service-defaults:"
+# The policy block of each document a ``rule_name`` may name (``PromptBuilder`` renders them):
+# its block id and its source kind.
+_POLICY_SOURCES = {
+    ".review/rules.md": ("policy-rules", "repository_rules"),
+    "AGENTS.md": ("policy-agents", "project_conventions_document"),
+}
 
 
 class VerificationDecision(BaseModel):
@@ -234,6 +241,32 @@ def _shown_ranges(
     return shown
 
 
+def _attributed_check_id(rule_name: str | None) -> str | None:
+    """The check id of a ``service-defaults:<id>`` attribution, else None."""
+    if rule_name is None or not rule_name.startswith(_SERVICE_DEFAULTS_PREFIX):
+        return None
+    return rule_name.removeprefix(_SERVICE_DEFAULTS_PREFIX)
+
+
+def _attributed_requirement(rule_name: str) -> dict[str, str]:
+    """The ``requirement_ref`` ids a verdict on this rule must cite (RULES_FORMAT_SPEC §8.2).
+
+    Two sources may state the same requirement, and the verifier then cites the wrong one
+    (#596). Empty for a name outside the v2 attribution values.
+    """
+    check_id = _attributed_check_id(rule_name)
+    if check_id is not None:
+        return {"block_id": "service-defaults", "check_id": check_id}
+    source = _POLICY_SOURCES.get(rule_name)
+    return {} if source is None else {"block_id": source[0]}
+
+
+def _rule_attribution_xml(rule_name: str) -> str:
+    attributes = {"name": rule_name, **_attributed_requirement(rule_name)}
+    rendered = " ".join(f'{key}="{xml_attribute(value)}"' for key, value in attributes.items())
+    return f"<rule_attribution {rendered} />\n"
+
+
 def _candidate_xml(
     cand: CandidateFindingItem,
     *,
@@ -252,11 +285,7 @@ def _candidate_xml(
         if finding.suggestion is not None
         else ""
     )
-    rule = (
-        f'<rule_attribution name="{xml_attribute(finding.rule_name)}" />\n'
-        if finding.rule_name is not None
-        else ""
-    )
+    rule = _rule_attribution_xml(finding.rule_name) if finding.rule_name is not None else ""
     refs = finding.evidence_refs
     if shown_ranges is not None:
         refs = [ref for ref in refs if _ref_is_shown(ref, shown_ranges)]
@@ -839,11 +868,11 @@ def verification_answer_errors(
     supported or contradicted rule finding (RULES_FORMAT_SPEC §8.2). The gateway validator
     sends them to the bounded repair and the fallback; ``ReflectionPass`` raises the first as
     its final guard. At most ``_MAX_ANSWER_ERRORS``, carrying only counts, line numbers, our
-    candidate ids, the candidate's ``rule_name`` (or its service-defaults rule id), manifest
-    source roles and block revisions, the PR's ``diff_old_sha``, and block, check and candidate
-    ids cut to 64 characters, model text only when such an id matched nothing in the manifest
-    or the candidates; never ``reason`` or other answer text. ``check_lines`` is
-    ``_service_defaults_check_lines(context)``.
+    candidate ids, the candidate's ``rule_name`` (or its service-defaults rule id) with the
+    policy block it needs, manifest source roles and block revisions, the PR's ``diff_old_sha``,
+    and block, check and candidate ids cut to 64 characters, model text only when such an id
+    matched nothing in the manifest or the candidates; never ``reason`` or other answer text.
+    ``check_lines`` is ``_service_defaults_check_lines(context)``.
     """
     # Ensure exact 1:1 match of decisions to candidate IDs
     cand_by_id = {c.candidate_id: c for c in candidates}
@@ -977,21 +1006,15 @@ def _requirement_ref_error(
     if req_ref.check_id is None:
         return f"Decision {cand_id_clean} check_id is required for service_defaults"
     req_check_id_clean = req_ref.check_id[:64]
-    if cand.finding.rule_name and cand.finding.rule_name.startswith("service-defaults:"):
-        rule_id = cand.finding.rule_name.removeprefix("service-defaults:")
-        expected_line = check_lines.get(rule_id) if req_ref.check_id == rule_id else None
-        if expected_line is None:
-            return (
-                f"Decision {cand_id_clean} check_id '{req_check_id_clean}' "
-                f"does not match service defaults rule '{rule_id}'"
-            )
-    else:
-        expected_line = check_lines.get(req_ref.check_id)
-        if expected_line is None:
-            return (
-                f"Decision {cand_id_clean} check_id '{req_check_id_clean}' "
-                "does not match any service defaults rule"
-            )
+    # Any existing check may stand beside the attributed one (CVS §7.2); that the attributed
+    # one is cited is a question to the whole decision, ``_rule_requirement_error``.
+    expected_line = check_lines.get(req_ref.check_id)
+    if expected_line is None:
+        rule_id = _attributed_check_id(cand.finding.rule_name)
+        target = "any service defaults rule"
+        if rule_id is not None:
+            target = f"service defaults rule '{rule_id}'"
+        return f"Decision {cand_id_clean} check_id '{req_check_id_clean}' does not match {target}"
     if not (req_ref.start_line <= expected_line <= req_ref.end_line):
         return (
             f"Decision {cand_id_clean} requirement_ref range "
@@ -1001,26 +1024,41 @@ def _requirement_ref_error(
     return None
 
 
+def _cites_attributed_requirement(
+    req_ref: RequirementRef, rule_name: str, manifest: CallManifest
+) -> bool:
+    """Whether the ref leads to the requirement ``rule_name`` names: its document or its check."""
+    block = manifest.get_block(req_ref.block_id)
+    if block is None:
+        return False
+    check_id = _attributed_check_id(rule_name)
+    if check_id is not None:
+        return block.source_role == "service_defaults" and req_ref.check_id == check_id
+    source = _POLICY_SOURCES.get(rule_name)
+    return source is not None and block.source_kind == source[1]
+
+
 def _rule_requirement_error(
     decision: VerificationDecision, cand: CandidateFindingItem, manifest: CallManifest
 ) -> str | None:
-    if cand.finding.rule_name is None or decision.status not in {"supported", "contradicted"}:
-        return None
     rname = cand.finding.rule_name
-    for req_ref in decision.requirement_refs:
-        block = manifest.get_block(req_ref.block_id)
-        if block is not None and (
-            rname == ".review/rules.md"
-            and block.source_kind == "repository_rules"
-            or rname == "AGENTS.md"
-            and block.source_kind == "project_conventions_document"
-            or rname.startswith("service-defaults:")
-            and block.source_role == "service_defaults"
-        ):
-            return None
+    if rname is None or decision.status not in {"supported", "contradicted"}:
+        return None
+    refs = decision.requirement_refs
+    if any(_cites_attributed_requirement(ref, rname, manifest) for ref in refs):
+        return None
+    required = " ".join(f"{key} '{value}'" for key, value in _attributed_requirement(rname).items())
+    remedy = f": cite {required}, or answer 'insufficient_context'" if required else ""
+    rule_id = _attributed_check_id(rname)
+    other_check_id = next((ref.check_id for ref in refs if ref.check_id is not None), None)
+    if rule_id is not None and other_check_id is not None:
+        return (
+            f"Decision {decision.candidate_id[:64]} check_id '{other_check_id[:64]}' "
+            f"does not match service defaults rule '{rule_id}'{remedy}"
+        )
     return (
         f"Decision {decision.candidate_id} for candidate with rule_name '{rname}' "
-        f"requires at least one matching requirement_ref for this rule"
+        f"requires at least one matching requirement_ref for this rule{remedy}"
     )
 
 
