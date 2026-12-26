@@ -13,7 +13,7 @@ so the gate verdict of a rehearsal means nothing (no finding, so no Recall); wha
 that the chain runs and what the real run will cost in input tokens.
 
 The projection printed at the end is the one to read: per arm, the input tokens of the
-75 review calls (25 cases x 3 runs) as a total and a median, and the median B/A ratio the gate
+87 review calls (29 cases x 3 runs) as a total and a median, and the median B/A ratio the gate
 holds to <= 1.30 (ADR 0001 section 12). The fake transport reports, as the provider's prompt
 token count, the gateway's own pre-send estimate (``HeuristicTokenCounter`` at the model's
 ``chars_per_token``) of the two messages it was sent. The prompt, the retrieved block and the
@@ -47,7 +47,7 @@ it they live in a temporary directory (``TMPDIR`` is honoured) that is removed o
 exit code is 0 when the chain ran, 3 when the gate was skipped under ``--require-gate``, 1
 when a recording was refused (an invalid corpus, a prompt that is not the pinned one) and 2 when
 the gate (its loader, or its checks of the runs) refused the captures. The run takes about 1 s
-per case and run (~3 min for 25 cases).
+per case and run (~3.5 min for 29 cases).
 """
 
 from __future__ import annotations

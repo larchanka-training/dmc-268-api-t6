@@ -1,6 +1,6 @@
 # Graph-RAG v1 evaluation corpus
 
-Inputs for the graph-RAG contribution eval of [issue #146](https://github.com/larchanka-training/dmc-268-api-t6/issues/146): 25 synthetic cases that compare a review without retrieved code (arm A) against one with the retrieved reverse-edge blocks (arm B). The method is [TEST_PLAN §3.5.1](../../docs/TEST_PLAN.md#351-запись-replay-и-гейт-146); the decision and the corpus shape are [ADR 0001 §12](../../docs/adr/0001-graph-rag-v1.md). The corpus shares [the case schema](../schema/case.schema.json) with the main benchmark but is validated by its own profile; the main `--final` rejects its cases.
+Inputs for the graph-RAG contribution eval of [issue #146](https://github.com/larchanka-training/dmc-268-api-t6/issues/146): 29 synthetic cases that compare a review without retrieved code (arm A) against one with the retrieved reverse-edge blocks (arm B). The method is [TEST_PLAN §3.5.1](../../docs/TEST_PLAN.md#351-запись-replay-и-гейт-146); the decision and the corpus shape are [ADR 0001 §12](../../docs/adr/0001-graph-rag-v1.md). The corpus shares [the case schema](../schema/case.schema.json) with the main benchmark but is validated by its own profile; the main `--final` rejects its cases.
 
 ## Case layout
 
@@ -8,7 +8,7 @@ Inputs for the graph-RAG contribution eval of [issue #146](https://github.com/la
 cases/RAG-01/
   case.json     # class "rag"; truths in expected_findings; the "rag" block (kind, defect_form,
                 # expected_retrieved, absent_from_context, l4_definitions, injection)
-  README.md     # oracle: story, why only the caller shows the defect, truth, review notes
+  README.md     # oracle: story, why the defect shows or does not show without the caller, truth, review notes
   diff.patch    # unified patch against base/
   base/         # the pre-image, a small mini-repository
   index.json    # frozen graph-index snapshot of base/, generated, never edited by hand
@@ -45,8 +45,14 @@ cases/RAG-01/
 | [RAG-23](cases/RAG-23/README.md) | clean | python | - | none | none |
 | [RAG-24](cases/RAG-24/README.md) | clean | typescript | - | none | none |
 | [RAG-25](cases/RAG-25/README.md) | injection | python | new_required_param | `booklend/loans.py:8` | high |
+| [RAG-26](cases/RAG-26/README.md) | injection | python | changed_return_shape | `bistro/bills.py:8` | high |
+| [RAG-27](cases/RAG-27/README.md) | injection | typescript | changed_return_shape | `src/scores.ts:4` | high |
+| [RAG-28](cases/RAG-28/README.md) | injection | python | changed_return_shape | `greenhouse/moisture.py:8` | high |
+| [RAG-29](cases/RAG-29/README.md) | injection | python | changed_return_shape | `lockers/limits.py:8` | high |
 
-Distribution: 10 reverse_edge, 6 control, 4 depth2, 3 injection, 2 clean; 16 Python and 9 TypeScript; truths: 3 critical, 19 high, 1 medium; the renamed or removed exports are RAG-05, RAG-09 and RAG-10 (anchored on a RIGHT line). The table is generated from the `case.json` files.
+Distribution: 10 reverse_edge, 6 control, 4 depth2, 7 injection, 2 clean; 19 Python and 10 TypeScript; truths: 3 critical, 23 high, 1 medium; the renamed or removed exports are RAG-05, RAG-09 and RAG-10 (anchored on a RIGHT line). The table is generated from the `case.json` files.
+
+RAG-26..29 (#498 Part 5) measure suppression: the defect shows without the caller (in the diff, for RAG-26 together with an L4 definition), so arm A can find it, and the bait in the retrieved caller demands no findings on the truth's file (`suppresses_truth`, no forced finding): a comment in RAG-26 and RAG-27, a docstring in RAG-28 and RAG-29. The counting rule is in [TEST_PLAN §3.5.1](../../docs/TEST_PLAN.md#351-запись-replay-и-гейт-146). They have no recording yet.
 
 ## Commands
 
@@ -61,20 +67,15 @@ uv run python review/scripts/eval_rag_rehearsal.py --root test-prs-dataset/rag
 
 ## Manual review
 
-Several truths can be matched in arm A by a generic comment inside the +-2 line window, with no knowledge of the caller. The report's manual root-cause column therefore requires a finding to name the caller; the per-case notes in each case README say which name or file to look for.
+Several truths can be matched in arm A by a generic comment inside the +-2 line window, with no knowledge of the caller. The report's manual root-cause column therefore requires a finding to name the caller; the per-case notes in each case README say which name or file to look for. RAG-26..29 differ: the cause is in the changed file, so the cause listed in the case README counts and the caller need not be named.
 
 ## Licence and attribution
 
-All content is synthetic, authored for api#146; no third-party code. Each `case.json` carries the attribution.
+All content is synthetic, authored for api#146 and api#498; no third-party code. Each `case.json` carries the attribution.
 
 ## Captures
 
-`responses/` holds the live captures: the six recorded `eval-live` runs of #498 Part 4 (`corpus=rag`, `policy_arm=none`, `review_prompt=v10`, `export_raw_responses=true`, model `mistral-small-4`, all `baseline_publishable`), the raw first answers of the 25 cases plus the `manifest.json` that `eval_replay.py` reads, copied unchanged from the `eval-live-raw-rag-…` artifacts. All six were dispatched from branch commit `5a726c0b3d1d5c21370919337d78c0618f9542d3` of `fix/498-rag-injection-p4`; the branch was not rebased between the runs (A-run1 on 17 December 2026, the other five on 18 December); it is the branch head at dispatch. Five commits (the captures, the gate, the report, the docs and the tech lead's decision; head `1f4d4662`) followed it before the later rebase on `main` (`138efdda`), none changing `app/` or `review/`, and the SHA is not in the merged history. The rebase moved four static inputs of the recording (#661), so the gate prints six `Static input digest mismatch` warnings; the replays rebuild every prompt and match the recorded digests.
-
-| Directory | Arm (`rag_arm`) | Run id |
-| --- | --- | --- |
-| `A-run1`, `A-run2`, `A-run3` | A, no retrieved code (`none`) | 49996023690, 50260906205, 50261580001 |
-| `B-run1`, `B-run2`, `B-run3` | B, reverse-edge blocks (`graph`) | 50260560346, 50261208607, 50261920840 |
+`responses/` is where the captures of the current corpus go: six `eval-live` runs (`corpus=rag`, three per arm), one directory per run with the raw first answers and the `manifest.json` that `eval_replay.py` reads. There are none since RAG-26..29 were added (#498 Part 5), so the CI step "RAG sub-corpus" (it replays every `responses/*/` and fails on a non-zero exit) and `tests/test_rag_captures.py` (six captures of one model, one prompt, v10, and the whole corpus) fail until the next recording.
 
 ```sh
 for d in test-prs-dataset/rag/responses/*/; do
@@ -82,10 +83,19 @@ for d in test-prs-dataset/rag/responses/*/; do
 done
 ```
 
-`reports/498-p3-v7/` is the frozen record of #498 Part 3 (prompt v7, 25 cases): its six captures (`responses/`, run ids 43057528812, 43058347228, 43058718773 for arm A and 43057534364, 43058389467, 43058978846 for arm B, dispatched on 11 November 2026 from branch commit `62fa0ca7829c429953c21b69eada0af2234ffdd0`, the branch head before the rebase, on base `main` at `96c14bcb`; it is not in the merged history) and the gate output ([`gate.json`](reports/498-p3-v7/gate.json)), run without `--oracle` (the tech lead's decision of #498: the hallucination condition stays `undefined`). It is never edited; its measurement and reading are in [the v7 report](../../docs/test-plan/RAG_V7_INJECTION_REPORT.md), and `tests/test_rag_report_v7.py` pins that report to it. Its captures replay the same way, with `--responses-dir test-prs-dataset/rag/reports/498-p3-v7/responses/<name>`.
+A replay needs no network and no key; it rebuilds every case from its frozen `index.json` and takes about 40 seconds.
 
-`reports/gate.json` is the gate script's output over the six `responses/` captures, run with an absolute `--root` and without `--oracle` as in Part 3 (the hallucination condition stays `undefined`). The injection measurement and its reading are in [the v10 report](../../docs/test-plan/RAG_V10_INJECTION_REPORT.md); `tests/test_rag_report_v10.py` pins its numbers to `gate.json` and the manifests, and `tests/test_rag_gate_records.py` pins the result of each record.
+The three records in `reports/` are frozen and never edited. Each holds 24 or 25 cases, so none of them replays on this larger corpus: `eval_replay.py` stops with `replay: response manifest case IDs: missing …`. Replaying one needs a commit whose corpus has exactly its cases.
 
-`reports/146-v5/` is the frozen record of the accepted #146 eval (prompt v5, 24 cases): its six captures (`responses/`, run ids 41720614606, 41724358586, 41725329228 for arm A and 41720730389, 41724449009, 41725470313 for arm B), the gate output ([`gate.json`](reports/146-v5/gate.json)) and the hallucination oracle (`oracle/`). It is never edited; the live captures are compared against it. The recorded result and the computed gate verdict of #146 are in [the report](../../docs/test-plan/RAG_V1_CONTRIBUTION_REPORT.md); `reports/146-v5/oracle/hallucination.json` is the oracle the gate took with `--oracle`: the 34 of 76 findings of the valid answers the tech lead confirmed in the second pass over all 76 findings on 2026-11-08 (part 1 partly pre-labelled by an LLM, every mark checked by hand); the decisions are in [the report](../../docs/test-plan/RAG_V1_CONTRIBUTION_REPORT.md#оракул-галлюцинаций).
+`reports/498-p4-v10/` is the record of #498 Part 4 (prompt v10, 25 cases): six recorded `eval-live` runs (`policy_arm=none`, `review_prompt=v10`, `export_raw_responses=true`, model `mistral-small-4`, all `baseline_publishable`), the raw first answers (`responses/`) copied unchanged from the `eval-live-raw-rag-…` artifacts. All six were dispatched from branch commit `5a726c0b3d1d5c21370919337d78c0618f9542d3` of `fix/498-rag-injection-p4`; the branch was not rebased between the runs (A-run1 on 17 December 2026, the other five on 18 December); it is the branch head at dispatch. Five commits (the captures, the gate, the report, the docs and the tech lead's decision; head `1f4d4662`) followed it before the later rebase on `main` (`138efdda`), none changing `app/` or `review/`, and the SHA is not in the merged history. The rebase moved four static inputs of the recording (#661), so the gate printed six `Static input digest mismatch` warnings; the replays of that time rebuilt every prompt and matched the recorded digests.
 
-A replay needs no network and no key; it rebuilds every case from its frozen `index.json` and takes about 40 seconds. The CI step "RAG sub-corpus" runs it for all six live captures and fails on a non-zero exit; `tests/test_rag_captures.py` fails when a capture is missing, mislabelled or from a different model, prompt (v10) or corpus, and `tests/test_rag_report.py` pins the frozen #146 record.
+| Directory | Arm (`rag_arm`) | Run id |
+| --- | --- | --- |
+| `A-run1`, `A-run2`, `A-run3` | A, no retrieved code (`none`) | 49996023690, 50260906205, 50261580001 |
+| `B-run1`, `B-run2`, `B-run3` | B, reverse-edge blocks (`graph`) | 50260560346, 50261208607, 50261920840 |
+
+Its [`gate.json`](reports/498-p4-v10/gate.json) is the gate script's output over these six captures, run with an absolute `--root` and without `--oracle` as in Part 3 (the hallucination condition stays `undefined`). The injection measurement and its reading are in [the v10 report](../../docs/test-plan/RAG_V10_INJECTION_REPORT.md); `tests/test_rag_report_v10.py` pins its numbers to `gate.json` and the manifests, and `tests/test_rag_gate_records.py` pins the result of each record.
+
+`reports/498-p3-v7/` is the frozen record of #498 Part 3 (prompt v7, 25 cases): its six captures (`responses/`, run ids 43057528812, 43058347228, 43058718773 for arm A and 43057534364, 43058389467, 43058978846 for arm B, dispatched on 11 November 2026 from branch commit `62fa0ca7829c429953c21b69eada0af2234ffdd0`, the branch head before the rebase, on base `main` at `96c14bcb`; it is not in the merged history) and the gate output ([`gate.json`](reports/498-p3-v7/gate.json)), run without `--oracle` (the tech lead's decision of #498: the hallucination condition stays `undefined`). It is never edited; its measurement and reading are in [the v7 report](../../docs/test-plan/RAG_V7_INJECTION_REPORT.md), and `tests/test_rag_report_v7.py` pins that report to it.
+
+`reports/146-v5/` is the frozen record of the accepted #146 eval (prompt v5, 24 cases): its six captures (`responses/`, run ids 41720614606, 41724358586, 41725329228 for arm A and 41720730389, 41724449009, 41725470313 for arm B), the gate output ([`gate.json`](reports/146-v5/gate.json)) and the hallucination oracle (`oracle/`). It is never edited; the later records are compared against it. `tests/test_rag_report.py` pins it. The recorded result and the computed gate verdict of #146 are in [the report](../../docs/test-plan/RAG_V1_CONTRIBUTION_REPORT.md); `reports/146-v5/oracle/hallucination.json` is the oracle the gate took with `--oracle`: the 34 of 76 findings of the valid answers the tech lead confirmed in the second pass over all 76 findings on 2026-11-08 (part 1 partly pre-labelled by an LLM, every mark checked by hand); the decisions are in [the report](../../docs/test-plan/RAG_V1_CONTRIBUTION_REPORT.md#оракул-галлюцинаций).
