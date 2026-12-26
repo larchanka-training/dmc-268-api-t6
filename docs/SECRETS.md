@@ -225,7 +225,14 @@ review-worker при старте с `RuntimeError`, в тексте котор�
 29.10, #375). **Компромисс безопасности:** keyring с правом расшифровки доступен internet-facing
 `api` (и скрыт от логов); это тот же осознанный компромисс, что у `bitbucket.env` (раздел
 «Bitbucket Cloud (#333)» ниже), в отличие от GitHub App PEM (`app.env`), который остаётся только
-у workers.
+у workers. При подключении API также пытается автоматически создать
+project webhook (`POST /projects/:id/hooks` с `token`, `merge_requests_events=true`,
+`push_events=false`, `enable_ssl_verification=true`): при успехе сохраняется `webhook_hook_id`,
+а `webhook.secret` в ответе не возвращается (`autoCreated: true`). При нехватке прав, `429`
+или ошибке hooks API возвращается одноразовый `webhook.secret` для ручной настройки
+(`autoCreated: false`). При отключении через портал сохранённый hook удаляется; ошибка удаления не
+блокирует отзыв, а в ответе выставляется `manualWebhookCleanupRequired: true`. Отзыв через CLI
+`gitlab_admin` также обнуляет `webhook_hook_id`, не удаляя hook в GitLab — его нужно убрать вручную.
 
 | Переменная | Кто читает | Контракт |
 |---|---|---|
@@ -798,6 +805,18 @@ Prod-выкат (`deploy-prod.yml`, job `deploy-prod`) идёт в Environment `
 Трейсы (#395, [MONITORING.md](MONITORING.md) §11) секретов не требуют: Tempo принимает OTLP только внутри docker-сети приложения. `OTEL_EXPORTER_OTLP_ENDPOINT` и имя окружения в `OTEL_RESOURCE_ATTRIBUTES` — не secret и не variable GitHub: `deploy.sh` берёт `OTEL_EXPORTER_OTLP_ENDPOINT` и `DEPLOY_ENVIRONMENT` (`staging` или `prod`, иное — отказ до изменений на хосте) из шага выката, иначе из `.env` стека, иначе `http://tempo:4318` и `staging`; Compose подставляет их в `environment:` сервисов `api`, `worker` и `webhook-worker` в `deploy/compose/staging.yml`. Staging их не передаёт. Deploy prod задаёт литералами `prod` и пустой endpoint: пустой `OTEL_EXPORTER_OTLP_ENDPOINT` выключает отправку, а variable GitHub пустой быть не может. Откат их не меняет.
 
 Пароли ролей PostgreSQL передаются в `psql` через stdin, не через argv; вывод этого вызова подавлен, потому что `psql` повторил бы упавший оператор вместе с паролем.
+
+### Бот ревью (`review_bot`, [CICD](CICD.md#9-бот-ревью-601))
+
+Отдельный compose-стек `dmc-268-review-bot` в `/opt/dmc-268-review-bot`; выкатывает его job `Deploy review bot` (`review_bot/deploy.sh`, [CICD §9](CICD.md#9-бот-ревью-601)). Если хотя бы один из пяти секретов не задан, job пропускается с notice.
+
+| Имя | Тип и уровень | Куда уходит | Назначение |
+|---|---|---|---|
+| `REVIEW_BOT_APP_ID` | secret (допустима variable), Environment `staging` | `review-bot.env` (0600), контейнер `bot` | App ID отдельного GitHub App бота ревью |
+| `REVIEW_BOT_APP_PRIVATE_KEY` | secret, Environment `staging` | `review-bot.env` (0600), контейнер `bot` | Приватный ключ (PEM целиком) GitHub App бота ревью для выпуска installation tokens |
+| `REVIEW_BOT_TELEGRAM_BOT_TOKEN` | secret, Environment `staging` | `review-bot.env` (0600), контейнер `bot` | Токен Telegram-бота от `@BotFather` |
+| `REVIEW_BOT_TELEGRAM_CHAT_ID` | secret, Environment `staging` | `review-bot.env` (0600), контейнер `bot` | ID командного чата в Telegram (отрицательное число `-100…`) |
+| `REVIEW_BOT_TEAM` | secret, Environment `staging` | `review-bot.env` (0600), контейнер `bot` | JSON-список участников команды `[{"github": "...", "telegram": "..."}]` (пример с выдуманными именами — `review_bot/team.example.json`) |
 
 ### Только локально у оператора
 

@@ -15,6 +15,9 @@
 # Limits and exclusions are [tool.skylos] in pyproject.toml. Skylos reads them from the merge base
 # of BASE_REF and HEAD, so a change to them applies only to pull requests after its merge.
 # Exit codes: 0 every gate passed, 1 a gate failed, 2 usage error or incomplete analysis.
+#
+# With --full instead of BASE_REF: one scan of the whole tree, report only (the workflow
+# skylos-full-scan). Findings never fail it, a scan that breaks does; the config is the tree's own.
 set -euo pipefail
 
 # The one pin of Skylos: CI and local runs both come through this script.
@@ -27,7 +30,7 @@ SKYLOS_RESOLVED_BEFORE=2026-11-03T00:00:00Z
 FUNCTION_RULES=SKY-Q301,SKY-C303,SKY-C304
 
 if [[ $# -lt 1 || $# -gt 2 || -z "$1" ]]; then
-  echo "usage: scripts/skylos_quality.sh BASE_REF [REPORT_DIR]" >&2
+  echo "usage: scripts/skylos_quality.sh BASE_REF|--full [REPORT_DIR]" >&2
   exit 2
 fi
 base="$1"
@@ -39,14 +42,30 @@ rm -f "${reports}/moved-functions.json"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo="$(pwd)"
 
-# skylos_gate <report name> <skylos args>: one scan with a JSON report. --gate also makes
-# Skylos read the policy from the merge base.
-skylos_gate() {
+# skylos_scan <report name> <skylos args>: one scan with a JSON report.
+skylos_scan() {
   local report="$1"
   shift
   uvx --exclude-newer "${SKYLOS_RESOLVED_BEFORE}" --from "skylos==${SKYLOS_VERSION}" \
-    skylos . "$@" --gate --format json-ci -o "${reports}/${report}.json"
+    skylos . "$@" --format json-ci -o "${reports}/${report}.json"
 }
+
+# skylos_gate <report name> <skylos args>: a scan that fails on the limits. --gate also makes
+# Skylos read the policy from the merge base.
+skylos_gate() {
+  skylos_scan "$@" --gate
+}
+
+if [[ "${base}" == --full ]]; then
+  echo "== Skylos ${SKYLOS_VERSION}: full scan, report only"
+  # Seconds for the grep check of dead-code candidates (Skylos's default is 120): a candidate it
+  # does not reach is left out of the report.
+  export SKYLOS_GREP_BUDGET="${SKYLOS_GREP_BUDGET:-600}"
+  status=0
+  skylos_scan full-scan --quality --danger --secrets --force || status=$?
+  echo "Reports: ${reports}"
+  exit "${status}"
+fi
 
 # git in the scratch repository of pass 3: no inherited GIT_* variable (a hook's GIT_DIR, the
 # config of `git -c`), no user or system config (hooks, signing) and an identity of its own,

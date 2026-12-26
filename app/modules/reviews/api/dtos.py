@@ -305,6 +305,10 @@ class RulesSimulationConflictDto(ApiDto):
     id: UUID
 
 
+class RulesSimulationBudgetPausedDto(ApiDto):
+    detail: Literal["budget_paused"]
+
+
 class RulesInputDiagnosticDto(ApiDto):
     code: str
     message: str

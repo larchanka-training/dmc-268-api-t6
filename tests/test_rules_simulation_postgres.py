@@ -1,4 +1,4 @@
-"""Rules playground simulations in PostgreSQL (#311 Part 1).
+"""Rules playground simulations in PostgreSQL (#311): the store and the daily budget.
 
 Opt-in: ``TEST_DATABASE_URL``. The use cases run on the real store and unit of work.
 """
@@ -6,8 +6,8 @@ Opt-in: ``TEST_DATABASE_URL``. The use cases run on the real store and unit of w
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from typing import Any
 from uuid import UUID
@@ -16,11 +16,19 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger, UsageSource
 from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.application.handle_review_run import (
+    ClaimedAttempt,
+    DeliveryOutcome,
+    HandleReviewRun,
+)
+from app.modules.reviews.application.llm import LlmUsage, RunCallContext
 from app.modules.reviews.application.rules_simulation import (
     ActiveRulesSimulationExists,
     CreateRulesSimulation,
     GetRulesSimulation,
+    RulesSimulationBudgetPaused,
     RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
@@ -30,7 +38,22 @@ from app.modules.reviews.infrastructure.rules_simulation_store import (
     SqlAlchemyRulesSimulationStore,
     SqlAlchemyRulesSimulationUnitOfWork,
 )
-from tests.portal_postgres import REPO_A, REPO_B, WS_A, WS_B, Env, api
+from app.modules.reviews.infrastructure.run_lifecycle_store import (
+    SqlAlchemyRunLifecycleUnitOfWork,
+)
+from tests.portal_postgres import (
+    REPO_A,
+    REPO_B,
+    RUN_ATTEMPTED,
+    RUN_B,
+    RUN_DONE,
+    WS_A,
+    WS_B,
+    Env,
+    api,
+)
+from tests.review_run_worker_fakes import RetryQueue
+from tests.rules_simulation_postgres import SIMULATION, run_scenario, store_simulation
 
 pytest_plugins = ("tests.portal_postgres",)
 
@@ -50,17 +73,6 @@ def _request(repository_id: UUID = REPO_A, content: str = "print(1)\n") -> Rules
         content=content,
         rules_md="```review-ignore\ngenerated/**\n```\n",
     )
-
-
-def _run(env: Env, scenario: Callable[[async_sessionmaker[Any]], Awaitable[None]]) -> None:
-    async def main() -> None:
-        engine = env.engine()
-        try:
-            await scenario(async_sessionmaker(engine, expire_on_commit=False))
-        finally:
-            await engine.dispose()
-
-    asyncio.run(main())
 
 
 def _create(
@@ -158,7 +170,7 @@ def test_a_simulation_is_stored_queued_with_its_input_and_read_back(portal_env: 
             None,
         )
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 @pytest.mark.parametrize("repository_id", [REPO_B, UUID(int=5)], ids=["other-workspace", "unknown"])
@@ -171,7 +183,7 @@ def test_a_repository_the_caller_cannot_see_stores_nothing(
         assert created is None
         assert await _rows(factory) == []
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_one_active_simulation_per_user_and_the_refusal_names_it(portal_env: Env) -> None:
@@ -188,7 +200,7 @@ def test_one_active_simulation_per_user_and_the_refusal_names_it(portal_env: Env
         assert bobs is not None
         assert len(await _rows(factory)) == 2
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_two_simultaneous_creates_store_one_and_refuse_the_other(portal_env: Env) -> None:
@@ -205,7 +217,7 @@ def test_two_simultaneous_creates_store_one_and_refuse_the_other(portal_env: Env
         assert len(refused) == len(created) == 1
         assert refused[0].simulation_id == row.id
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_an_overdue_simulation_reads_as_failed_and_frees_the_user(portal_env: Env) -> None:
@@ -227,7 +239,7 @@ def test_an_overdue_simulation_reads_as_failed_and_frees_the_user(portal_env: En
         )
         assert second is not None and second.status is RulesSimulationStatus.QUEUED
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_a_create_after_the_deadline_fails_the_overdue_one_itself(portal_env: Env) -> None:
@@ -244,7 +256,7 @@ def test_a_create_after_the_deadline_fails_the_overdue_one_itself(portal_env: En
             (second.id, "queued", None),
         ]
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_a_running_simulation_is_active_until_its_deadline(portal_env: Env) -> None:
@@ -270,7 +282,7 @@ def test_a_running_simulation_is_active_until_its_deadline(portal_env: Env) -> N
         )
         assert second is not None and second.status is RulesSimulationStatus.QUEUED
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_a_create_after_the_deadline_fails_an_overdue_running_one(portal_env: Env) -> None:
@@ -288,7 +300,7 @@ def test_a_create_after_the_deadline_fails_an_overdue_running_one(portal_env: En
             (second.id, "queued", None),
         ]
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_a_succeeded_simulation_is_neither_active_nor_failed_later(portal_env: Env) -> None:
@@ -309,7 +321,7 @@ def test_a_succeeded_simulation_is_neither_active_nor_failed_later(portal_env: E
             finished,
         )
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 @pytest.mark.parametrize(
@@ -325,7 +337,7 @@ def test_a_simulation_is_read_only_by_its_user_while_the_repository_is_visible(
 
         assert await _get(factory, reader, _T0).execute(first.id) is None
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_a_failed_insert_does_not_carry_the_pasted_input(portal_env: Env) -> None:
@@ -344,7 +356,7 @@ def test_a_failed_insert_does_not_carry_the_pasted_input(portal_env: Env) -> Non
         assert error.__cause__ is None
         assert error.__suppress_context__
 
-    _run(portal_env, scenario)
+    run_scenario(portal_env, scenario)
 
 
 def test_the_endpoints_run_on_the_real_store(portal_env: Env) -> None:
@@ -363,3 +375,100 @@ def test_the_endpoints_run_on_the_real_store(portal_env: Env) -> None:
         {"detail": "active_simulation_exists", "id": created.json()["id"]},
     )
     assert (other.status_code, other.json()) == (404, {"detail": "repository not found"})
+
+
+async def _spend(
+    factory: async_sessionmaker[Any], *, daily: str, run: str, simulation: str
+) -> None:
+    """Set Workspace A's daily budget and record today's spend of a run and of a simulation."""
+    async with factory.begin() as session:
+        await session.execute(
+            text("UPDATE workspaces SET daily_budget_usd = :daily WHERE id = :id"),
+            {"daily": Decimal(daily), "id": WS_A},
+        )
+    await store_simulation(factory, SIMULATION, user_id=43)
+    for ledger, owner, cost in (
+        (SqlAlchemyUsageLedger(factory), RUN_DONE, run),
+        (
+            SqlAlchemyUsageLedger(factory, source=UsageSource.RULES_SIMULATION),
+            SIMULATION,
+            simulation,
+        ),
+    ):
+        await ledger.record(
+            RunCallContext(owner, WS_A, 1, "fast", datetime.now(UTC)),
+            LlmUsage("router", "model", "review", 1, 1, 0, Decimal(cost)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("simulation", "state", "reason"),
+    [("0.30", "running", None), ("0.31", "skipped", "budget_paused")],
+)
+def test_the_spend_of_simulations_pauses_the_reviews_of_the_workspace(
+    portal_env: Env, simulation: str, state: str, reason: str | None
+) -> None:
+    """$1.00 a day: $0.20 of a run and $0.30 of a simulation leave exactly the $0.50 needed."""
+
+    async def pipeline(claimed: ClaimedAttempt) -> bool:
+        return True
+
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await _spend(factory, daily="1", run="0.20", simulation=simulation)
+        guard = HandleReviewRun(
+            uow_factory=lambda: SqlAlchemyRunLifecycleUnitOfWork(factory),
+            pipeline=pipeline,
+            retry_queue=RetryQueue(),
+            check_runs=None,
+            worker_id="issue311-test",
+        )
+
+        assert await guard.execute(RUN_ATTEMPTED) is DeliveryOutcome.ACK
+
+        async with factory() as session:
+            row = await session.execute(
+                text("SELECT state, error_code FROM runs WHERE id = :id"), {"id": RUN_ATTEMPTED}
+            )
+            assert tuple(row.one()) == (state, reason)
+
+    run_scenario(portal_env, scenario)
+
+
+def test_an_unseen_repository_has_no_daily_budget(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        async with factory() as session:
+            store = SqlAlchemyRulesSimulationStore(session, _ALICE)
+            assert await store.daily_budget(REPO_B, now=datetime.now(UTC)) is None
+            seen = await store.daily_budget(REPO_A, now=datetime.now(UTC))
+            assert seen == (Decimal(0), Decimal(0))
+
+    run_scenario(portal_env, scenario)
+
+
+@pytest.mark.parametrize(
+    ("simulation", "day", "accepted"),
+    [("0.30", 0, True), ("0.31", 0, False), ("0.31", 1, True)],
+    ids=["half-a-dollar-left", "less-left", "the-next-utc-day"],
+)
+def test_a_create_reads_the_spend_of_the_repositorys_workspace_today(
+    portal_env: Env, simulation: str, day: int, accepted: bool
+) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await _spend(factory, daily="1", run="0.20", simulation=simulation)
+        # Another Workspace has its own budget, and its spend is not counted here.
+        await SqlAlchemyUsageLedger(factory).record(
+            RunCallContext(RUN_B, WS_B, 1, "fast", datetime.now(UTC)),
+            LlmUsage("router", "model", "review", 1, 1, 0, Decimal("5")),
+        )
+        create = _create(factory, _ALICE, datetime.now(UTC) + timedelta(days=day))
+
+        if accepted:
+            assert await create.execute(_request()) is not None
+        else:
+            with pytest.raises(RulesSimulationBudgetPaused):
+                await create.execute(_request())
+
+        alice = [row for row in await _rows(factory) if row.github_user_id == _ALICE.user_id]
+        assert len(alice) == (1 if accepted else 0)
+
+    run_scenario(portal_env, scenario)

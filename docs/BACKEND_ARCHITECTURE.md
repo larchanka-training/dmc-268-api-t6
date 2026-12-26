@@ -192,7 +192,7 @@ HEAD default branch, TTL-очистку и физическое удаление
 | `infrastructure/llm/gateway.py` | `LlmGateway`: дедлайн, переполнение, бюджет до каждого вызова; retry, repair, fallback; ≤ 4 вызовов на попытку |
 | `infrastructure/llm/answers.py` | путь разбора ответа: `review-output.schema.json`, затем `parse_review_output`; тексты ошибок для repair |
 | `infrastructure/llm/models.py` | `GatewayReviewModel`, `GatewayConventionsModel` — реализации портов |
-| `infrastructure/llm_call_trace.py`, `analytics/infrastructure/usage_ledger.py` | `llm.call` — через общий порт `RunTrace` (`add_action` блокирует строку Run и кладёт ответ > 64 KB в `run_action_responses`); `usage_events` — вставкой. Каждая запись — своей короткой транзакцией после вызова; сбой записи трейса логируется и не теряет оплаченный ответ |
+| `infrastructure/llm_call_trace.py`, `analytics/infrastructure/usage_ledger.py` | `llm.call` — через общий порт `RunTrace` (`add_action` блокирует строку Run и кладёт ответ > 64 KB в `run_action_responses`); `usage_events` — вставкой. Каждая запись — своей короткой транзакцией после вызова; сбой записи трейса логируется и не теряет оплаченный ответ. Расход симуляции песочницы (#311) — в `usage_events` с `rules_simulation_id`, без `llm.call` (PIPELINE_SPEC §4.5) |
 | `bootstrap/llm_gateway.py` | сборка шлюза для worker и точка входа `review_case` без БД (eval #30, живой прогон) |
 
 **Структурный вывод: `response_format` с JSON Schema (`strict: true`).** Выбран потому,

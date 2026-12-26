@@ -581,6 +581,27 @@ def _persist(path: Path, report: dict[str, Any]) -> None:
     temp.replace(path)
 
 
+def _git_snapshot() -> tuple[str, bool]:
+    """Return the current HEAD commit SHA and whether the work tree is dirty."""
+    git_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    git_dirty = bool(
+        subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    return git_sha, git_dirty
+
+
 async def run_all(
     cases: list[dict[str, Any]],
     settings: LlmSettings,
@@ -609,22 +630,7 @@ async def run_all(
     dataset: dict[str, Any] = json.loads(corpus_bytes)
     if dataset.get("cases") != cases:
         raise ValueError("cases do not match corpus_bytes")
-    git_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    git_dirty = bool(
-        subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=all"],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-    )
+    git_sha, git_dirty = await asyncio.to_thread(_git_snapshot)
     report: dict[str, Any] = {
         "schema_version": 1,
         "corpus_sha256": hashlib.sha256(corpus_bytes).hexdigest(),

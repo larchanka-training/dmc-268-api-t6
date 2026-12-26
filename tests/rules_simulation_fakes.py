@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime
+from decimal import Decimal
 from typing import Self
 from uuid import UUID
 
@@ -35,12 +36,15 @@ class FakeRulesSimulations:
         self.visible = visible
         self.rows: dict[UUID, tuple[int, RulesSimulation]] = {}
         self.entered = 0
+        # The daily budget of the repositories' Workspace and its spend of the day.
+        self.budget = (Decimal(0), Decimal(0))
         self._working: dict[UUID, tuple[int, RulesSimulation]] | None = None
 
     def for_user(self, user_id: int) -> FakeRulesSimulations:
         """Another caller over the same rows."""
         other = FakeRulesSimulations(user_id=user_id, visible=self.visible)
         other.rows = self.rows
+        other.budget = self.budget
         return other
 
     @property
@@ -69,6 +73,11 @@ class FakeRulesSimulations:
 
     async def repository_visible(self, repository_id: UUID) -> bool:
         return repository_id in self.visible
+
+    async def daily_budget(
+        self, repository_id: UUID, *, now: datetime
+    ) -> tuple[Decimal, Decimal] | None:
+        return self.budget if repository_id in self.visible else None
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         for simulation_id, (owner, item) in list(self._rows.items()):

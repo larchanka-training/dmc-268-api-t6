@@ -794,6 +794,35 @@ class LlmGateway:
         estimate = self._estimate(profile, messages, counter)
         return estimate + profile.max_output_tokens <= self.context_limit(profile, engine)
 
+    async def _eur_quote_and_price(
+        self,
+        profile: ModelProfile,
+        task: StructuredTask,
+        context: RunCallContext,
+        state: _AttemptState,
+        timeout_s: float,
+    ) -> tuple[FxQuoteResult | None, FxQuote, ModelPrice]:
+        """Resolve the EUR/USD quote and per-call price for eurouter routes."""
+        quote_result = await self._get_fx_quote()
+        quote = quote_result.quote if quote_result is not None else None
+        if quote is None:
+            raise FxQuoteUnavailableError(
+                LlmErrorCode.UNAVAILABLE,
+                "ECB EUR/USD quote unavailable",
+                usage=tuple(state.usage),
+                calls=state.calls,
+            )
+        try:
+            price = price_at_eur_quote(profile, quote.rate_usd_per_eur)
+        except (LlmConfigError, DecimalException):
+            raise self._failed(
+                LlmErrorCode.UNAVAILABLE, "ECB EUR/USD quote cannot price this call", state
+            ) from None
+        remaining = self._seconds_left(context)
+        if remaining < timeout_s + task.reserved_seconds:
+            raise self._out_of_time(task, remaining, timeout_s, state, ";")
+        return quote_result, quote, price
+
     async def _call(
         self,
         profile: ModelProfile,
@@ -824,24 +853,9 @@ class LlmGateway:
         quote: FxQuote | None = None
         price = profile.price
         if is_eurouter_route(profile):
-            quote_result = await self._get_fx_quote()
-            quote = quote_result.quote if quote_result is not None else None
-            if quote is None:
-                raise FxQuoteUnavailableError(
-                    LlmErrorCode.UNAVAILABLE,
-                    "ECB EUR/USD quote unavailable",
-                    usage=tuple(state.usage),
-                    calls=state.calls,
-                )
-            try:
-                price = price_at_eur_quote(profile, quote.rate_usd_per_eur)
-            except (LlmConfigError, DecimalException):
-                raise self._failed(
-                    LlmErrorCode.UNAVAILABLE, "ECB EUR/USD quote cannot price this call", state
-                ) from None
-            remaining = self._seconds_left(context)
-            if remaining < timeout_s + task.reserved_seconds:
-                raise self._out_of_time(task, remaining, timeout_s, state, ";")
+            quote_result, quote, price = await self._eur_quote_and_price(
+                profile, task, context, state, timeout_s
+            )
         spent = await self._ledger.run_cost_usd(context.run_id)
         next_cost = price.cost_usd(tokens_in=estimate, tokens_out=profile.max_output_tokens)
         cost_limit = policy.run_cost_limit_usd[context.engine]

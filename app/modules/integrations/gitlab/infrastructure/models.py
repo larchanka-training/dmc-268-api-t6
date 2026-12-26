@@ -81,6 +81,10 @@ class GitLabConnection(Base):
             ),
             name="ck_gitlab_connections_enabled",
         ),
+        CheckConstraint(
+            "webhook_hook_id IS NULL OR webhook_hook_id > 0",
+            name="ck_gitlab_connections_webhook_hook_id_positive",
+        ),
     )
 
     provider_installation_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
@@ -93,6 +97,7 @@ class GitLabConnection(Base):
     token_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     credential_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     webhook_secret_digest: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    webhook_hook_id: Mapped[int | None] = mapped_column(BIGINT, nullable=True)
     intake_enabled: Mapped[bool] = mapped_column(
         BOOLEAN, nullable=False, server_default=text("false")
     )

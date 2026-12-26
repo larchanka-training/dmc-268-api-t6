@@ -12,9 +12,11 @@ from datetime import timedelta
 from decimal import Decimal
 from functools import partial
 from typing import Any
+from uuid import UUID
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger
@@ -30,6 +32,7 @@ from app.modules.reviews.infrastructure.run_lifecycle_store import (
     SqlAlchemyRunTraceUnitOfWork,
 )
 from tests.portal_postgres import NOW, RUN_B, RUN_DONE, WS_A, WS_B, Env, portal_schema
+from tests.rules_simulation_postgres import SIMULATION, store_simulation
 
 
 @pytest.fixture
@@ -70,22 +73,46 @@ def _rows(factory: async_sessionmaker[Any], sql: str, **values: Any) -> list[Any
 
 
 @pytest.mark.integration
-def test_usage_events_cannot_carry_a_substitute_run(env: Env) -> None:
-    """Spend outside a run (index builds) has no row to land in (#145, AC6)."""
+@pytest.mark.parametrize(
+    ("owner", "refusal"),
+    [
+        ({}, "ck_usage_events_one_source"),
+        ({"run": RUN_DONE, "simulation": SIMULATION}, "ck_usage_events_one_source"),
+        ({"run": SIMULATION}, "usage_events_run_id_fkey"),
+        ({"simulation": RUN_DONE}, "usage_events_rules_simulation_id_fkey"),
+        ({"run": RUN_DONE}, None),
+        ({"simulation": SIMULATION}, None),
+    ],
+    ids=["no-owner", "both", "substitute-run", "substitute-simulation", "run", "simulation"],
+)
+def test_usage_events_belong_to_one_run_or_one_simulation(
+    env: Env, owner: dict[str, UUID], refusal: str | None
+) -> None:
+    """Spend of neither (index builds) has no row to land in (#145 AC6, #311)."""
     engine = env.engine()
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    insert = text(
+        "INSERT INTO usage_events (id, run_id, rules_simulation_id, workspace_id, provider, "
+        "model, operation, tokens_in, tokens_out, cost_usd) VALUES "
+        "(gen_random_uuid(), :run, :simulation, :ws, 'p', 'm', 'review', 1, 1, 0.1)"
+    )
+
+    async def write() -> None:
+        await store_simulation(factory, SIMULATION)
+        async with factory.begin() as session:
+            await session.execute(insert, {"run": None, "simulation": None, "ws": WS_A, **owner})
+
     try:
-        rows = _rows(
-            factory,
-            "SELECT a.attnotnull, c.confrelid::regclass::text FROM pg_attribute a "
-            "JOIN pg_constraint c ON c.conrelid = a.attrelid AND c.contype = 'f' "
-            "AND c.conkey = ARRAY[a.attnum] "
-            "WHERE a.attrelid = 'usage_events'::regclass AND a.attname = 'run_id'",
-        )
+        if refusal is None:
+            asyncio.run(write())
+        else:
+            with pytest.raises(IntegrityError, match=refusal):
+                asyncio.run(write())
+        stored = _rows(factory, "SELECT count(*) FROM usage_events")
     finally:
         asyncio.run(engine.dispose())
 
-    assert [tuple(row) for row in rows] == [(True, "runs")]
+    assert stored == [(0 if refusal else 1,)]
 
 
 @pytest.mark.integration

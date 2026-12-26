@@ -451,6 +451,7 @@ def test_empty_gitlab_migration_round_trips_preserving_github_receipts_and_setti
                 "ck_gitlab_connections_origin",
                 "ck_gitlab_connections_credential_pair",
                 "ck_gitlab_connections_enabled",
+                "ck_gitlab_connections_webhook_hook_id_positive",
             },
             "gitlab_project_bindings": {"ck_gitlab_project_bindings_project_positive"},
             "webhook_events": {
