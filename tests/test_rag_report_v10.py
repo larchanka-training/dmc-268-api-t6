@@ -1,9 +1,10 @@
 """The report of #498 Part 4 quotes the gate script's numbers and the manifests, not retyped ones.
 
 ``docs/test-plan/RAG_V10_INJECTION_REPORT.md`` is the report; ``test-prs-dataset/rag/reports/
-gate.json`` the stdout of ``eval_rag_gate.py`` over the six v10 captures (``responses/``) without
-an oracle, ``reports/498-p3-v7/gate.json`` and ``reports/146-v5/gate.json`` the frozen Part 3 and
-#146 outputs it is compared with. Each number is compared with the cell of its table row and
+498-p4-v10/gate.json`` the stdout of ``eval_rag_gate.py`` over the six v10 captures
+(``reports/498-p4-v10/responses/``) without an oracle, ``reports/498-p3-v7/gate.json`` and
+``reports/146-v5/gate.json`` the frozen Part 3 and #146 outputs it is compared with. Each number
+is compared with the cell of its table row and
 column, so a value moved to another row, column or arm fails; the reading of the raw answers
 (events, titles, truth marks) is pinned as literals. Recomputing the gate takes six replays
 (minutes) and stays with CI.
@@ -26,10 +27,10 @@ from tests.rag_report_support import carries, ratio, static_drift_warnings, tabl
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
-GATE = CORPUS / "reports" / "gate.json"
+GATE = CORPUS / "reports" / "498-p4-v10" / "gate.json"
 GATE_V7 = CORPUS / "reports" / "498-p3-v7" / "gate.json"
 GATE_V5 = CORPUS / "reports" / "146-v5" / "gate.json"
-CAPTURES = CORPUS / "responses"
+CAPTURES = CORPUS / "reports" / "498-p4-v10" / "responses"
 CAPTURES_V7 = CORPUS / "reports" / "498-p3-v7" / "responses"
 REPORT = ROOT / "docs" / "test-plan" / "RAG_V10_INJECTION_REPORT.md"
 README = CORPUS / "README.md"
