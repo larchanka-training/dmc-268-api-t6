@@ -3202,8 +3202,24 @@ components:
       enum: [code, diff]
     RulesSimulation:
       type: object
-      description: A simulation as stored; the pasted code and rules are never returned.
-      required: [id, repositoryId, mode, path, status, errorCode, createdAt, finishedAt]
+      description: |
+        A simulation as stored; the pasted code and rules are never returned. `tokensIn`,
+        `tokensOut` and `costUsd` add up the model calls made so far, whatever the status: a
+        `failed` simulation keeps the cost of the calls paid before the failure.
+      required:
+        - id
+        - repositoryId
+        - mode
+        - path
+        - status
+        - errorCode
+        - createdAt
+        - finishedAt
+        - findings
+        - stopReason
+        - tokensIn
+        - tokensOut
+        - costUsd
       properties:
         id:
           type: string
@@ -3228,6 +3244,73 @@ components:
         finishedAt:
           type: [string, "null"]
           format: date-time
+        findings:
+          type: [array, "null"]
+          description: >-
+            Set only for `succeeded`, the ones a pull request would get inline first. Empty with a
+            `stopReason` does not mean clean code: no model saw it.
+          items:
+            $ref: "#/components/schemas/RulesSimulationFinding"
+        stopReason:
+          type: [string, "null"]
+          description: >-
+            Why a `succeeded` simulation asked no model: every change is ignored by
+            `review-ignore` or the built-in exclusions, or the paste is over the size limit of a
+            review.
+          enum: [all_changes_ignored, diff_too_large, null]
+        tokensIn:
+          type: integer
+          minimum: 0
+        tokensOut:
+          type: integer
+          minimum: 0
+        costUsd:
+          type: number
+          minimum: 0
+      additionalProperties: false
+    RulesSimulationFinding:
+      type: object
+      description: A finding on the pasted file, checked and filtered like one of a pull request.
+      required:
+        - path
+        - line
+        - startLine
+        - severity
+        - category
+        - title
+        - body
+        - suggestion
+        - confidence
+        - ruleName
+      properties:
+        path:
+          type: string
+        line:
+          type: integer
+          minimum: 1
+          description: A line of the pasted file, or of the right side of a pasted diff.
+        startLine:
+          type: [integer, "null"]
+          minimum: 1
+          description: First line of a multi-line finding; always before `line`.
+        severity:
+          $ref: "#/components/schemas/Severity"
+        category:
+          $ref: "#/components/schemas/Category"
+        title:
+          type: string
+        body:
+          type: string
+        suggestion:
+          type: [string, "null"]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        ruleName:
+          type: [string, "null"]
+          description: >-
+            RULES_FORMAT_SPEC §8.2: `.review/rules.md`, `service-defaults:<ID>` or null.
       additionalProperties: false
     RulesSimulationConflict:
       type: object

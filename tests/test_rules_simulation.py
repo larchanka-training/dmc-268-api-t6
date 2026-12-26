@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -27,6 +29,9 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationRejected,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationFinding,
+    SimulationStopReason,
+    SimulationUsage,
     check_simulation_input,
     simulation_call_context,
 )
@@ -421,8 +426,12 @@ def store() -> FakeRulesSimulations:
 
 
 @pytest.fixture
-def client(store: FakeRulesSimulations) -> Iterator[TestClient]:
-    clock = Clock()
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def client(store: FakeRulesSimulations, clock: Clock) -> Iterator[TestClient]:
     create, get = _use_cases(store, clock)
     app.dependency_overrides[get_create_rules_simulation] = lambda: create
     app.dependency_overrides[get_rules_simulation] = lambda: get
@@ -446,11 +455,122 @@ def test_a_simulation_is_accepted_with_202_and_read_by_id(client: TestClient) ->
         "errorCode": None,
         "createdAt": "2026-11-10T12:00:00Z",
         "finishedAt": None,
+        "findings": None,
+        "stopReason": None,
+        "tokensIn": 0,
+        "tokensOut": 0,
+        "costUsd": 0.0,
     }
     assert created.json() == expected
     _validator_for("post", POST_SPEC, "202").validate(created.json())
     assert (read.status_code, read.json()) == (200, expected)
     _validator_for("get", GET_SPEC, "200").validate(read.json())
+
+
+def _finish(store: FakeRulesSimulations, **changes: Any) -> None:
+    """The stored simulation as the worker leaves it."""
+    owner, simulation = store.rows[FIRST_ID]
+    store.rows[FIRST_ID] = (owner, dataclasses.replace(simulation, **changes))
+
+
+def test_a_succeeded_simulation_reads_with_its_findings_tokens_and_cost(
+    client: TestClient, store: FakeRulesSimulations
+) -> None:
+    client.post(SIMULATIONS, json=VALID_BODY)
+    whole = SimulationFinding(
+        path="src/app.py",
+        line=7,
+        start_line=5,
+        severity="high",
+        category="security",
+        title="Prints a secret",
+        body="The key is printed.",
+        suggestion="pass",
+        confidence=0.9,
+        rule_name=".review/rules.md",
+    )
+    bare = dataclasses.replace(whole, line=9, start_line=None, suggestion=None, rule_name=None)
+    _finish(
+        store,
+        status=RulesSimulationStatus.SUCCEEDED,
+        finished_at=CREATED_AT + timedelta(minutes=1),
+        findings=(whole, bare),
+        usage=SimulationUsage(tokens_in=1200, tokens_out=90, cost_usd=Decimal("0.012345")),
+    )
+
+    read = client.get(f"/api/rules-simulations/{FIRST_ID}")
+
+    assert read.status_code == 200
+    _validator_for("get", GET_SPEC, "200").validate(read.json())
+    finding = {
+        "path": "src/app.py",
+        "line": 7,
+        "startLine": 5,
+        "severity": "high",
+        "category": "security",
+        "title": "Prints a secret",
+        "body": "The key is printed.",
+        "suggestion": "pass",
+        "confidence": 0.9,
+        "ruleName": ".review/rules.md",
+    }
+    # The page of the playground (ui#187) needs numbers, and the keys of null values too.
+    assert read.json() == {
+        "id": str(FIRST_ID),
+        "repositoryId": str(REPOSITORY_ID),
+        "mode": "code",
+        "path": "src/app.py",
+        "status": "succeeded",
+        "errorCode": None,
+        "createdAt": "2026-11-10T12:00:00Z",
+        "finishedAt": "2026-11-10T12:01:00Z",
+        "findings": [
+            finding,
+            {**finding, "line": 9, "startLine": None, "suggestion": None, "ruleName": None},
+        ],
+        "stopReason": None,
+        "tokensIn": 1200,
+        "tokensOut": 90,
+        "costUsd": 0.012345,
+    }
+
+
+@pytest.mark.parametrize("reason", ["all_changes_ignored", "diff_too_large"])
+def test_a_simulation_that_asked_no_model_says_why(
+    client: TestClient, store: FakeRulesSimulations, reason: SimulationStopReason
+) -> None:
+    client.post(SIMULATIONS, json=VALID_BODY)
+    _finish(
+        store,
+        status=RulesSimulationStatus.SUCCEEDED,
+        finished_at=CREATED_AT,
+        findings=(),
+        stop_reason=reason,
+    )
+
+    read = client.get(f"/api/rules-simulations/{FIRST_ID}")
+
+    _validator_for("get", GET_SPEC, "200").validate(read.json())
+    assert (read.json()["findings"], read.json()["stopReason"]) == ([], reason)
+
+
+@pytest.mark.parametrize("cost", ["0", "0.02"], ids=["no-call-made", "paid-before-the-failure"])
+def test_a_simulation_failed_by_its_deadline_reads_with_what_it_cost(
+    client: TestClient, store: FakeRulesSimulations, clock: Clock, cost: str
+) -> None:
+    client.post(SIMULATIONS, json=VALID_BODY)
+    _finish(store, usage=SimulationUsage(tokens_in=5, tokens_out=1, cost_usd=Decimal(cost)))
+    clock.now += timedelta(minutes=10)
+
+    body = client.get(f"/api/rules-simulations/{FIRST_ID}").json()
+
+    _validator_for("get", GET_SPEC, "200").validate(body)
+    assert (body["status"], body["errorCode"], body["findings"], body["costUsd"]) == (
+        "failed",
+        "deadline_exceeded",
+        None,
+        float(cost),
+    )
 
 
 def test_an_unseen_repository_or_simulation_is_404(client: TestClient) -> None:

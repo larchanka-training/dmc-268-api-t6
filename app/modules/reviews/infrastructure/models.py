@@ -604,7 +604,7 @@ class ContextManifest(Base):
 class RulesSimulation(Base):
     """A rules playground simulation (#311): pasted code reviewed under pasted rules.
 
-    No Run, no pull request: the row holds the input until a worker reviews it. A user has
+    No Run, no pull request: the row holds the input, then what the worker made of it. A user has
     at most one ``queued`` or ``running`` simulation; one not finished 10 minutes after
     ``created_at`` is failed with ``deadline_exceeded`` when it is next read.
     """
@@ -618,6 +618,15 @@ class RulesSimulation(Base):
         CheckConstraint(
             "(status = 'failed') = (error_code IS NOT NULL)",
             name="ck_rules_simulations_error_code",
+        ),
+        CheckConstraint(
+            "(status = 'succeeded') = (findings IS NOT NULL)",
+            name="ck_rules_simulations_findings",
+        ),
+        CheckConstraint(
+            "stop_reason IS NULL OR (status = 'succeeded' "
+            "AND stop_reason IN ('all_changes_ignored', 'diff_too_large'))",
+            name="ck_rules_simulations_stop_reason",
         ),
         CheckConstraint(
             "octet_length(content) <= 65536 AND octet_length(rules_md) <= 65536",
@@ -653,3 +662,6 @@ class RulesSimulation(Base):
     error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The fields of ``SimulationFinding``; the spend is the sum of ``usage_events``.
+    findings: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+    stop_reason: Mapped[str | None] = mapped_column(String(32))

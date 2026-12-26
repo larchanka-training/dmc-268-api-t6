@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import ScalarSelect, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.common.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from app.modules.analytics.infrastructure.models import UsageEvent
@@ -21,6 +23,8 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationFinding,
+    SimulationUsage,
 )
 from app.modules.reviews.infrastructure.models import RulesSimulation as RulesSimulationRow
 from app.modules.workspaces.infrastructure.models import Workspace
@@ -28,6 +32,16 @@ from app.modules.workspaces.infrastructure.repository_access import repository_a
 
 # The predicate of ``uq_rules_simulations_one_active_per_user``, as ON CONFLICT infers it.
 _ACTIVE_INDEX_WHERE = text("status IN ('queued', 'running')")
+
+
+def _spent(column: InstrumentedAttribute[Any]) -> ScalarSelect[Any]:
+    """The sum of ``column`` over the calls of the simulation in the outer query."""
+    return (
+        select(func.coalesce(func.sum(column), 0))
+        .where(UsageEvent.rules_simulation_id == RulesSimulationRow.id)
+        .correlate(RulesSimulationRow)
+        .scalar_subquery()
+    )
 
 
 class RulesSimulationStoreError(RuntimeError):
@@ -152,6 +166,11 @@ class SqlAlchemyRulesSimulationStore:
                     RulesSimulationRow.error_code,
                     RulesSimulationRow.created_at,
                     RulesSimulationRow.finished_at,
+                    RulesSimulationRow.findings,
+                    RulesSimulationRow.stop_reason,
+                    _spent(UsageEvent.tokens_in).label("tokens_in"),
+                    _spent(UsageEvent.tokens_out).label("tokens_out"),
+                    _spent(UsageEvent.cost_usd).label("cost_usd"),
                 )
                 .join(Repository, Repository.id == RulesSimulationRow.repository_id)
                 .where(
@@ -172,6 +191,17 @@ class SqlAlchemyRulesSimulationStore:
             error_code=row.error_code,
             created_at=row.created_at,
             finished_at=row.finished_at,
+            findings=(
+                None
+                if row.findings is None
+                else tuple(SimulationFinding(**finding) for finding in row.findings)
+            ),
+            stop_reason=row.stop_reason,
+            usage=SimulationUsage(
+                tokens_in=int(row.tokens_in),
+                tokens_out=int(row.tokens_out),
+                cost_usd=Decimal(row.cost_usd),
+            ),
         )
 
 

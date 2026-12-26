@@ -31,6 +31,7 @@ from app.modules.reviews.application.prompt_budget import (
     token_counter_for,
 )
 from app.modules.reviews.application.review_ignore import parse_review_ignore
+from app.modules.reviews.application.review_output import Category, Severity
 from app.modules.reviews.application.unified_diff import UnifiedDiffError
 
 MAX_CONTENT_BYTES = 65_536
@@ -61,9 +62,42 @@ ACTIVE_SIMULATION_STATUSES = frozenset(
 )
 
 
+# Why no model was asked: a ``context.build`` reason of a run.
+SimulationStopReason = Literal["all_changes_ignored", "diff_too_large"]
+
+
+@dataclass(frozen=True)
+class SimulationFinding:
+    """A finding on the pasted file; a line of a diff is one of its right side."""
+
+    path: str
+    line: int
+    start_line: int | None
+    severity: Severity
+    category: Category
+    title: str
+    body: str
+    suggestion: str | None
+    confidence: float
+    rule_name: str | None
+
+
+@dataclass(frozen=True)
+class SimulationUsage:
+    """What the model calls of a simulation took so far, whatever its status."""
+
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: Decimal = Decimal(0)
+
+
 @dataclass(frozen=True)
 class RulesSimulation:
-    """What the caller reads back; the pasted code and rules are not part of it."""
+    """What the caller reads back; the pasted code and rules are not part of it.
+
+    ``findings`` is ``None`` until the simulation has succeeded; empty with a ``stop_reason``
+    means that no model saw the code, not that the code is clean.
+    """
 
     id: UUID
     repository_id: UUID
@@ -73,6 +107,9 @@ class RulesSimulation:
     error_code: str | None
     created_at: datetime
     finished_at: datetime | None
+    findings: tuple[SimulationFinding, ...] | None = None
+    stop_reason: SimulationStopReason | None = None
+    usage: SimulationUsage = SimulationUsage()
 
 
 def simulation_call_context(simulation: RulesSimulation, workspace_id: UUID) -> RunCallContext:

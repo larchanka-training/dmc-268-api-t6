@@ -6,6 +6,7 @@ Opt-in: ``TEST_DATABASE_URL``. The use cases run on the real store and unit of w
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -14,6 +15,7 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.modules.analytics.infrastructure.usage_ledger import SqlAlchemyUsageLedger, UsageSource
@@ -32,6 +34,8 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationFinding,
+    SimulationUsage,
 )
 from app.modules.reviews.infrastructure.rules_simulation_store import (
     RulesSimulationStoreError,
@@ -63,6 +67,18 @@ _ALICE = AuthScope(42, (WS_A,))
 _BOB = AuthScope(43, (WS_A,))
 _T0 = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 _SECRET = "sk-sandbox-SECRET-4f1c"
+_STORED_FINDING: dict[str, Any] = {
+    "path": "src/app.py",
+    "line": 3,
+    "start_line": 1,
+    "severity": "high",
+    "category": "security",
+    "title": "Prints a secret",
+    "body": "The key is printed.",
+    "suggestion": None,
+    "confidence": 0.9,
+    "rule_name": ".review/rules.md",
+}
 
 
 def _request(repository_id: UUID = REPO_A, content: str = "print(1)\n") -> RulesSimulationRequest:
@@ -130,15 +146,23 @@ async def _set_status(
     simulation_id: UUID,
     status: str,
     finished_at: datetime | None = None,
+    error_code: str | None = None,
 ) -> None:
-    """Move a stored simulation on, as the Part 4 worker will: to running or finished."""
+    """Move a stored simulation on, as the worker does: to running or finished."""
     async with factory() as session:
         await session.execute(
             text(
                 "UPDATE rules_simulations SET status = CAST(:status AS rules_simulation_status), "
-                "finished_at = :finished_at WHERE id = :id"
+                "finished_at = :finished_at, error_code = :error_code, "
+                "findings = CAST(:findings AS jsonb) WHERE id = :id"
             ),
-            {"status": status, "finished_at": finished_at, "id": simulation_id},
+            {
+                "status": status,
+                "finished_at": finished_at,
+                "error_code": error_code,
+                "findings": json.dumps([_STORED_FINDING]) if status == "succeeded" else None,
+                "id": simulation_id,
+            },
         )
         await session.commit()
 
@@ -320,6 +344,77 @@ def test_a_succeeded_simulation_is_neither_active_nor_failed_later(portal_env: E
             None,
             finished,
         )
+        assert read.findings == (SimulationFinding(**_STORED_FINDING),)
+
+    run_scenario(portal_env, scenario)
+
+
+@pytest.mark.parametrize(
+    ("status", "error_code"),
+    [("running", None), ("succeeded", None), ("failed", "llm_timeout")],
+)
+def test_a_simulation_reads_with_the_spend_of_its_own_calls(
+    portal_env: Env, status: str, error_code: str | None
+) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        created = await _create(factory, _ALICE, _T0).execute(_request())
+        assert created is not None and created.usage == SimulationUsage()
+        finished = None if status == "running" else _T0 + timedelta(seconds=30)
+        await _set_status(factory, created.id, status, finished, error_code)
+        await store_simulation(factory, SIMULATION, user_id=43)
+        simulations = SqlAlchemyUsageLedger(factory, source=UsageSource.RULES_SIMULATION)
+        for ledger, owner, usage in (
+            (
+                simulations,
+                created.id,
+                LlmUsage("router", "m", "review", 700, 40, 0, Decimal("0.01")),
+            ),
+            (
+                simulations,
+                created.id,
+                LlmUsage("router", "m", "verify", 300, 2, 0, Decimal("0.002")),
+            ),
+            (simulations, SIMULATION, LlmUsage("router", "m", "review", 9, 9, 0, Decimal("9"))),
+            (
+                SqlAlchemyUsageLedger(factory),
+                RUN_DONE,
+                LlmUsage("r", "m", "review", 8, 8, 0, Decimal(8)),
+            ),
+        ):
+            await ledger.record(RunCallContext(owner, WS_A, 1, "fast", datetime.now(UTC)), usage)
+
+        read = await _get(factory, _ALICE, _T0 + timedelta(minutes=1)).execute(created.id)
+
+        assert read is not None
+        assert (read.status, read.usage) == (
+            status,
+            SimulationUsage(tokens_in=1000, tokens_out=42, cost_usd=Decimal("0.012")),
+        )
+
+    run_scenario(portal_env, scenario)
+
+
+@pytest.mark.parametrize(
+    ("changes", "constraint"),
+    [
+        ("status = 'succeeded', finished_at = now()", "ck_rules_simulations_findings"),
+        ("findings = '[]'", "ck_rules_simulations_findings"),
+        ("stop_reason = 'diff_too_large'", "ck_rules_simulations_stop_reason"),
+        (
+            "status = 'succeeded', finished_at = now(), findings = '[]', stop_reason = 'other'",
+            "ck_rules_simulations_stop_reason",
+        ),
+    ],
+    ids=["succeeded-without", "result-while-queued", "reason-while-queued", "unknown-reason"],
+)
+def test_only_a_succeeded_simulation_holds_a_result(
+    portal_env: Env, changes: str, constraint: str
+) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await _create(factory, _ALICE, _T0).execute(_request())
+        async with factory() as session:
+            with pytest.raises(IntegrityError, match=constraint):
+                await session.execute(text(f"UPDATE rules_simulations SET {changes}"))
 
     run_scenario(portal_env, scenario)
 

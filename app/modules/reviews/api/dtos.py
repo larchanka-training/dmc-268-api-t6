@@ -14,6 +14,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationRejectionCode,
     RulesSimulationStatus,
+    SimulationStopReason,
 )
 from app.modules.reviews.application.run_trigger import RunTrigger
 from app.modules.reviews.application.verdict import Verdict
@@ -289,6 +290,19 @@ class RulesSimulationCreateDto(ApiDto):
     rules_md: str
 
 
+class RulesSimulationFindingDto(ApiDto):
+    path: str
+    line: int
+    start_line: int | None
+    severity: Severity
+    category: Category
+    title: str
+    body: str
+    suggestion: str | None
+    confidence: float
+    rule_name: str | None
+
+
 class RulesSimulationDto(ApiDto):
     id: UUID
     repository_id: UUID
@@ -298,6 +312,11 @@ class RulesSimulationDto(ApiDto):
     error_code: str | None
     created_at: UtcDatetime
     finished_at: UtcDatetime | None
+    findings: list[RulesSimulationFindingDto] | None
+    stop_reason: SimulationStopReason | None
+    tokens_in: int
+    tokens_out: int
+    cost_usd: float
 
 
 class RulesSimulationConflictDto(ApiDto):

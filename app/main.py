@@ -9,6 +9,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from types import UnionType
 from typing import Annotated, Any, Literal, NoReturn, Union, cast, get_args, get_origin
@@ -128,6 +129,7 @@ from app.modules.reviews.api.dtos import (
     RulesSimulationConflictDto,
     RulesSimulationCreateDto,
     RulesSimulationDto,
+    RulesSimulationFindingDto,
     RulesSimulationRejectionDto,
     RunActionDto,
     RunBudgetDto,
@@ -775,6 +777,15 @@ def to_rules_simulation_dto(item: RulesSimulation) -> RulesSimulationDto:
         error_code=item.error_code,
         created_at=item.created_at,
         finished_at=item.finished_at,
+        findings=(
+            None
+            if item.findings is None
+            else [RulesSimulationFindingDto(**asdict(finding)) for finding in item.findings]
+        ),
+        stop_reason=item.stop_reason,
+        tokens_in=item.usage.tokens_in,
+        tokens_out=item.usage.tokens_out,
+        cost_usd=float(item.usage.cost_usd),
     )
 
 
