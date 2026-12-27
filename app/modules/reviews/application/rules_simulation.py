@@ -16,6 +16,7 @@ from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 from app.common.application.unit_of_work import UnitOfWork
+from app.modules.reviews.application.claim_verifier import VerificationStatus
 from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.diff_map import is_supported_path
 from app.modules.reviews.application.llm import RunCallContext
@@ -70,8 +71,21 @@ SimulationStopReason = Literal["all_changes_ignored", "diff_too_large"]
 
 
 @dataclass(frozen=True)
+class SimulationRequirement:
+    """Lines a verdict rests on: of ``rules_md``, or of the text of the default ``check_id``."""
+
+    start_line: int
+    end_line: int
+    check_id: str | None
+
+
+@dataclass(frozen=True)
 class SimulationFinding:
-    """A finding on the pasted file; a line of a diff is one of its right side."""
+    """A finding on the pasted file; a line of a diff is one of its right side.
+
+    ``verification`` and ``requirement_refs`` are what the verifier answered; both are ``None``
+    when it was not asked, and for a simulation stored before they were kept.
+    """
 
     path: str
     line: int
@@ -83,6 +97,8 @@ class SimulationFinding:
     suggestion: str | None
     confidence: float
     rule_name: str | None
+    verification: VerificationStatus | None = None
+    requirement_refs: tuple[SimulationRequirement, ...] | None = None
 
 
 @dataclass(frozen=True)

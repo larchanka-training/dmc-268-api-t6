@@ -18,12 +18,16 @@ from app.modules.reviews.application.review_rules_simulation import (
     ReviewRulesSimulation,
     SimulationReview,
 )
-from app.modules.reviews.application.rules_simulation import RulesSimulationMode
+from app.modules.reviews.application.rules_simulation import (
+    RulesSimulationMode,
+    SimulationRequirement,
+)
 from app.modules.reviews.application.run_failures import RunFailure
 from tests.policy_snapshot_fakes import make_complete_execution_profile
 from tests.rules_simulation_fakes import (
     PASTED_PATH,
     SIMULATION_PINS,
+    STORED_FINDING,
     FakeSimulationModels,
     RecordingSuggestionParser,
     pasted,
@@ -91,6 +95,14 @@ def test_a_finding_of_pasted_code_names_a_line_of_the_paste() -> None:
     assert (review.stop_reason, review.coverage.status) == (None, "complete")
 
 
+def test_a_finding_keeps_what_the_model_said_of_it() -> None:
+    finding = pasted_finding(4, start_line=2, suggestion="pass", rule_name=".review/rules.md")
+
+    review = _review(FakeSimulationModels([finding]), rules_md=RULES)
+
+    assert review.findings == (STORED_FINDING,)
+
+
 def test_a_finding_of_a_pasted_diff_names_a_line_of_its_right_side() -> None:
     diff = (
         f"--- a/{PASTED_PATH}\n+++ b/{PASTED_PATH}\n"
@@ -142,6 +154,31 @@ def test_a_finding_names_the_rule_it_was_shown(
     review = _review(models, rules_md=rules_md)
 
     assert [finding.rule_name for finding in review.findings] == ([rule_name] if kept else [])
+
+
+def test_a_finding_carries_its_own_verdict_and_the_lines_it_rests_on() -> None:
+    # A finding of low confidence goes last and a contradicted one is left out: a verdict
+    # follows its finding, not its place.
+    models = FakeSimulationModels(
+        [
+            pasted_finding(1, severity="critical", confidence=0.1, rule_name="service-defaults:E1"),
+            pasted_finding(2),
+            pasted_finding(5, rule_name=".review/rules.md"),
+            pasted_finding(4, severity="medium", rule_name=None),
+        ],
+        contradicted={"Problem on line 2"},
+    )
+
+    review = _review(models, rules_md=RULES)
+
+    assert [
+        (finding.line, finding.verification, finding.requirement_refs)
+        for finding in review.findings
+    ] == [
+        (5, "supported", (SimulationRequirement(1, 1, check_id=None),)),
+        (4, "supported", ()),
+        (1, "supported", (SimulationRequirement(1, 1, check_id="E1"),)),
+    ]
 
 
 def test_a_finding_the_verifier_contradicts_is_not_returned() -> None:

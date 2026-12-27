@@ -67,6 +67,7 @@ _ALICE = AuthScope(42, (WS_A,))
 _BOB = AuthScope(43, (WS_A,))
 _T0 = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 _SECRET = "sk-sandbox-SECRET-4f1c"
+# Without the verdict and its requirements: stored before they were kept.
 _STORED_FINDING: dict[str, Any] = {
     "path": "src/app.py",
     "line": 3,

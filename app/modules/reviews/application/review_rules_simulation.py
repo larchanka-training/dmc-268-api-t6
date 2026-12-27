@@ -63,6 +63,7 @@ from app.modules.reviews.application.review_ignore import (
     parse_review_ignore,
 )
 from app.modules.reviews.application.review_output import (
+    FindingVerdict,
     NoModelAnswer,
     ReviewFinding,
     ReviewFindingV2,
@@ -75,6 +76,8 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationMode,
     RulesSimulationRequest,
+    SimulationFinding,
+    SimulationRequirement,
     SimulationStopReason,
     simulation_call_context,
 )
@@ -132,7 +135,7 @@ class SimulationReview:
     ``stop_reason`` says why no model was asked.
     """
 
-    findings: tuple[ReviewFinding | ReviewFindingV2, ...]
+    findings: tuple[SimulationFinding, ...]
     coverage: RunCoverage
     stop_reason: SimulationStopReason | None = None
 
@@ -350,7 +353,36 @@ class _SimulationResult:
             incomplete_paths=raw_output.incomplete_paths,
         )
         self.review = SimulationReview(
-            tuple(item.finding for item in (*processed.inline, *processed.body_only)),
+            tuple(
+                # A position is the index in the verified output, as ``verdicts`` counts it.
+                _simulation_finding(item.finding, raw_output.verdicts.get(item.position))
+                for item in (*processed.inline, *processed.body_only)
+            ),
             processed.coverage or self._coverage,
         )
         return True
+
+
+def _simulation_finding(
+    finding: ReviewFinding | ReviewFindingV2, verdict: FindingVerdict | None
+) -> SimulationFinding:
+    return SimulationFinding(
+        path=finding.path,
+        line=finding.line,
+        start_line=finding.start_line,
+        severity=finding.severity,
+        category=finding.category,
+        title=finding.title,
+        body=finding.body,
+        suggestion=finding.suggestion,
+        confidence=finding.confidence,
+        rule_name=finding.rule_name,
+        verification=None if verdict is None else verdict.status,
+        requirement_refs=None
+        if verdict is None
+        else tuple(
+            # Without the block: the only document a simulation shows is ``rules_md``.
+            SimulationRequirement(ref.start_line, ref.end_line, ref.check_id)
+            for ref in verdict.requirement_refs
+        ),
+    )

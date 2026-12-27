@@ -45,6 +45,7 @@ from app.modules.reviews.application.rag_index import has_retrieved_section
 from app.modules.reviews.application.reflection_pass import (
     CandidateFindingItem,
     ReflectionPass,
+    VerificationRecord,
     filter_verified_candidates,
     verify_verifier_mandatory_budget,
 )
@@ -60,6 +61,7 @@ from app.modules.reviews.application.review_context import (
 )
 from app.modules.reviews.application.review_output import (
     DroppedCandidateRecord,
+    FindingVerdict,
     InvalidReviewOutput,
     NoModelAnswer,
     ReviewFinding,
@@ -520,7 +522,7 @@ class ExecuteReviewRun:
             verify_request=verified.verify_request if verified is not None else None,
             verify_response=verified.verify_response if verified is not None else None,
             incomplete_paths=incomplete_paths,
-            rule_line_refs=verified.rule_line_refs if verified is not None else None,
+            verdicts=verified.verdicts if verified is not None else None,
             change_summary=change_summary,
             change_summary_error=change_summary_error,
         )
@@ -828,13 +830,6 @@ class ExecuteReviewRun:
                 )
             )
         final_findings = [p.finding for p in surviving_processed]
-        # CONTRACT: the passes above keep the candidate's finding object, as positions rely on.
-        rule_lines_by_finding = {
-            id(cand.finding): record.rule_line_refs[cand.candidate_id]
-            for cand in supported
-            if cand.candidate_id in record.rule_line_refs
-        }
-
         data["findings"] = [f.model_dump() for f in final_findings]
         # Deterministic summary is ALWAYS built from post-threshold supported findings (CVS §8.2)
         data["summary"] = build_deterministic_summary(
@@ -861,11 +856,7 @@ class ExecuteReviewRun:
                     decision.model_dump(mode="json", exclude={"reason"}) for decision in decisions
                 ]
             },
-            rule_line_refs={
-                index: rule_lines_by_finding[id(finding)]
-                for index, finding in enumerate(final_findings)
-                if id(finding) in rule_lines_by_finding
-            },
+            verdicts=_finding_verdicts(record, supported, final_findings),
         )
 
     async def _checkpoint_candidates(
@@ -908,6 +899,30 @@ class ExecuteReviewRun:
         )
         if not saved:
             raise _CheckpointRejected
+
+
+def _finding_verdicts(
+    record: VerificationRecord,
+    supported: Sequence[CandidateFindingItem],
+    final_findings: Sequence[ReviewFinding | ReviewFindingV2],
+) -> dict[int, FindingVerdict]:
+    """The verifier's decision on each final finding, by the index of the finding."""
+    decisions = {decision.candidate_id: decision for decision in record.decisions}
+    # CONTRACT: the passes after the verifier keep the candidate's finding object.
+    verdicts = {
+        id(cand.finding): FindingVerdict(
+            decision.status,
+            tuple(decision.requirement_refs),
+            record.rule_line_refs.get(cand.candidate_id),
+        )
+        for cand in supported
+        if (decision := decisions.get(cand.candidate_id)) is not None
+    }
+    return {
+        index: verdicts[id(finding)]
+        for index, finding in enumerate(final_findings)
+        if id(finding) in verdicts
+    }
 
 
 def _prompt_sha256(context: ReviewContext) -> str:

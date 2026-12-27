@@ -30,6 +30,7 @@ from app.modules.reviews.application.reflection_pass import (
 from app.modules.reviews.application.review_output import (
     EvidenceRef,
     FindingPostProcessingInput,
+    FindingVerdict,
     ReviewFindingV2,
     RuleLineRef,
     VerifiedReviewOutput,
@@ -357,7 +358,10 @@ def _stored(
         {"findings": findings, "summary": SUMMARY},
         allowed_v2_rules=allowed_v2_rules,
         severity_threshold="all",
-        rule_line_refs=rule_line_refs,
+        verdicts={
+            index: FindingVerdict("supported", rule_lines=lines)
+            for index, lines in rule_line_refs.items()
+        },
     )
     assert asyncio.run(store.execute(RUN_ID, output)) is True
     assert reviews.processed is not None

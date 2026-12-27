@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from pydantic import TypeAdapter
 from sqlalchemy import ScalarSelect, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
@@ -32,6 +33,8 @@ from app.modules.workspaces.infrastructure.repository_access import repository_a
 
 # The predicate of ``uq_rules_simulations_one_active_per_user``, as ON CONFLICT infers it.
 _ACTIVE_INDEX_WHERE = text("status IN ('queued', 'running')")
+# A field a stored finding does not have yet takes its default.
+_FINDINGS = TypeAdapter(tuple[SimulationFinding, ...])
 
 
 def _spent(column: InstrumentedAttribute[Any]) -> ScalarSelect[Any]:
@@ -207,11 +210,7 @@ class SqlAlchemyRulesSimulationStore:
             error_code=row.error_code,
             created_at=row.created_at,
             finished_at=row.finished_at,
-            findings=(
-                None
-                if row.findings is None
-                else tuple(SimulationFinding(**finding) for finding in row.findings)
-            ),
+            findings=None if row.findings is None else _FINDINGS.validate_python(row.findings),
             stop_reason=row.stop_reason,
             usage=SimulationUsage(
                 tokens_in=int(row.tokens_in),

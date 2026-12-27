@@ -37,6 +37,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationRequest,
     RulesSimulationStatus,
     SimulationFinding,
+    SimulationRequirement,
     SimulationStopReason,
 )
 from tests.llm_fakes import completion
@@ -298,6 +299,23 @@ def pasted(
     rules_md: str = "",
 ) -> RulesSimulationRequest:
     return RulesSimulationRequest(VISIBLE_REPOSITORY_ID, mode, path, content, rules_md)
+
+
+# What ``pasted_finding(4, start_line=2, ...)`` becomes once the verifier supported it.
+STORED_FINDING = SimulationFinding(
+    path=PASTED_PATH,
+    line=4,
+    start_line=2,
+    severity="high",
+    category="security",
+    title="Problem on line 4",
+    body="The environment is printed.",
+    suggestion="pass",
+    confidence=0.9,
+    rule_name=".review/rules.md",
+    verification="supported",
+    requirement_refs=(SimulationRequirement(1, 1, check_id=None),),
+)
 
 
 def pasted_finding(line: int, **changes: Any) -> dict[str, Any]:

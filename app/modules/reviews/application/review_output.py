@@ -21,6 +21,7 @@ from app.modules.reviews.application.suggestion_validator import (
 from app.modules.reviews.application.verdict import SeverityThresholdValue
 
 if TYPE_CHECKING:
+    from app.modules.reviews.application.claim_verifier import VerificationStatus
     from app.modules.reviews.application.diff_map import DiffMap
     from app.modules.reviews.application.findings_post_processor import (
         ProcessedFinding,
@@ -408,6 +409,16 @@ class RuleLineRef:
     end_line: int
 
 
+@dataclass(frozen=True)
+class FindingVerdict:
+    """What the verifier decided on one finding, and the requirements it cited."""
+
+    status: VerificationStatus
+    requirement_refs: tuple[RequirementRef, ...] = ()
+    # The first cited lines of the rules file: what a GitHub comment links to (#465).
+    rule_lines: RuleLineRef | None = None
+
+
 class VerifiedReviewOutput(Mapping[str, object]):
     """Backend execution metadata; absent verification fields do not certify verification."""
 
@@ -421,7 +432,7 @@ class VerifiedReviewOutput(Mapping[str, object]):
         verify_request: dict[str, Any] | None = None,
         verify_response: dict[str, Any] | None = None,
         incomplete_paths: tuple[str, ...] = (),
-        rule_line_refs: Mapping[int, RuleLineRef] | None = None,
+        verdicts: Mapping[int, FindingVerdict] | None = None,
         change_summary: tuple[str, ...] = (),
         change_summary_error: str | None = None,
     ) -> None:
@@ -430,9 +441,9 @@ class VerifiedReviewOutput(Mapping[str, object]):
         # Kept beside the payload: neither is the review model's answer nor in findings_hash.
         self.change_summary = change_summary
         self.change_summary_error = change_summary_error
-        # Index in ``findings`` -> the rules lines its decision cites. Kept beside the payload:
-        # the model's answer contract must not let a model name them.
-        self.rule_line_refs: Mapping[int, RuleLineRef] = rule_line_refs or {}
+        # Index in ``findings`` -> the verifier's decision on it. Kept beside the payload: the
+        # model's answer contract must not let a model name them.
+        self.verdicts: Mapping[int, FindingVerdict] = verdicts or {}
         self._payload: dict[str, object] = dict(payload)
         self.dropped_findings = tuple(dropped_findings)
         self.severity_threshold = severity_threshold
@@ -440,6 +451,15 @@ class VerifiedReviewOutput(Mapping[str, object]):
         # The llm.verify run action (R13); plain dicts, None when the verifier was bypassed.
         self.verify_request = verify_request
         self.verify_response = verify_response
+
+    @property
+    def rule_line_refs(self) -> Mapping[int, RuleLineRef]:
+        """Index in ``findings`` -> the lines of the rules file its decision cites."""
+        return {
+            index: verdict.rule_lines
+            for index, verdict in self.verdicts.items()
+            if verdict.rule_lines is not None
+        }
 
     def __getitem__(self, key: str) -> object:
         return self._payload[key]
