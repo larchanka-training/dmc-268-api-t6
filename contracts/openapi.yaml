@@ -3777,8 +3777,12 @@ components:
     WorkspaceDailyBudget:
       type: object
       description: Daily UTC spend and automatic pause status for one accessible workspace.
-      required: [name, dailyBudgetUsd, spentTodayUsd, paused]
+      required: [id, name, dailyBudgetUsd, spentTodayUsd, paused]
       properties:
+        id:
+          type: string
+          format: uuid
+          description: Workspace id, the same value as `workspaces[].id` on `GET /api/auth/me`.
         name:
           type: string
         dailyBudgetUsd:

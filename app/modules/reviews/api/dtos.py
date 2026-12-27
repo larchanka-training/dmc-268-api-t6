@@ -265,6 +265,7 @@ class MetricsDayDto(ApiDto):
 
 
 class WorkspaceDailyBudgetDto(ApiDto):
+    id: UUID
     name: str
     daily_budget_usd: float
     spent_today_usd: float

@@ -836,12 +836,13 @@ def _contract_mismatches(
     return mismatches
 
 
-# The API already returns these fields (#455). ui main's Zod schema, and therefore the
+# The API already returns these fields (#455, #474). ui main's Zod schema, and therefore the
 # honest snapshot at UI_CONTRACT_COMMIT, does not. The mirror compares the rest. When a UI
 # commit adds the field, regenerate the snapshot and delete the name here.
 _API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
     "Repository": frozenset({"prDescriptionBadge"}),
     "RepositoryUpdate": frozenset({"prDescriptionBadge"}),
+    "WorkspaceDailyBudget": frozenset({"id"}),
 }
 
 
@@ -931,6 +932,15 @@ _KNOWN_UI_SNAPSHOT_DRIFT: dict[str, list[str]] = {
         "['id', 'installationId', 'name', 'role']"
     ],
 }
+
+
+def test_workspace_daily_budget_id_is_not_in_the_ui_snapshot_yet() -> None:
+    spec = _components()
+    zod = _generated_schemas()
+    snapshot_workspace = zod["metricsSummary"]["properties"]["workspaces"]["items"]["properties"]
+
+    assert "id" in spec["WorkspaceDailyBudget"]["properties"]
+    assert "id" not in snapshot_workspace
 
 
 def test_ui_zod_snapshot_covers_the_shared_dtos() -> None:
