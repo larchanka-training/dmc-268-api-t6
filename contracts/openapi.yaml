@@ -3230,6 +3230,7 @@ components:
         - finishedAt
         - findings
         - stopReason
+        - context
         - tokensIn
         - tokensOut
         - costUsd
@@ -3271,6 +3272,13 @@ components:
             `review-ignore` or the built-in exclusions, or the paste is over the size limit of a
             review.
           enum: [all_changes_ignored, diff_too_large, null]
+        context:
+          description: >-
+            Set only for a `succeeded` simulation whose code a model saw; null too for one
+            finished before this field was added.
+          oneOf:
+            - $ref: "#/components/schemas/RulesSimulationContext"
+            - type: "null"
         tokensIn:
           type: integer
           minimum: 0
@@ -3324,6 +3332,72 @@ components:
           type: [string, "null"]
           description: >-
             RULES_FORMAT_SPEC §8.2: `.review/rules.md`, `service-defaults:<ID>` or null.
+        verification:
+          type: [string, "null"]
+          description: >-
+            What the verifier said of the finding; null when it did not run, or for a
+            simulation finished before this field was added. A finding it did not support is
+            left out, as in a pull request, so today only `supported` is returned.
+          enum: [supported, contradicted, insufficient_context, null]
+        requirementRefs:
+          type: [array, "null"]
+          description: >-
+            The rules the verifier rested on, empty when it named none; null together with
+            `verification`.
+          items:
+            $ref: "#/components/schemas/RulesSimulationRequirement"
+      additionalProperties: false
+    RulesSimulationRequirement:
+      type: object
+      description: >-
+        Lines of the submitted `rulesMd`; with a `checkId`, a check of the service defaults, and
+        the lines are those of the defaults as the verifier was given them.
+      required: [startLine, endLine, checkId]
+      properties:
+        startLine:
+          type: integer
+          minimum: 1
+        endLine:
+          type: integer
+          minimum: 1
+        checkId:
+          type: [string, "null"]
+      additionalProperties: false
+    RulesSimulationContext:
+      type: object
+      description: What the review model was given of the pasted code.
+      required: [path, language, tokens, rules]
+      properties:
+        path:
+          type: string
+        language:
+          type: [string, "null"]
+          description: By the extension of `path`; null for a language the service does not parse.
+        tokens:
+          type: integer
+          minimum: 0
+          description: >-
+            Estimated size of the review prompt, after it was cut to the input budget. Not
+            `tokensIn`, which the provider counted over every call, the verifier's too.
+        rules:
+          type: array
+          description: The rules in the prompt; `.review/rules.md` is left out when `rulesMd` is empty.
+          items:
+            $ref: "#/components/schemas/RulesSimulationRules"
+      additionalProperties: false
+    RulesSimulationRules:
+      type: object
+      required: [source, checksum]
+      properties:
+        source:
+          type: string
+          enum: [.review/rules.md, service-defaults]
+        checksum:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: >-
+            SHA-256: of the submitted text for `.review/rules.md`, of the active rule set for
+            `service-defaults`.
       additionalProperties: false
     RulesSimulationConflict:
       type: object

@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from app.common.domain.run_enums import Engine, RunStatus
+from app.modules.reviews.application.claim_verifier import VerificationStatus
 from app.modules.reviews.application.finding_side import Side
 from app.modules.reviews.application.get_metrics_summary import MetricsRange
 from app.modules.reviews.application.review_output import Category, Effort, Severity
@@ -291,6 +292,12 @@ class RulesSimulationCreateDto(ApiDto):
     rules_md: str
 
 
+class RulesSimulationRequirementDto(ApiDto):
+    start_line: int
+    end_line: int
+    check_id: str | None
+
+
 class RulesSimulationFindingDto(ApiDto):
     path: str
     line: int
@@ -302,6 +309,20 @@ class RulesSimulationFindingDto(ApiDto):
     suggestion: str | None
     confidence: float
     rule_name: str | None
+    verification: VerificationStatus | None
+    requirement_refs: list[RulesSimulationRequirementDto] | None
+
+
+class RulesSimulationRulesDto(ApiDto):
+    source: str
+    checksum: str
+
+
+class RulesSimulationContextDto(ApiDto):
+    path: str
+    language: str | None
+    tokens: int
+    rules: list[RulesSimulationRulesDto]
 
 
 class RulesSimulationDto(ApiDto):
@@ -315,6 +336,7 @@ class RulesSimulationDto(ApiDto):
     finished_at: UtcDatetime | None
     findings: list[RulesSimulationFindingDto] | None
     stop_reason: SimulationStopReason | None
+    context: RulesSimulationContextDto | None
     tokens_in: int
     tokens_out: int
     cost_usd: float
