@@ -61,6 +61,7 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
 )
 from app.modules.reviews.application.prompt_budget import prompt_tokens, token_counter_for
 from app.modules.reviews.application.prompt_builder import (
+    ChangedFile,
     PullRequestMeta,
     RepoConventions,
     ReviewContext,
@@ -342,9 +343,7 @@ async def _simulation_context(
 ) -> SimulationContext:
     # Empty when not one line of the paste fitted the input budget.
     shown = sent.changed_files
-    facts = await _pasted_facts(request, parser)
-    # A line of the model's file is a line of the paste: only code pasted whole has facts.
-    last_line = max((line.number for file in shown for line in file.lines), default=0)
+    symbols, imports = _shown_names(await _pasted_facts(request, parser), shown)
     counter = token_counter_for(snapshot.execution_profile.counter_version)
     rules = [SimulationRules(_SERVICE_DEFAULTS, snapshot.defaults_checksum)]
     if snapshot.rules.raw_sha256 is not None:
@@ -354,17 +353,25 @@ async def _simulation_context(
         # Renders the prompt again: off the event loop, as the adapter does it.
         tokens=await asyncio.to_thread(prompt_tokens, sent, counter),
         rules=tuple(rules),
-        symbols=None
-        if facts is None
-        else _unique(
-            symbol.name
-            for symbol in facts.symbols
-            if symbol.enclosing is None and symbol.declaration_range.start_line <= last_line
-        ),
-        imports=None
-        if facts is None
-        else _unique(item.module for item in facts.imports if item.line <= last_line),
+        symbols=symbols,
+        imports=imports,
     )
+
+
+def _shown_names(
+    facts: AstFacts | None, shown: tuple[ChangedFile, ...]
+) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
+    """The top-level symbols and the imported modules of the lines the model was shown."""
+    if facts is None:
+        return None, None
+    # A line of the model's file is a line of the paste: only code pasted whole has facts.
+    last_line = max((line.number for file in shown for line in file.lines), default=0)
+    symbols = _unique(
+        symbol.name
+        for symbol in facts.symbols
+        if symbol.enclosing is None and symbol.declaration_range.start_line <= last_line
+    )
+    return symbols, _unique(item.module for item in facts.imports if item.line <= last_line)
 
 
 def _unique(names: Iterable[str | None]) -> tuple[str, ...]:
