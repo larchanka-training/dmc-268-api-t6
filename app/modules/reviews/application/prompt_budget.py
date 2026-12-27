@@ -197,8 +197,14 @@ class PreSendGuardError(ValueError):
 
 
 def policy_tokens(snapshot: PolicySnapshot, counter: TokenCounter) -> int:
-    """Measure the token count of rendered policy documents."""
-    return policy_document_tokens(snapshot.rules, snapshot.agents, counter)
+    """Measure the token count of rendered policy documents.
+
+    A v11 snapshot is counted after command lines are replaced, the same text the
+    prompt shows. ``policy_document_tokens`` stays the count of the stored documents.
+    """
+    return counter.count(PromptBuilder.render_policy_rules(snapshot)) + counter.count(
+        PromptBuilder.render_policy_agents(snapshot)
+    )
 
 
 def policy_document_tokens(

@@ -17,6 +17,10 @@ from app.modules.reviews.application.commit_prefix_limits import (
     MAX_COMMIT_MESSAGES,
 )
 from app.modules.reviews.application.context_provenance import SourceRole
+from app.modules.reviews.application.policy_commands import (
+    neutralize_policy_commands,
+    removes_policy_commands,
+)
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
 from app.modules.reviews.application.policy_snapshot import (
     CallManifest,
@@ -282,23 +286,41 @@ class PromptBuilder:
     @staticmethod
     def render_policy_rules(snapshot: PolicySnapshot) -> str:
         """Render the numbered repository-rules block, including absence and empty state."""
-        return PromptBuilder.render_rules_document(snapshot.rules)
+        return PromptBuilder.render_rules_document(
+            snapshot.rules,
+            neutralize_commands=_snapshot_removes_policy_commands(snapshot),
+        )
 
     @staticmethod
-    def render_rules_document(document: PolicyDocument) -> str:
+    def render_rules_document(
+        document: PolicyDocument, *, neutralize_commands: bool = False
+    ) -> str:
         """The repository-rules block of one document, as ``render_policy_rules`` renders it."""
-        return _render_policy_document(document, tag="repository_rules", block_id="policy-rules")
+        return _render_policy_document(
+            document,
+            tag="repository_rules",
+            block_id="policy-rules",
+            neutralize_commands=neutralize_commands,
+        )
 
     @staticmethod
     def render_policy_agents(snapshot: PolicySnapshot) -> str:
         """Render the numbered AGENTS.md block, including absence and empty state."""
-        return PromptBuilder.render_agents_document(snapshot.agents)
+        return PromptBuilder.render_agents_document(
+            snapshot.agents,
+            neutralize_commands=_snapshot_removes_policy_commands(snapshot),
+        )
 
     @staticmethod
-    def render_agents_document(document: PolicyDocument) -> str:
+    def render_agents_document(
+        document: PolicyDocument, *, neutralize_commands: bool = False
+    ) -> str:
         """The AGENTS.md block of one document, as ``render_policy_agents`` renders it."""
         return _render_policy_document(
-            document, tag="project_conventions_document", block_id="policy-agents"
+            document,
+            tag="project_conventions_document",
+            block_id="policy-agents",
+            neutralize_commands=neutralize_commands,
         )
 
     @staticmethod
@@ -611,15 +633,31 @@ class PromptBuilder:
         )
 
 
-def _render_policy_document(document: PolicyDocument, *, tag: str, block_id: str) -> str:
+def _snapshot_removes_policy_commands(snapshot: PolicySnapshot) -> bool:
+    bindings = snapshot.prompt_bindings
+    return removes_policy_commands(bindings.review_system_key, bindings.review_system_version)
+
+
+def _render_policy_document(
+    document: PolicyDocument,
+    *,
+    tag: str,
+    block_id: str,
+    neutralize_commands: bool = False,
+) -> str:
     attributes = f'block_id="{block_id}" path="{_attribute(document.path)}"'
     if not document.is_present:
         return f'<{tag} {attributes} status="absent" />'
-    if not (document.text or ""):
+    text = document.text or ""
+    if not text:
         return f'<{tag} {attributes} status="empty" />'
+    # The stored document stays; only the text shown to a v11 run is rewritten. The
+    # manifest hash is of the stored text, so evidence coordinates stay on the file's lines.
+    if neutralize_commands:
+        text = neutralize_policy_commands(text)
     lines = "\n".join(
         f'<line n="{index}">{_text(line)}</line>'
-        for index, line in enumerate(_split_policy_lines(document.text or ""), start=1)
+        for index, line in enumerate(_split_policy_lines(text), start=1)
     )
     return f"<{tag} {attributes}>\n{lines}\n</{tag}>"
 

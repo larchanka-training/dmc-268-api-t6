@@ -589,8 +589,8 @@ def test_historical_run_keeps_todays_pins_and_digest(env: Env) -> None:
         ),
         pytest.param(
             True,
-            "v10",
-            "c2015e2e8f35d8b213fd76253bf8664dfe1ad24aef6143b362c4c74c3504e47f",
+            "v11",
+            "fb1f06a7a694e23fdc4642206a2fa7011ad4aeb93bc7a0711f16174a1ccaafd8",
             id="full-seed",
         ),
     ],
