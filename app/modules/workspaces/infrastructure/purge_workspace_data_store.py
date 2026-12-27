@@ -230,6 +230,12 @@ async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list
             ),
         )
     )
+    await _anonymize_rules_and_conventions(session, repository_ids)
+
+
+async def _anonymize_rules_and_conventions(
+    session: AsyncSession, repository_ids: list[UUID]
+) -> None:
     await session.execute(
         update(RuleVersion)
         .where(RuleVersion.repository_id.in_(repository_ids))
