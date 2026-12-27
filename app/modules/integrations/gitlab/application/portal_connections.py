@@ -23,6 +23,7 @@ from app.modules.integrations.gitlab.application.manage_connection import (
 from app.modules.repositories.application.onboard_repository import DefaultRuleSet
 
 DEFAULT_GITLAB_ORIGIN = "https://gitlab.com"
+MIN_GITLAB_CONNECT_ACCESS_LEVEL = 20
 GITLAB_WEBHOOK_EVENTS: tuple[str, ...] = ("Merge Request Hook",)
 ConnectionStatus = Literal["awaiting_webhook", "active"]
 
@@ -108,6 +109,10 @@ class GitLabDiscoveryAccess(GitLabProjectAccess, Protocol):
     async def list_projects(
         self, *, origin: str, token: str, page: int = 1, per_page: int = 100
     ) -> DiscoveredGitLabProjectPage: ...
+
+    async def verify_project_membership(
+        self, *, origin: str, token: str, project_id: int
+    ) -> None: ...
 
 
 class GitLabPortalStore(Protocol):
@@ -211,6 +216,11 @@ class ManageGitLabPortalConnections:
     ) -> PortalConnectResult:
         _require_workspace_scope(scope, workspace_id)
         origin = self._origins.validate(DEFAULT_GITLAB_ORIGIN)
+        await self._projects.verify_project_membership(
+            origin=origin,
+            token=token,
+            project_id=project_id,
+        )
         installation_id = uuid4()
         webhook_secret = self._secret_factory()
         await self._manager.create(

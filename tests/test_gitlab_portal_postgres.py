@@ -57,8 +57,15 @@ _TOKEN = "synthetic-pg-integration-token-12345"
 
 
 class _StubProjects:
+    def __init__(self, *, denied_tokens: frozenset[str] = frozenset()) -> None:
+        self._denied_tokens = denied_tokens
+
     async def authenticate(self, *, origin: str, token: str) -> None:
         return None
+
+    async def verify_project_membership(self, *, origin: str, token: str, project_id: int) -> None:
+        if token in self._denied_tokens:
+            raise GitLabManagementError("project_access_denied")
 
     async def fetch_project(
         self, *, origin: str, token: str, project_id: int
@@ -151,6 +158,7 @@ def _make_service(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     hooks: GitLabProjectHookManager | None = None,
+    projects: _StubProjects | None = None,
 ) -> ManageGitLabPortalConnections:
     codec = CredentialCipherAdapter(CredentialCipher(active_key_id="k1", keys={"k1": b"k" * 32}))
     rules = load_default_rule_sets(Path(__file__).resolve().parents[1] / "review" / "rules")
@@ -159,7 +167,7 @@ def _make_service(
         management_uow_factory=uow_factory,
         portal_uow_factory=uow_factory,
         codec=codec,
-        projects=_StubProjects(),
+        projects=projects or _StubProjects(),
         origin_policy=GitLabOriginPolicy(frozenset({DEFAULT_GITLAB_ORIGIN})),
         rule_sets=rules,
         webhook_base_url="https://api.example.test",
@@ -375,5 +383,50 @@ async def test_gitlab_hook_id_persisted_and_cleared_in_postgres(
             ).one()
             assert cleared_hook_id is None
             assert revoked_at is not None
+    finally:
+        await async_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_portal_connect_denies_non_member_without_reserving_project(
+    portal_pg: tuple[str, str, UUID, UUID],
+) -> None:
+    database_url, schema, ws_a, ws_b = portal_pg
+    async_engine = create_async_engine(
+        database_url,
+        hide_parameters=True,
+        connect_args={"options": f"-csearch_path={schema}"},
+    )
+    sessions = async_sessionmaker(async_engine, expire_on_commit=False)
+    non_member_token = "synthetic-non-member-token-12345"
+    member_token = "synthetic-member-token-67890"
+    try:
+        service = _make_service(
+            sessions, projects=_StubProjects(denied_tokens=frozenset({non_member_token}))
+        )
+        scope_a = AuthScope(user_id=1, workspace_ids=(ws_a,))
+        scope_b = AuthScope(user_id=2, workspace_ids=(ws_b,))
+
+        with pytest.raises(GitLabManagementError) as exc:
+            await service.connect(
+                scope=scope_a, workspace_id=ws_a, token=non_member_token, project_id=404
+            )
+        assert exc.value.code == "project_access_denied"
+
+        async with sessions() as session:
+            for table in (
+                "provider_installations",
+                "gitlab_connections",
+                "gitlab_project_bindings",
+                "repositories",
+            ):
+                count = await session.scalar(text(f"SELECT count(*) FROM {table}"))
+                assert count == 0, table
+
+        connected = await service.connect(
+            scope=scope_b, workspace_id=ws_b, token=member_token, project_id=404
+        )
+        assert connected.project_id == 404
+        assert connected.status == "awaiting_webhook"
     finally:
         await async_engine.dispose()

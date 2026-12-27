@@ -73,15 +73,29 @@ class FakeCodec:
 
 
 class FakeProjects:
-    def __init__(self, *, fail_fetch: str | None = None, fail_auth: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail_fetch: str | None = None,
+        fail_auth: str | None = None,
+        fail_membership: str | None = None,
+    ) -> None:
         self.fail_fetch = fail_fetch
         self.fail_auth = fail_auth
+        self.fail_membership = fail_membership
         self.calls: list[str] = []
 
     async def authenticate(self, *, origin: str, token: str) -> None:
         self.calls.append("authenticate")
         if self.fail_auth:
             raise GitLabManagementError(self.fail_auth)
+
+    async def verify_project_membership(self, *, origin: str, token: str, project_id: int) -> None:
+        self.calls.append(f"member:{project_id}")
+        if self.fail_auth:
+            raise GitLabManagementError(self.fail_auth)
+        if self.fail_membership:
+            raise GitLabManagementError(self.fail_membership)
 
     async def fetch_project(
         self, *, origin: str, token: str, project_id: int

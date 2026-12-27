@@ -1,13 +1,14 @@
 """Authenticated GitLab GETs for onboarding, outside database transactions.
 
-Only /user, /projects/:id and /projects/:id/languages are read. Read access does
-not establish permission to publish; operators need an API-scoped token and an
-appropriate project role for later publication. Never probe by posting a discussion.
+Only /user, /projects/:id, /projects/:id/languages and /projects/:id/members/all/:user_id
+are read. Read access does not establish permission to publish; operators need an API-scoped
+token and an appropriate project role for later publication. Never probe by posting a discussion.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +20,7 @@ from app.modules.integrations.gitlab.application.manage_connection import (
     validate_project_snapshot,
 )
 from app.modules.integrations.gitlab.application.portal_connections import (
+    MIN_GITLAB_CONNECT_ACCESS_LEVEL,
     DiscoveredGitLabProject,
     DiscoveredGitLabProjectPage,
 )
@@ -34,13 +36,39 @@ class GitLabProjectDetails:
         self._origins = origin_policy
 
     async def authenticate(self, *, origin: str, token: str) -> None:
+        await self._authenticate_user_id(origin=origin, token=token)
+
+    async def _authenticate_user_id(self, *, origin: str, token: str) -> int:
         identity = await self._get(origin, token, "/user", "invalid_token")
-        if (
-            type(identity.get("id")) is not int
-            or identity["id"] <= 0
-            or identity.get("state") != "active"
-        ):
+        user_id = identity.get("id")
+        if type(user_id) is not int or user_id <= 0 or identity.get("state") != "active":
             raise GitLabManagementError("invalid_token")
+        return user_id
+
+    async def verify_project_membership(self, *, origin: str, token: str, project_id: int) -> None:
+        if type(project_id) is not int or not 0 < project_id <= 9223372036854775807:
+            raise GitLabManagementError("invalid_identity")
+        user_id = await self._authenticate_user_id(origin=origin, token=token)
+        member = await self._get(
+            origin,
+            token,
+            f"/projects/{project_id}/members/all/{user_id}",
+            "project_access_failed",
+            status_codes={
+                401: "invalid_token",
+                403: "project_access_denied",
+                404: "project_access_denied",
+                429: "provider_rate_limited",
+            },
+        )
+        member_id = member.get("id")
+        if member_id is not None and (type(member_id) is not int or member_id != user_id):
+            raise GitLabManagementError("project_access_failed")
+        access_level = member.get("access_level")
+        if type(access_level) is not int:
+            raise GitLabManagementError("project_access_failed")
+        if access_level < MIN_GITLAB_CONNECT_ACCESS_LEVEL:
+            raise GitLabManagementError("project_access_denied")
 
     async def fetch_project(
         self, *, origin: str, token: str, project_id: int
@@ -109,8 +137,23 @@ class GitLabProjectDetails:
                 projects.append(parsed)
         return DiscoveredGitLabProjectPage(tuple(projects), next_page)
 
-    async def _get(self, origin: str, token: str, path: str, invalid_code: str) -> dict[str, Any]:
-        body, _ = await self._request_json(origin, token, path, invalid_code, max_bytes=1048576)
+    async def _get(
+        self,
+        origin: str,
+        token: str,
+        path: str,
+        invalid_code: str,
+        *,
+        status_codes: Mapping[int, str] | None = None,
+    ) -> dict[str, Any]:
+        body, _ = await self._request_json(
+            origin,
+            token,
+            path,
+            invalid_code,
+            max_bytes=1048576,
+            status_codes=status_codes,
+        )
         if not isinstance(body, dict):
             raise GitLabManagementError(invalid_code)
         return body
@@ -139,6 +182,7 @@ class GitLabProjectDetails:
         invalid_code: str,
         *,
         max_bytes: int,
+        status_codes: Mapping[int, str] | None = None,
     ) -> tuple[Any, httpx.Headers]:
         self._origins.validate(origin)
         if (
@@ -154,12 +198,19 @@ class GitLabProjectDetails:
                 headers={"PRIVATE-TOKEN": token},
                 follow_redirects=False,
             ) as response:
-                if response.status_code in (401, 403):
-                    raise GitLabManagementError("invalid_token")
-                if response.status_code == 429:
-                    raise GitLabManagementError("provider_rate_limited")
-                if response.status_code != 200:
-                    raise GitLabManagementError("project_access_failed")
+                if status_codes is not None:
+                    mapped = status_codes.get(response.status_code)
+                    if mapped is not None:
+                        raise GitLabManagementError(mapped)
+                    if response.status_code != 200:
+                        raise GitLabManagementError("project_access_failed")
+                else:
+                    if response.status_code in (401, 403):
+                        raise GitLabManagementError("invalid_token")
+                    if response.status_code == 429:
+                        raise GitLabManagementError("provider_rate_limited")
+                    if response.status_code != 200:
+                        raise GitLabManagementError("project_access_failed")
                 headers = response.headers
                 body = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):

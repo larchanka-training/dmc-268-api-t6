@@ -225,7 +225,13 @@ review-worker при старте с `RuntimeError`, в тексте котор�
 29.10, #375). **Компромисс безопасности:** keyring с правом расшифровки доступен internet-facing
 `api` (и скрыт от логов); это тот же осознанный компромисс, что у `bitbucket.env` (раздел
 «Bitbucket Cloud (#333)» ниже), в отличие от GitHub App PEM (`app.env`), который остаётся только
-у workers. При подключении API также пытается автоматически создать
+у workers. Перед созданием подключения из портала API проверяет членство владельца токена в
+проекте через `GET /projects/:id/members/all/:user_id` (с учётом унаследованного членства в
+группе) и требует минимум роль **Reporter** (`access_level >= 20`). Токен не-участника или с
+ролью ниже Reporter отклоняется до записи в БД с HTTP `403` (`project_access_denied`); сбой
+проверки роли также не создаёт подключение (`429 provider_rate_limited`, остальные ошибки —
+`502 project_access_failed`). Роль ниже Maintainer (Reporter/Developer) допускается — для неё
+возвращается одноразовый `webhook.secret` для ручной настройки. При подключении API также пытается автоматически создать
 project webhook (`POST /projects/:id/hooks` с `token`, `merge_requests_events=true`,
 `push_events=false`, `enable_ssl_verification=true`): при успехе сохраняется `webhook_hook_id`,
 а `webhook.secret` в ответе не возвращается (`autoCreated: true`). При нехватке прав, `429`
