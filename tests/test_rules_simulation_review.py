@@ -16,10 +16,15 @@ import pytest
 from app.modules.reviews.application.ast_symbols import (
     AstFacts,
     AstFailureReason,
+    AstImport,
     AstLanguage,
+    AstSymbol,
+    ImportForm,
     ParseRequest,
     SuggestionValidationResult,
+    SymbolKind,
 )
+from app.modules.reviews.application.context_provenance import LineRange
 from app.modules.reviews.application.execute_review import ReviewReply
 from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
@@ -34,7 +39,6 @@ from app.modules.reviews.application.rules_simulation import (
     SimulationRequirement,
 )
 from app.modules.reviews.application.run_failures import RunFailure
-from app.modules.reviews.infrastructure.subprocess_source_parser import SubprocessSourceParser
 from tests.policy_snapshot_fakes import make_complete_execution_profile
 from tests.rules_simulation_fakes import (
     PASTED_PATH,
@@ -298,20 +302,36 @@ def test_the_context_is_the_one_cut_to_the_input_budget() -> None:
     assert context.tokens == 5 + 467
 
 
-DECLARING = """import os
-from app.db import session, engine
-import os
-
-LIMIT = 3
-
-
-class Order:
-    def add(self) -> None: ...
+def _symbol(name: str | None, line: int, enclosing: int | None = None) -> AstSymbol:
+    lines = LineRange(line, line)
+    return AstSymbol(
+        0, SymbolKind.FUNCTION, name, None, lines, (), (), enclosing, True, True, (), (), ()
+    )
 
 
-def load() -> None: ...
-"""
-PARSED = AstFacts(AstLanguage.PYTHON, "", (), (), (), None, False, False, (), ())
+# A file of 12 lines: two imports, one of them twice, and the declarations below them.
+PARSED = AstFacts(
+    language=AstLanguage.PYTHON,
+    profile_version="",
+    symbols=(
+        _symbol("LIMIT", 5),
+        _symbol("Order", 8),
+        _symbol("add", 9, enclosing=1),
+        _symbol(None, 10),
+        _symbol("load", 12),
+    ),
+    imports=(
+        AstImport("os", (), ImportForm.STATIC, 1),
+        AstImport("app.db", (), ImportForm.STATIC, 2),
+        AstImport("os", (), ImportForm.STATIC, 3),
+    ),
+    exports=(),
+    package_name=None,
+    build_constrained=False,
+    has_errors=False,
+    comments=(),
+    strings=(),
+)
 
 
 @pytest.mark.parametrize(
@@ -329,7 +349,8 @@ def test_the_context_names_what_the_shown_lines_declare_and_import(
 ) -> None:
     models = _CuttingModels([], shown_lines=shown_lines)
 
-    context = _review(models, content=DECLARING, parser=SubprocessSourceParser()).context
+    parser = RecordingSuggestionParser(facts=PARSED)
+    context = _review(models, content="x\n" * 12, parser=parser).context
 
     assert context is not None
     assert (context.symbols, context.imports) == (symbols, imports)
