@@ -24,7 +24,7 @@ from tests.portal_test_client import authenticated_test_client as TestClient
 
 CONTRACTS_PATH = Path(__file__).parent / "fixtures" / "ui_zod_contracts.json"
 RUN_ID = UUID("11111111-1111-4111-8111-111111111111")
-UI_CONTRACT_COMMIT = "c0d77d3f5a4941c78178763312e7aa15a588e927"
+UI_CONTRACT_COMMIT = "6323933266d4c9e5b11f33b5db986f7fe18c69c2"
 
 
 # Where a Run came from, as the shared RunSession contract must carry it (#112).
