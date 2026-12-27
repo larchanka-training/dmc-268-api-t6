@@ -254,12 +254,30 @@ async def _seed_repo_state(
             path="secret/module.py",
             content="SECRET_CODE = 1",
             rules_md="# Secret rule",
-            status=RulesSimulationStatus.QUEUED if ws_id == WS_A else RulesSimulationStatus.FAILED,
-            error_code=None if ws_id == WS_A else "internal_error",
+            status=RulesSimulationStatus.SUCCEEDED,
+            findings=[{"path": "secret/module.py", "line": 1, "body": "SECRET_QUOTE"}],
+            error_code=None,
             created_at=_NOW,
-            finished_at=None if ws_id == WS_A else _NOW,
+            finished_at=_NOW,
         )
     )
+    if ws_id == WS_A:
+        session.add(
+            RulesSimulation(
+                id=uuid4(),
+                repository_id=repo_id,
+                github_user_id=_USER_ID,
+                mode=RulesSimulationMode.CODE,
+                path="secret/failed.py",
+                content="SECRET_FAILED = 1",
+                rules_md="# Secret failed rule",
+                status=RulesSimulationStatus.FAILED,
+                findings=None,
+                error_code="internal_error",
+                created_at=_NOW,
+                finished_at=_NOW,
+            )
+        )
     session.add(
         AuthAgentToken(
             id=uuid4(),
@@ -553,18 +571,34 @@ async def _assert_full_outcome(
         run_b = await session.get(Run, RUN_B)
         assert run_b is not None and run_b.data_purged_at is None and run_b.base_ref == "main"
 
-        sim_a = await session.scalar(
-            select(RulesSimulation).where(RulesSimulation.repository_id == REPO_A)
+        sims_a = list(
+            await session.scalars(
+                select(RulesSimulation)
+                .where(RulesSimulation.repository_id == REPO_A)
+                .order_by(RulesSimulation.status)
+            )
         )
-        assert sim_a is not None and (sim_a.path, sim_a.content, sim_a.rules_md) == (
+        assert len(sims_a) == 2
+        by_status = {sim.status: sim for sim in sims_a}
+        sim_a_ok = by_status[RulesSimulationStatus.SUCCEEDED]
+        assert (sim_a_ok.path, sim_a_ok.content, sim_a_ok.rules_md, sim_a_ok.findings) == (
             "[DELETED]",
             "",
             "",
+            [],
+        )
+        sim_a_err = by_status[RulesSimulationStatus.FAILED]
+        assert (sim_a_err.path, sim_a_err.content, sim_a_err.rules_md, sim_a_err.findings) == (
+            "[DELETED]",
+            "",
+            "",
+            None,
         )
         sim_b = await session.scalar(
             select(RulesSimulation).where(RulesSimulation.repository_id == REPO_B)
         )
         assert sim_b is not None and sim_b.content == "SECRET_CODE = 1"
+        assert sim_b.findings == [{"path": "secret/module.py", "line": 1, "body": "SECRET_QUOTE"}]
 
         tok_a = await session.scalar(
             select(AuthAgentToken).where(AuthAgentToken.workspace_id == WS_A)

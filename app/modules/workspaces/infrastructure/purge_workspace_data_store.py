@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, delete, func, select, update
+from sqlalchemy import String, case, cast, delete, func, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
@@ -220,7 +220,15 @@ async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list
     await session.execute(
         update(RulesSimulation)
         .where(RulesSimulation.repository_id.in_(repository_ids))
-        .values(path="[DELETED]", content="", rules_md="")
+        .values(
+            path="[DELETED]",
+            content="",
+            rules_md="",
+            findings=case(
+                (RulesSimulation.findings.is_not(None), literal_column("'[]'::jsonb")),
+                else_=None,
+            ),
+        )
     )
     await session.execute(
         update(RuleVersion)
