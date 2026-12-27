@@ -30,6 +30,7 @@ from app.modules.repositories.infrastructure.models import (
     RuleVersion,
 )
 from app.modules.reviews.application.handle_review_run import TERMINAL_STATES
+from app.modules.reviews.application.rules_simulation import RulesSimulationStatus
 from app.modules.reviews.infrastructure.models import (
     CachedFileBlob,
     CodeChange,
@@ -192,10 +193,12 @@ async def _anonymize_workspace_entities(
             )
         )
     if repository_ids:
-        await _anonymize_repository_rows(session, repository_ids)
+        await _anonymize_repository_rows(session, repository_ids, now)
 
 
-async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list[UUID]) -> None:
+async def _anonymize_repository_rows(
+    session: AsyncSession, repository_ids: list[UUID], now: datetime
+) -> None:
     await session.execute(
         update(Repository)
         .where(Repository.id.in_(repository_ids))
@@ -217,6 +220,29 @@ async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list
             web_url="https://redacted.local",
         )
     )
+    await _anonymize_rules_simulations(session, repository_ids, now)
+    await _anonymize_rules_and_conventions(session, repository_ids)
+
+
+async def _anonymize_rules_simulations(
+    session: AsyncSession, repository_ids: list[UUID], now: datetime
+) -> None:
+    # Stop queued/running simulations before wiping inputs so a late worker succeed() cannot
+    # write client code quotes into findings after the workspace has already been purged.
+    await session.execute(
+        update(RulesSimulation)
+        .where(
+            RulesSimulation.repository_id.in_(repository_ids),
+            RulesSimulation.status.in_(
+                (RulesSimulationStatus.QUEUED, RulesSimulationStatus.RUNNING)
+            ),
+        )
+        .values(
+            status=RulesSimulationStatus.FAILED,
+            error_code="workspace_deleted",
+            finished_at=func.coalesce(RulesSimulation.finished_at, now),
+        )
+    )
     await session.execute(
         update(RulesSimulation)
         .where(RulesSimulation.repository_id.in_(repository_ids))
@@ -230,7 +256,6 @@ async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list
             ),
         )
     )
-    await _anonymize_rules_and_conventions(session, repository_ids)
 
 
 async def _anonymize_rules_and_conventions(

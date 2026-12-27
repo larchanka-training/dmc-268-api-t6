@@ -44,6 +44,7 @@ from app.modules.reviews.application.ast_symbols import SymbolKind
 from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationStatus,
+    SimulationFinding,
 )
 from app.modules.reviews.infrastructure.models import (
     CachedFileBlob,
@@ -61,6 +62,9 @@ from app.modules.reviews.infrastructure.models import (
     RunActionResponseBody,
     RunPolicyDocument,
     RunPolicySnapshot,
+)
+from app.modules.reviews.infrastructure.rules_simulation_jobs import (
+    SqlAlchemySimulationJobUnitOfWork,
 )
 from app.modules.workspaces.application.purge_workspace_data import (
     PurgeWorkspaceData,
@@ -770,6 +774,90 @@ def test_purge_waits_for_inflight_code_index_write_and_leaves_no_rows(portal_env
                     assert count == 0, model.__tablename__
         finally:
             await purge_engine.dispose()
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_purge_stops_inflight_rules_simulation_before_late_succeed(portal_env: Env) -> None:
+    async def run() -> None:
+        engine = portal_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        sim_id = uuid4()
+        try:
+            async with factory.begin() as session:
+                await session.execute(
+                    update(Workspace)
+                    .where(Workspace.id == WS_A)
+                    .values(status=WorkspaceStatus.DELETED, deleted_at=_NOW - timedelta(minutes=5))
+                )
+                await session.execute(
+                    update(Run)
+                    .where(Run.id == RUN_ATTEMPTED)
+                    .values(state=RunState.CANCELLED, finished_at=_NOW)
+                )
+                session.add(
+                    RulesSimulation(
+                        id=sim_id,
+                        repository_id=REPO_A,
+                        github_user_id=_USER_ID,
+                        mode=RulesSimulationMode.CODE,
+                        path="secret/inflight.py",
+                        content="SECRET_INFLIGHT = 1",
+                        rules_md="# Secret inflight rule",
+                        status=RulesSimulationStatus.QUEUED,
+                        created_at=_NOW,
+                    )
+                )
+
+            async with SqlAlchemySimulationJobUnitOfWork(factory) as jobs:
+                claimed = await jobs.simulations.claim(sim_id)
+                assert claimed is not None
+                await jobs.commit()
+
+            use_case = PurgeWorkspaceData(
+                lambda: SqlAlchemyPurgeWorkspaceDataUnitOfWork(factory),
+                clock=lambda: _NOW,
+            )
+            result = await use_case.execute(WS_A)
+            assert result is not None and not result.already_purged
+
+            async with SqlAlchemySimulationJobUnitOfWork(factory) as jobs:
+                written = await jobs.simulations.succeed(
+                    sim_id,
+                    (
+                        SimulationFinding(
+                            path="secret/inflight.py",
+                            line=1,
+                            start_line=None,
+                            severity="high",
+                            category="security",
+                            title="Leaked quote",
+                            body="SECRET_INFLIGHT",
+                            suggestion="fix",
+                            confidence=0.9,
+                            rule_name=".review/rules.md",
+                        ),
+                    ),
+                    None,
+                    now=_NOW,
+                )
+                await jobs.commit()
+            assert written is False
+
+            async with factory() as session:
+                sim = await session.get(RulesSimulation, sim_id)
+                assert sim is not None
+                assert sim.status is RulesSimulationStatus.FAILED
+                assert sim.error_code == "workspace_deleted"
+                assert sim.finished_at == _NOW
+                assert (sim.path, sim.content, sim.rules_md, sim.findings) == (
+                    "[DELETED]",
+                    "",
+                    "",
+                    None,
+                )
+        finally:
             await engine.dispose()
 
     asyncio.run(run())
