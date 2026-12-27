@@ -198,19 +198,7 @@ class GitLabProjectDetails:
                 headers={"PRIVATE-TOKEN": token},
                 follow_redirects=False,
             ) as response:
-                if status_codes is not None:
-                    mapped = status_codes.get(response.status_code)
-                    if mapped is not None:
-                        raise GitLabManagementError(mapped)
-                    if response.status_code != 200:
-                        raise GitLabManagementError("project_access_failed")
-                else:
-                    if response.status_code in (401, 403):
-                        raise GitLabManagementError("invalid_token")
-                    if response.status_code == 429:
-                        raise GitLabManagementError("provider_rate_limited")
-                    if response.status_code != 200:
-                        raise GitLabManagementError("project_access_failed")
+                _raise_for_status(response.status_code, status_codes)
                 headers = response.headers
                 body = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):
@@ -223,6 +211,20 @@ class GitLabProjectDetails:
             return json.loads(body, parse_float=Decimal), headers
         except (ValueError, UnicodeError):
             raise GitLabManagementError(invalid_code) from None
+
+
+def _raise_for_status(status_code: int, status_codes: Mapping[int, str] | None) -> None:
+    if status_code == 200:
+        return
+    codes = status_codes or _DEFAULT_STATUS_CODES
+    raise GitLabManagementError(codes.get(status_code, "project_access_failed"))
+
+
+_DEFAULT_STATUS_CODES: dict[int, str] = {
+    401: "invalid_token",
+    403: "invalid_token",
+    429: "provider_rate_limited",
+}
 
 
 def _parse_discovered_project(item: Any) -> DiscoveredGitLabProject | None:
