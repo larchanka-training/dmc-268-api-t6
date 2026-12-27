@@ -76,6 +76,20 @@ class SkippedRunTriggerHandler(Protocol):
     async def on_pr_edited(self, event: PullRequestEvent) -> RunTriggerOutcome | None: ...
 
 
+def _triggered_by_for_target(
+    event: PullRequestEvent, target: ProjectedPullRequestTarget
+) -> str | None | UnsetType:
+    """Only attribute the event sender when the event matches the current target head."""
+    return event.sender_login if event.head_sha == target.head_sha else UNSET
+
+
+def _reenter_triggered_by(
+    event: PullRequestEvent, target: ProjectedPullRequestTarget
+) -> str | None:
+    """Same head guard for ``reenter_skipped``, which takes ``str | None``."""
+    return event.sender_login if event.head_sha == target.head_sha else None
+
+
 class TriggerFromDelivery:
     """Re-evaluate eligibility and return log detail with retry intent for the delivery log."""
 
@@ -93,6 +107,7 @@ class TriggerFromDelivery:
             target = await uow.targets.for_pr(event)
         if target is None:
             return RunTriggerOutcome(_NO_OPEN_PULL_REQUEST)
+        triggered_by = _triggered_by_for_target(event, target)
         if event.action in {"reopened", "labeled"} and isinstance(
             self._enqueuer, SkippedRunReenterer
         ):
@@ -100,7 +115,7 @@ class TriggerFromDelivery:
                 target.code_change_id,
                 target.head_sha,
                 expected_installation_external_id=event.installation_external_id,
-                triggered_by=event.sender_login,
+                triggered_by=_reenter_triggered_by(event, target),
             )
             if reentered is not None:
                 return RunTriggerOutcome(
@@ -111,7 +126,7 @@ class TriggerFromDelivery:
             target.code_change_id,
             target.head_sha,
             event.installation_external_id,
-            triggered_by=event.sender_login,
+            triggered_by=triggered_by,
         )
 
     async def on_pr_edited(self, event: PullRequestEvent) -> RunTriggerOutcome | None:
@@ -125,7 +140,7 @@ class TriggerFromDelivery:
             target.code_change_id,
             target.head_sha,
             expected_installation_external_id=event.installation_external_id,
-            triggered_by=event.sender_login,
+            triggered_by=_reenter_triggered_by(event, target),
         )
         if reentered is None:
             return None

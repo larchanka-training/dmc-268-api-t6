@@ -231,6 +231,20 @@ def test_workspace_pause_matches_worker_guard_boundary(
     assert guard_result == (("skipped", "budget_paused", None) if expected_paused else None)
 
 
+def test_summary_enums_match_shared_enums() -> None:
+    from app.common.infrastructure.db.enums import FindingCategory, RunState
+    from app.modules.reviews.application.get_metrics_summary import (
+        _CATEGORIES,
+        _STATUSES,
+        _TERMINAL,
+    )
+    from app.modules.reviews.application.handle_review_run import TERMINAL_STATES
+
+    assert tuple(status.value for status in RunState) == _STATUSES
+    assert tuple(category.value for category in FindingCategory) == _CATEGORIES
+    assert _TERMINAL == TERMINAL_STATES
+
+
 def _read(**overrides: object) -> MetricsRead:
     read = MetricsRead(
         status_counts={},

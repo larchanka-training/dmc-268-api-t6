@@ -672,6 +672,59 @@ def test_qualifying_delivery_passes_the_sender_and_ci_does_not() -> None:
     assert recorded == ["octocat", "dependabot[bot]", "labeler", None, UNSET]
 
 
+def test_pr_trigger_ignores_sender_for_stale_head_event() -> None:
+    stale_head = "f" * 40
+    recorded: list[tuple[str, str | None | UnsetType]] = []
+
+    class Enqueuer:
+        async def execute(
+            self,
+            code_change_id: UUID,
+            expected_head_sha: str,
+            *,
+            expected_installation_external_id: int | None = None,
+            triggered_by: str | None | UnsetType = UNSET,
+        ) -> EnqueueResult:
+            recorded.append(("execute", triggered_by))
+            return EnqueueResult(EnqueueStatus.ENQUEUED)
+
+        async def reenter_skipped(
+            self,
+            code_change_id: UUID,
+            expected_head_sha: str,
+            *,
+            expected_installation_external_id: int,
+            triggered_by: str | None | UnsetType = UNSET,
+        ) -> EnqueueResult | None:
+            recorded.append(("reenter", triggered_by))
+            return None
+
+    trigger = TriggerFromDelivery(uow_factory=targets_uow(OutcomeTargets()), enqueuer=Enqueuer())
+
+    asyncio.run(
+        trigger.on_pr(
+            replace(_outcome_event("reopened"), head_sha=stale_head, sender_login="old-author")
+        )
+    )
+    asyncio.run(
+        trigger.on_pr_edited(
+            replace(_outcome_event("edited"), head_sha=stale_head, sender_login="old-editor")
+        )
+    )
+    asyncio.run(
+        trigger.on_pr(
+            replace(_outcome_event("synchronize"), head_sha=_HEAD, sender_login="current-author")
+        )
+    )
+
+    assert recorded == [
+        ("reenter", None),
+        ("execute", UNSET),
+        ("reenter", None),
+        ("execute", "current-author"),
+    ]
+
+
 def test_delivery_forwards_the_named_actor_into_the_run_store() -> None:
     class Targets:
         async def for_pr(self, event: PullRequestEvent) -> ProjectedPullRequestTarget:
