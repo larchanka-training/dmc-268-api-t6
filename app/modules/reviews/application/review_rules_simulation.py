@@ -9,12 +9,13 @@ run would pin.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from app.modules.reviews.application.ast_symbols import SuggestionParser
+from app.modules.reviews.application.ast_symbols import SuggestionParser, language_for_path
 from app.modules.reviews.application.claim_verifier import ClaimSyntaxInspector
 from app.modules.reviews.application.conventions import CachedConventions, GeneratedConventions
 from app.modules.reviews.application.coverage_model import RunCoverage
@@ -23,6 +24,7 @@ from app.modules.reviews.application.execute_review import (
     PullRequestMetaSource,
     ReviewModel,
     ReviewPromptInput,
+    ReviewReply,
 )
 from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
 from app.modules.reviews.application.get_run_diff import (
@@ -50,9 +52,11 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     RunPolicyPins,
     build_policy_snapshot,
 )
+from app.modules.reviews.application.prompt_budget import prompt_tokens, token_counter_for
 from app.modules.reviews.application.prompt_builder import (
     PullRequestMeta,
     RepoConventions,
+    ReviewContext,
     ReviewRule,
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass
@@ -76,8 +80,10 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationMode,
     RulesSimulationRequest,
+    SimulationContext,
     SimulationFinding,
     SimulationRequirement,
+    SimulationRules,
     SimulationStopReason,
     simulation_call_context,
 )
@@ -89,6 +95,7 @@ from app.modules.reviews.application.vcs_diff import is_generated_path
 
 # What the prompt says instead of the author, title and branches of a pull request.
 _PLAYGROUND = "rules playground"
+_SERVICE_DEFAULTS = "service-defaults"
 
 
 @dataclass(frozen=True)
@@ -138,6 +145,7 @@ class SimulationReview:
     findings: tuple[SimulationFinding, ...]
     coverage: RunCoverage
     stop_reason: SimulationStopReason | None = None
+    context: SimulationContext | None = None
 
 
 class ReviewRulesSimulation:
@@ -191,17 +199,20 @@ class ReviewRulesSimulation:
         model, reflection_pass = self._models(
             simulation_call_context(simulation, pins.workspace_id), source
         )
+        recorded = _RecordedModel(model)
         await ExecuteReviewRun(
             source,
             source,
-            model,
+            recorded,
             result,
             reflection_pass=reflection_pass,
             claim_syntax=self._claim_syntax,
         ).execute(simulation.id)
-        if result.review is None:
+        if result.review is None or recorded.sent is None:
             raise RunFailure("internal_error", "the review of the simulation has no result")
-        return result.review
+        return replace(
+            result.review, context=await _simulation_context(recorded.sent, snapshot, request.path)
+        )
 
     def _policy(
         self, simulation: RulesSimulation, request: RulesSimulationRequest, pins: SimulationPins
@@ -288,6 +299,40 @@ class _PastedReviewInput:
             head_sha=self._change.diff_map.head_sha,
             diff_old_sha=self._change.diff_map.diff_old_sha,
         )
+
+
+class _RecordedModel:
+    """The reviewer of a simulation, and the context its model was given."""
+
+    def __init__(self, model: ReviewModel) -> None:
+        self.sent: ReviewContext | None = None
+        self._model = model
+
+    async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta | None:
+        return await self._model.get_pull_request_meta(run_id)
+
+    async def draft_review(
+        self, *, context: ReviewContext
+    ) -> Mapping[str, object] | str | bytes | ReviewReply:
+        reply = await self._model.draft_review(context=context)
+        # The adapter cuts the context to the input budget of its model and says so in its reply.
+        self.sent = reply.context if isinstance(reply, ReviewReply) else context
+        return reply
+
+
+async def _simulation_context(
+    sent: ReviewContext, snapshot: PolicySnapshot, path: str
+) -> SimulationContext:
+    counter = token_counter_for(snapshot.execution_profile.counter_version)
+    rules = [SimulationRules(_SERVICE_DEFAULTS, snapshot.defaults_checksum)]
+    if snapshot.rules.raw_sha256 is not None:
+        rules.insert(0, SimulationRules(RULES_DOCUMENT_PATH, snapshot.rules.raw_sha256))
+    return SimulationContext(
+        language=language_for_path(path),
+        # Renders the prompt again: off the event loop, as the adapter does it.
+        tokens=await asyncio.to_thread(prompt_tokens, sent, counter),
+        rules=tuple(rules),
+    )
 
 
 class _SimulationResult:

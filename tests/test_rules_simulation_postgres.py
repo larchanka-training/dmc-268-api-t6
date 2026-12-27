@@ -430,8 +430,15 @@ def test_a_simulation_reads_with_the_spend_of_its_own_calls(
             "status = 'succeeded', finished_at = now(), findings = '[]', stop_reason = 'other'",
             "ck_rules_simulations_stop_reason",
         ),
+        ("context = '{}'", "ck_rules_simulations_context"),
     ],
-    ids=["succeeded-without", "result-while-queued", "reason-while-queued", "unknown-reason"],
+    ids=[
+        "succeeded-without",
+        "result-while-queued",
+        "reason-while-queued",
+        "unknown-reason",
+        "context-while-queued",
+    ],
 )
 def test_only_a_succeeded_simulation_holds_a_result(
     portal_env: Env, changes: str, constraint: str

@@ -25,6 +25,7 @@ from app.modules.reviews.application.rules_simulation import (
 )
 from app.modules.reviews.application.run_failures import RunFailure
 from tests.rules_simulation_fakes import (
+    STORED_CONTEXT,
     STORED_FINDING,
     FakeSimulationJobs,
     SimulationJob,
@@ -65,7 +66,12 @@ def _answering(
     *findings: SimulationFinding, stop_reason: SimulationStopReason | None = None
 ) -> Review:
     async def review(*_: object) -> SimulationReview:
-        return SimulationReview(findings, RunCoverage(CoverageStatus.COMPLETE, 1), stop_reason)
+        return SimulationReview(
+            findings,
+            RunCoverage(CoverageStatus.COMPLETE, 1),
+            stop_reason,
+            None if stop_reason else STORED_CONTEXT,
+        )
 
     return review
 
@@ -102,6 +108,7 @@ def test_a_queued_simulation_is_reviewed_and_keeps_its_findings() -> None:
         status=RulesSimulationStatus.SUCCEEDED,
         finished_at=NOW,
         findings=(STORED_FINDING, second),
+        context=STORED_CONTEXT,
     )
     assert reviewer.requests == [jobs.job.request]
 

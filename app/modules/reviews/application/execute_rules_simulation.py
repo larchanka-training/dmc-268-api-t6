@@ -25,8 +25,6 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationRequest,
     RulesSimulationStatus,
-    SimulationFinding,
-    SimulationStopReason,
 )
 from app.modules.reviews.application.run_failures import classify_failure
 
@@ -52,8 +50,7 @@ class SimulationJobStore(Protocol):
     async def succeed(
         self,
         simulation_id: UUID,
-        findings: tuple[SimulationFinding, ...],
-        stop_reason: SimulationStopReason | None,
+        review: SimulationReview,
         *,
         now: datetime,
     ) -> bool:
@@ -131,12 +128,7 @@ class ExecuteRulesSimulation:
         self, simulation_id: UUID, review: SimulationReview
     ) -> RulesSimulationStatus | None:
         async with self._uow_factory() as uow:
-            stored = await uow.simulations.succeed(
-                simulation_id,
-                review.findings,
-                review.stop_reason,
-                now=self._now(),
-            )
+            stored = await uow.simulations.succeed(simulation_id, review, now=self._now())
             await uow.commit()
         return RulesSimulationStatus.SUCCEEDED if stored else None
 

@@ -18,7 +18,11 @@ from app.modules.reviews.application.ast_symbols import (
     SuggestionValidationRequest,
     SuggestionValidationResult,
 )
-from app.modules.reviews.application.execute_review import PullRequestMetaSource, ReviewModel
+from app.modules.reviews.application.execute_review import (
+    PullRequestMetaSource,
+    ReviewModel,
+    ReviewReply,
+)
 from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.prompt_builder import (
     DEFAULT_BACKEND_V1_CHECKSUM,
@@ -28,7 +32,10 @@ from app.modules.reviews.application.prompt_builder import (
     file_block_id,
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass, VerifierReply
-from app.modules.reviews.application.review_rules_simulation import SimulationPins
+from app.modules.reviews.application.review_rules_simulation import (
+    SimulationPins,
+    SimulationReview,
+)
 from app.modules.reviews.application.rules_simulation import (
     ACTIVE_SIMULATION_STATUSES,
     DEADLINE_EXCEEDED,
@@ -36,9 +43,10 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationContext,
     SimulationFinding,
     SimulationRequirement,
-    SimulationStopReason,
+    SimulationRules,
 )
 from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_complete_prompt_bindings
@@ -232,8 +240,7 @@ class FakeSimulationJobs:
     async def succeed(
         self,
         simulation_id: UUID,
-        findings: tuple[SimulationFinding, ...],
-        stop_reason: SimulationStopReason | None,
+        review: SimulationReview,
         *,
         now: datetime,
     ) -> bool:
@@ -244,8 +251,9 @@ class FakeSimulationJobs:
             simulation_id,
             RulesSimulationStatus.RUNNING,
             status=RulesSimulationStatus.SUCCEEDED,
-            findings=findings,
-            stop_reason=stop_reason,
+            findings=review.findings,
+            stop_reason=review.stop_reason,
+            context=review.context,
             finished_at=now,
         )
         return job is not None
@@ -318,6 +326,16 @@ STORED_FINDING = SimulationFinding(
 )
 
 
+STORED_CONTEXT = SimulationContext(
+    language="python",
+    tokens=1240,
+    rules=(
+        SimulationRules(".review/rules.md", "a" * 64),
+        SimulationRules("service-defaults", "b" * 64),
+    ),
+)
+
+
 def pasted_finding(line: int, **changes: Any) -> dict[str, Any]:
     """A review answer on the pasted file that cites the lines it is about."""
     finding: dict[str, Any] = {
@@ -362,7 +380,7 @@ class FakeSimulationModels:
     async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta | None:
         return await self._meta.get_pull_request_meta(run_id)
 
-    async def draft_review(self, *, context: ReviewContext) -> dict[str, Any]:
+    async def draft_review(self, *, context: ReviewContext) -> dict[str, Any] | ReviewReply:
         self.contexts.append(context)
         if isinstance(self.answer, Exception):
             raise self.answer

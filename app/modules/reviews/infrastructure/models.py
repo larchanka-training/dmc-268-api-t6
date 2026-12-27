@@ -629,6 +629,9 @@ class RulesSimulation(Base):
             name="ck_rules_simulations_stop_reason",
         ),
         CheckConstraint(
+            "context IS NULL OR status = 'succeeded'", name="ck_rules_simulations_context"
+        ),
+        CheckConstraint(
             "octet_length(content) <= 65536 AND octet_length(rules_md) <= 65536",
             name="ck_rules_simulations_input_size",
         ),
@@ -665,3 +668,5 @@ class RulesSimulation(Base):
     # The fields of ``SimulationFinding``; the spend is the sum of ``usage_events``.
     findings: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
     stop_reason: Mapped[str | None] = mapped_column(String(32))
+    # The fields of ``SimulationContext``; it may name symbols of the pasted code.
+    context: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))

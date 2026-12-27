@@ -6,14 +6,19 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 from app.modules.reviews.application.ast_symbols import SuggestionValidationResult
+from app.modules.reviews.application.execute_review import ReviewReply
 from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
-from app.modules.reviews.application.prompt_builder import PromptBuilder
+from app.modules.reviews.application.prompt_budget import token_counter_for
+from app.modules.reviews.application.prompt_builder import PromptBuilder, ReviewContext
 from app.modules.reviews.application.review_rules_simulation import (
     ReviewRulesSimulation,
     SimulationReview,
@@ -39,6 +44,24 @@ RULES = "# Rules\n\nNever print secrets.\n"
 CODE = "import os\n\n\ndef run() -> None:\n    print(os.environ)\n"
 # Shaped as an identifier: some audits lift identifiers out of a finding.
 SECRET = "sk_sandbox_SECRET_4f1c"
+
+
+@dataclass
+class _CuttingModels(FakeSimulationModels):
+    """A review adapter that shows its model the first lines of the file only."""
+
+    shown_lines: int = 0
+    sent: list[ReviewContext] = field(default_factory=list)
+
+    async def draft_review(self, *, context: ReviewContext) -> ReviewReply:
+        self.contexts.append(context)
+        [file] = context.changed_files
+        cut = dataclasses.replace(
+            file, lines=file.lines[: self.shown_lines], total_lines=len(file.lines)
+        )
+        self.sent.append(dataclasses.replace(context, changed_files=(cut,)))
+        manifest = PromptBuilder().build_manifest(self.sent[-1], call_id=uuid4(), stage="review")
+        return ReviewReply(self._review(), self.sent[-1], manifest)
 
 
 def _review(
@@ -210,8 +233,50 @@ def test_a_paste_a_run_would_not_show_reaches_no_model(
 
     review = _review(models, **changes)
 
-    assert (review.findings, review.stop_reason) == ((), reason)
+    assert (review.findings, review.stop_reason, review.context) == ((), reason, None)
     assert (models.contexts, models.verifier_prompts) == ([], [])
+
+
+def _prompt_tokens(context: ReviewContext) -> int:
+    assert context.policy_snapshot is not None
+    counter = token_counter_for(context.policy_snapshot.execution_profile.counter_version)
+    prompt = PromptBuilder().build_prompt(context)
+    return counter.count(prompt.system) + counter.count(prompt.user)
+
+
+@pytest.mark.parametrize(
+    ("changes", "language", "file_rules"),
+    [
+        ({"rules_md": RULES}, "python", [(".review/rules.md", sha256(RULES.encode()).hexdigest())]),
+        ({"path": "web/app.tsx"}, "tsx", []),
+        ({"path": "notes.txt"}, None, []),
+    ],
+    ids=["with-rules", "defaults-only", "unknown-language"],
+)
+def test_the_context_says_what_the_review_prompt_was_made_of(
+    changes: dict[str, Any], language: str | None, file_rules: list[tuple[str, str]]
+) -> None:
+    models = FakeSimulationModels([])
+
+    context = _review(models, **changes).context
+
+    assert context is not None
+    assert context.language == language
+    assert context.tokens == _prompt_tokens(models.contexts[0])
+    assert [(item.source, item.checksum) for item in context.rules] == [
+        *file_rules,
+        ("service-defaults", SIMULATION_PINS.defaults_checksum),
+    ]
+
+
+def test_the_context_is_the_one_cut_to_the_input_budget() -> None:
+    models = _CuttingModels([], shown_lines=2)
+
+    context = _review(models, content="x = 1\n" * 400).context
+
+    assert context is not None
+    [given], [sent] = models.contexts, models.sent
+    assert context.tokens == _prompt_tokens(sent) < _prompt_tokens(given)
 
 
 def test_a_paste_of_3000_changed_lines_is_still_reviewed() -> None:

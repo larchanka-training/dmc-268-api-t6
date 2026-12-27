@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -41,10 +42,12 @@ from app.modules.repositories.infrastructure.models import (
 )
 from app.modules.reviews.application.ast_resolution import ImportResolution
 from app.modules.reviews.application.ast_symbols import SymbolKind
+from app.modules.reviews.application.coverage_model import RunCoverage
+from app.modules.reviews.application.coverage_schema import CoverageStatus
+from app.modules.reviews.application.review_rules_simulation import SimulationReview
 from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationStatus,
-    SimulationFinding,
 )
 from app.modules.reviews.infrastructure.models import (
     CachedFileBlob,
@@ -96,6 +99,7 @@ from tests.portal_postgres import (
     WS_B,
     Env,
 )
+from tests.rules_simulation_fakes import STORED_CONTEXT, STORED_FINDING
 
 _USER_ID = 42
 
@@ -825,21 +829,11 @@ def test_purge_stops_inflight_rules_simulation_before_late_succeed(portal_env: E
             async with SqlAlchemySimulationJobUnitOfWork(factory) as jobs:
                 written = await jobs.simulations.succeed(
                     sim_id,
-                    (
-                        SimulationFinding(
-                            path="secret/inflight.py",
-                            line=1,
-                            start_line=None,
-                            severity="high",
-                            category="security",
-                            title="Leaked quote",
-                            body="SECRET_INFLIGHT",
-                            suggestion="fix",
-                            confidence=0.9,
-                            rule_name=".review/rules.md",
-                        ),
+                    SimulationReview(
+                        (dataclasses.replace(STORED_FINDING, body="SECRET_INFLIGHT"),),
+                        RunCoverage(CoverageStatus.COMPLETE, 1),
+                        context=STORED_CONTEXT,
                     ),
-                    None,
                     now=_NOW,
                 )
                 await jobs.commit()

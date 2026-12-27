@@ -16,12 +16,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
+from app.modules.reviews.application.review_rules_simulation import SimulationReview
 from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationRequest,
     RulesSimulationStatus,
-    SimulationFinding,
-    SimulationStopReason,
 )
 from app.modules.reviews.infrastructure.models import RulesSimulation as RulesSimulationRow
 from app.modules.reviews.infrastructure.rules_simulation_store import RulesSimulationStoreError
@@ -77,8 +76,7 @@ class SqlAlchemySimulationJobStore:
     async def succeed(
         self,
         simulation_id: UUID,
-        findings: tuple[SimulationFinding, ...],
-        stop_reason: SimulationStopReason | None,
+        review: SimulationReview,
         *,
         now: datetime,
     ) -> bool:
@@ -86,8 +84,9 @@ class SqlAlchemySimulationJobStore:
             return await self._finish(
                 simulation_id,
                 status=RulesSimulationStatus.SUCCEEDED,
-                findings=[asdict(finding) for finding in findings],
-                stop_reason=stop_reason,
+                findings=[asdict(finding) for finding in review.findings],
+                stop_reason=review.stop_reason,
+                context=None if review.context is None else asdict(review.context),
                 finished_at=now,
             )
         except DBAPIError:

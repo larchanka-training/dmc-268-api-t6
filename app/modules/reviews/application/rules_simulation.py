@@ -102,6 +102,27 @@ class SimulationFinding:
 
 
 @dataclass(frozen=True)
+class SimulationRules:
+    """Rules the review prompt held: ``.review/rules.md`` or ``service-defaults``."""
+
+    source: str
+    # Of the raw bytes for the file, as ``rules-status`` has it; of the rule set for defaults.
+    checksum: str
+
+
+@dataclass(frozen=True)
+class SimulationContext:
+    """What the review model was given of the paste.
+
+    ``tokens`` is the size of its prompt; the spend also has the verifier and repeated calls.
+    """
+
+    language: str | None
+    tokens: int
+    rules: tuple[SimulationRules, ...]
+
+
+@dataclass(frozen=True)
 class SimulationUsage:
     """What the model calls of a simulation took so far, whatever its status."""
 
@@ -115,7 +136,8 @@ class RulesSimulation:
     """What the caller reads back; the pasted code and rules are not part of it.
 
     ``findings`` is ``None`` until the simulation has succeeded; empty with a ``stop_reason``
-    means that no model saw the code, not that the code is clean.
+    means that no model saw the code, not that the code is clean. ``context`` is ``None`` then,
+    and for a simulation stored before it was kept.
     """
 
     id: UUID
@@ -128,6 +150,7 @@ class RulesSimulation:
     finished_at: datetime | None
     findings: tuple[SimulationFinding, ...] | None = None
     stop_reason: SimulationStopReason | None = None
+    context: SimulationContext | None = None
     usage: SimulationUsage = SimulationUsage()
 
 
