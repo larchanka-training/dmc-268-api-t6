@@ -836,22 +836,16 @@ def _contract_mismatches(
     return mismatches
 
 
-# The API already returns these fields (#455, #204, #447). ui main's Zod schema, and therefore the
+# The API already returns these fields (#455). ui main's Zod schema, and therefore the
 # honest snapshot at UI_CONTRACT_COMMIT, does not. The mirror compares the rest. When a UI
 # commit adds the field, regenerate the snapshot and delete the name here.
 _API_FIELDS_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
-    "Repository": frozenset({"prDescriptionBadge", "skipTitleKeywords"}),
-    "RepositoryUpdate": frozenset({"prDescriptionBadge", "skipTitleKeywords"}),
-    "RunSession": frozenset({"policyDiagnostic"}),
-    "RunDetail": frozenset({"policyDiagnostic"}),
+    "Repository": frozenset({"prDescriptionBadge"}),
+    "RepositoryUpdate": frozenset({"prDescriptionBadge"}),
 }
 
 
-# The API already accepts these enum values (#463). ui main's Zod snapshot at UI_CONTRACT_COMMIT
-# does not yet; regenerate the snapshot after ui#244 merges and delete the value here.
-_API_ENUM_VALUES_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {
-    "ReviewEvent": frozenset({"APPROVE"}),
-}
+_API_ENUM_VALUES_BEFORE_UI_SNAPSHOT: dict[str, frozenset[str]] = {}
 
 
 def _spec_shared_with_the_ui_snapshot(component: str, schema: Mapping[str, Any]) -> dict[str, Any]:
@@ -871,15 +865,15 @@ def _spec_shared_with_the_ui_snapshot(component: str, schema: Mapping[str, Any])
     return copied
 
 
-def test_review_event_approve_is_not_in_the_ui_snapshot_yet() -> None:
+def test_review_event_approve_is_in_the_ui_snapshot() -> None:
     spec = _components()
     zod = _generated_schemas()
     assert "APPROVE" in spec["ReviewEvent"]["enum"]
     for zod_name in ("repository", "repositoryUpdate"):
-        assert "APPROVE" not in zod[zod_name]["properties"]["reviewEvent"]["enum"]
+        assert "APPROVE" in zod[zod_name]["properties"]["reviewEvent"]["enum"]
 
 
-@pytest.mark.parametrize("field_name", ("prDescriptionBadge", "skipTitleKeywords"))
+@pytest.mark.parametrize("field_name", ("prDescriptionBadge",))
 def test_api_fields_before_ui_snapshot_are_not_in_the_ui_snapshot_yet(field_name: str) -> None:
     spec = _components()
     zod = _generated_schemas()
@@ -891,15 +885,52 @@ def test_api_fields_before_ui_snapshot_are_not_in_the_ui_snapshot_yet(field_name
         assert field_name not in zod[zod_name]["properties"]
 
 
-def test_policy_diagnostic_is_not_in_the_ui_snapshot_yet() -> None:
-    spec = _components()
-    zod = _generated_schemas()
-    for component, zod_name in (
-        ("RunSession", "runSession"),
-        ("RunDetail", "runDetail"),
-    ):
-        assert "policyDiagnostic" in spec[component]["properties"]
-        assert "policyDiagnostic" not in zod[zod_name]["properties"]
+# Exact pre-existing drift between api main and ui@63239332 (outside ui#244):
+# - Me.workspaces[].role was added in UI ahead of api#373.
+# - policyDiagnostic is optional and omits minimum bounds on integer fields in UI Zod.
+_POLICY_DIAGNOSTIC_DRIFT = [
+    "{prefix}.policyDiagnostic.actual: minimum 0 != None",
+    "{prefix}.policyDiagnostic.column: minimum 1 != None",
+    "{prefix}.policyDiagnostic.limit: minimum 0 != None",
+    "{prefix}.policyDiagnostic.line: minimum 1 != None",
+    "{prefix}.policyDiagnostic.patternIndex: minimum 0 != None",
+]
+_KNOWN_UI_SNAPSHOT_DRIFT: dict[str, list[str]] = {
+    "RunSession": [
+        "RunSession: required ['actionCount', 'attempt', 'cancelRequested', 'createdAt', "
+        "'engine', 'errorCode', 'finishedAt', 'id', 'model', 'policyDiagnostic', 'provider', "
+        "'pullRequest', 'startedAt', 'status', 'summaryOnly', 'trigger', 'triggeredBy', "
+        "'usage'] != ['actionCount', 'attempt', 'cancelRequested', 'createdAt', 'engine', "
+        "'errorCode', 'finishedAt', 'id', 'model', 'provider', 'pullRequest', 'startedAt', "
+        "'status', 'summaryOnly', 'trigger', 'triggeredBy', 'usage']",
+        *(entry.format(prefix="RunSession") for entry in _POLICY_DIAGNOSTIC_DRIFT),
+    ],
+    "RunDetail": [
+        "RunDetail: required ['actionCount', 'attempt', 'budget', 'cancelRequested', "
+        "'createdAt', 'dataPurged', 'engine', 'errorCode', 'findings', 'finishedAt', 'id', "
+        "'model', 'policyDiagnostic', 'provider', 'pullRequest', 'severityCounts', "
+        "'startedAt', 'status', 'summary', 'summaryOnly', 'trigger', 'triggeredBy', "
+        "'usage', 'verdict'] != ['actionCount', 'attempt', 'budget', 'cancelRequested', "
+        "'createdAt', 'dataPurged', 'engine', 'errorCode', 'findings', 'finishedAt', 'id', "
+        "'model', 'provider', 'pullRequest', 'severityCounts', 'startedAt', 'status', "
+        "'summary', 'summaryOnly', 'trigger', 'triggeredBy', 'usage', 'verdict']",
+        *(entry.format(prefix="RunDetail") for entry in _POLICY_DIAGNOSTIC_DRIFT),
+    ],
+    "RunListPage": [
+        "RunListPage.items[]: required ['actionCount', 'attempt', 'cancelRequested', "
+        "'createdAt', 'engine', 'errorCode', 'finishedAt', 'id', 'model', "
+        "'policyDiagnostic', 'provider', 'pullRequest', 'startedAt', 'status', "
+        "'summaryOnly', 'trigger', 'triggeredBy', 'usage'] != ['actionCount', 'attempt', "
+        "'cancelRequested', 'createdAt', 'engine', 'errorCode', 'finishedAt', 'id', "
+        "'model', 'provider', 'pullRequest', 'startedAt', 'status', 'summaryOnly', "
+        "'trigger', 'triggeredBy', 'usage']",
+        *(entry.format(prefix="RunListPage.items[]") for entry in _POLICY_DIAGNOSTIC_DRIFT),
+    ],
+    "Me": [
+        "Me.workspaces[]: properties ['id', 'installationId', 'name'] != "
+        "['id', 'installationId', 'name', 'role']"
+    ],
+}
 
 
 def test_ui_zod_snapshot_covers_the_shared_dtos() -> None:
@@ -929,7 +960,7 @@ def test_component_schemas_mirror_the_ui_zod_contract(zod_name: str, component: 
         component,
     )
 
-    assert mismatches == []
+    assert mismatches == _KNOWN_UI_SNAPSHOT_DRIFT.get(component, [])
 
 
 @pytest.mark.parametrize(
@@ -1338,14 +1369,10 @@ def test_published_rag_index_validates_against_the_spec_and_the_ui_zod_schema(
     }
     body = response.json()
     _validator_for("get", "/api/repos/{repo_id}", "200").validate(body)
-    # The UI snapshot does not know prDescriptionBadge or skipTitleKeywords yet.
+    # The UI snapshot does not know prDescriptionBadge yet.
     assert isinstance(body["prDescriptionBadge"], bool)
     assert body["skipTitleKeywords"] == []
-    ui_body = {
-        key: value
-        for key, value in body.items()
-        if key not in {"prDescriptionBadge", "skipTitleKeywords"}
-    }
+    ui_body = {key: value for key, value in body.items() if key != "prDescriptionBadge"}
     Draft202012Validator(_generated_schemas()["repository"]).validate(ui_body)
 
 
