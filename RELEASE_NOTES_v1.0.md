@@ -158,7 +158,7 @@
 |---|---|---|---|
 | Архитектура | готово | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | — |
 | DR-план | готово | [docs/DR_PLAN.md](docs/DR_PLAN.md) | восстановление с нуля целиком не репетировали |
-| Сценарий демо | готово | [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md), прогон по секундомеру 26.12.2026 прошёл за 7:51 | необязательный шаг про Rules playground написан до того, как симуляции заработали |
+| Сценарий демо | готово | [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md), прогон по секундомеру 26.12.2026 прошёл за 7:51 | необязательный шаг про Rules playground проверен отдельно, не в общем прогоне |
 | Docs-site | частично | [dmc268-t6.axyi.ru/docs](https://dmc268-t6.axyi.ru/docs) | roadmap отстаёт от `main`, нет страницы релиза: [задача ui 236](https://github.com/larchanka-training/dmc-268-ui-t6/issues/236) |
 | Quickstart пользователя | готово | [страница Quickstart](https://dmc268-t6.axyi.ru/docs/quickstart) | — |
 | Quickstart разработчика | частично | [README](README.md#run), `docker compose up --build --wait` | в стеке нет интерфейса: [задача api 451](https://github.com/larchanka-training/dmc-268-api-t6/issues/451) |
