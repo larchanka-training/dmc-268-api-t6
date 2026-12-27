@@ -3304,6 +3304,8 @@ components:
         - suggestion
         - confidence
         - ruleName
+        - verification
+        - requirementRefs
       properties:
         path:
           type: string

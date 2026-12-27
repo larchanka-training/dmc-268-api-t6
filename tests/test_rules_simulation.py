@@ -39,7 +39,7 @@ from app.modules.reviews.application.rules_simulation import (
 from app.modules.reviews.infrastructure.rules_simulation_store import (
     SqlAlchemyRulesSimulationUnitOfWork,
 )
-from tests.openapi_contract import _validator_for
+from tests.openapi_contract import _components, _validator_for
 from tests.portal_test_client import authenticated_test_client
 from tests.rules_simulation_fakes import (
     STORED_CONTEXT,
@@ -640,6 +640,15 @@ def test_a_succeeded_simulation_reads_with_its_findings_tokens_and_cost(
         "tokensOut": 90,
         "costUsd": 0.012345,
     }
+
+
+@pytest.mark.parametrize(
+    "schema", ["", "Finding", "Requirement", "Context", "Rules"], ids=lambda name: name or "itself"
+)
+def test_the_contract_promises_every_key_of_a_simulation(schema: str) -> None:
+    contract = _components()[f"RulesSimulation{schema}"]
+
+    assert set(contract["required"]) == set(contract["properties"])
 
 
 @pytest.mark.parametrize("reason", ["all_changes_ignored", "diff_too_large"])
