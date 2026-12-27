@@ -325,7 +325,7 @@ STORED_FINDING = SimulationFinding(
     confidence=0.9,
     rule_name=".review/rules.md",
     verification="supported",
-    requirement_refs=(SimulationRequirement(1, 1, check_id=None),),
+    requirement_refs=(SimulationRequirement(3, 3, check_id=None),),
 )
 
 
@@ -413,18 +413,22 @@ class FakeSimulationModels:
             user_prompt,
             flags=re.DOTALL,
         )
-        return {"decisions": [self._decide(*item) for item in candidates]}
+        # The rule of a rules file is its last line with text, numbered as the prompt has it.
+        rules = re.findall(r"<repository_rules .*?</repository_rules>", user_prompt, re.DOTALL)
+        rule_lines = re.findall(r'<line n="(\d+)">.+</line>', "".join(rules))
+        rule_line = int(rule_lines[-1]) if rule_lines else 1
+        return {"decisions": [self._decide(rule_line, *item) for item in candidates]}
 
-    def _decide(self, candidate_id: str, anchor: str, text: str) -> dict[str, Any]:
+    def _decide(self, rule_line: int, candidate_id: str, anchor: str, text: str) -> dict[str, Any]:
         [line] = re.findall(r'\bline="(\d+)"', anchor)
         [title] = re.findall(r"<title>(.*)</title>", text)
         evidence = {"block_id": file_block_id(PASTED_PATH), "start_line": int(line)}
         evidence["end_line"] = evidence["start_line"]
         requirement = None
         if ".review/rules.md" in text:
-            requirement = {"block_id": "policy-rules", "check_id": None}
+            requirement = {"block_id": "policy-rules", "check_id": None, "start_line": rule_line}
         elif "service-defaults:E1" in text:
-            requirement = {"block_id": "service-defaults", "check_id": "E1"}
+            requirement = {"block_id": "service-defaults", "check_id": "E1", "start_line": 1}
         return {
             "candidate_id": candidate_id,
             "status": "contradicted" if title in self.contradicted else "supported",
@@ -432,7 +436,7 @@ class FakeSimulationModels:
             "evidence_refs": [evidence],
             "requirement_refs": []
             if requirement is None
-            else [{**requirement, "start_line": 1, "end_line": 1}],
+            else [{**requirement, "end_line": requirement["start_line"]}],
         }
 
 

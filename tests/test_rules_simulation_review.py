@@ -17,6 +17,7 @@ from app.modules.reviews.application.ast_symbols import (
     AstFacts,
     AstFailureReason,
     AstLanguage,
+    ParseRequest,
     SuggestionValidationResult,
 )
 from app.modules.reviews.application.execute_review import ReviewReply
@@ -134,6 +135,18 @@ def test_a_finding_keeps_what_the_model_said_of_it() -> None:
     assert review.findings == (STORED_FINDING,)
 
 
+def test_a_requirement_names_the_lines_of_the_pasted_rules() -> None:
+    rule = "Never print secrets."
+    rules = f"# Rules\n\n```review-ignore\nother/**\n```\n\n{rule}\n"
+    models = FakeSimulationModels([pasted_finding(4, rule_name=".review/rules.md")])
+
+    [finding] = _review(models, rules_md=rules).findings
+
+    assert finding.requirement_refs is not None
+    [cited] = finding.requirement_refs
+    assert rules.split("\n")[cited.start_line - 1 : cited.end_line] == [rule]
+
+
 def test_a_finding_of_a_pasted_diff_names_a_line_of_its_right_side() -> None:
     diff = (
         f"--- a/{PASTED_PATH}\n+++ b/{PASTED_PATH}\n"
@@ -206,7 +219,7 @@ def test_a_finding_carries_its_own_verdict_and_the_lines_it_rests_on() -> None:
         (finding.line, finding.verification, finding.requirement_refs)
         for finding in review.findings
     ] == [
-        (5, "supported", (SimulationRequirement(1, 1, check_id=None),)),
+        (5, "supported", (SimulationRequirement(3, 3, check_id=None),)),
         (4, "supported", ()),
         (1, "supported", (SimulationRequirement(1, 1, check_id="E1"),)),
     ]
@@ -347,6 +360,31 @@ def test_a_simulation_without_symbols_still_has_its_result(
     assert (context.symbols, context.imports) == (None, None)
     assert parser.closed
     assert SECRET not in caplog.text
+
+
+class _StuckParser(RecordingSuggestionParser):
+    """Parses the file, and then its process cannot be stopped."""
+
+    parsed = False
+
+    async def parse_many(
+        self, requests: tuple[ParseRequest, ...]
+    ) -> dict[str, AstFacts | AstFailureReason]:
+        self.parsed = True
+        return await super().parse_many(requests)
+
+    async def aclose(self) -> None:
+        if self.parsed:
+            raise OSError("no such process")
+
+
+def test_a_parser_that_cannot_be_stopped_does_not_lose_the_review() -> None:
+    models = FakeSimulationModels([pasted_finding(4)])
+
+    review = _review(models, parser=_StuckParser(facts=PARSED))
+
+    assert _lines(review) == [(None, 4)]
+    assert review.context is not None and review.context.symbols is None
 
 
 def test_a_paste_of_3000_changed_lines_is_still_reviewed() -> None:

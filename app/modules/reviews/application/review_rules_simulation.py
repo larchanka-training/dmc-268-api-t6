@@ -100,9 +100,9 @@ from app.modules.reviews.application.store_review_output import AcceptedReviewCh
 from app.modules.reviews.application.suggestion_validator import validate_review_suggestions
 from app.modules.reviews.application.vcs_diff import is_generated_path
 
-# What the prompt says instead of the author, title and branches of a pull request.
 logger = logging.getLogger(__name__)
 
+# What the prompt says instead of the author, title and branches of a pull request.
 _PLAYGROUND = "rules playground"
 _SERVICE_DEFAULTS = "service-defaults"
 
@@ -378,19 +378,19 @@ async def _pasted_facts(
     language = language_for_path(request.path)
     if language is None or request.mode is not RulesSimulationMode.CODE:
         return None
-    # Not the parser of the suggestions: an instance has one CPU budget for all it parses.
-    parser = open_parser()
+    source = ParseRequest(request.path, language, request.content.encode("utf-8"))
     try:
-        parsed = await parser.parse_many(
-            (ParseRequest(request.path, language, request.content.encode("utf-8")),)
-        )
+        # Not the parser of the suggestions: an instance has one CPU budget for all it parses.
+        parser = open_parser()
+        try:
+            parsed = await parser.parse_many((source,))
+        finally:
+            await parser.aclose()
     except Exception as error:
         # The review is paid for: it is kept without the symbols. The message may quote the paste.
         logger.warning("Pasted code was not parsed error_type=%s", type(error).__name__)
         return None
-    finally:
-        await parser.aclose()
-    facts = parsed[request.path]
+    facts = parsed[source.key]
     return facts if isinstance(facts, AstFacts) else None
 
 

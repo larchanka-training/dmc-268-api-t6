@@ -72,7 +72,8 @@ SimulationStopReason = Literal["all_changes_ignored", "diff_too_large"]
 
 @dataclass(frozen=True)
 class SimulationRequirement:
-    """Lines a verdict rests on: of ``rules_md``, or of the text of the default ``check_id``."""
+    """Lines a verdict rests on: of ``rules_md``, or, with a ``check_id``, of the defaults block
+    the verifier was given."""
 
     start_line: int
     end_line: int
