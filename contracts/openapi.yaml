@@ -3366,13 +3366,13 @@ components:
     RulesSimulationContext:
       type: object
       description: What the review model was given of the pasted code.
-      required: [path, language, tokens, rules]
+      required: [path, language, tokens, rules, symbols, imports]
       properties:
         path:
           type: string
         language:
           type: [string, "null"]
-          description: By the extension of `path`; null for a language the service does not parse.
+          description: As in `FileDiff`, by the extension of `path`; null for an unknown one.
         tokens:
           type: integer
           minimum: 0
@@ -3384,6 +3384,18 @@ components:
           description: The rules in the prompt; `.review/rules.md` is left out when `rulesMd` is empty.
           items:
             $ref: "#/components/schemas/RulesSimulationRules"
+        symbols:
+          type: [array, "null"]
+          description: >-
+            Names declared at the top level of the lines the model was shown. Null for a pasted
+            diff, a language the service does not parse and code it could not parse.
+          items:
+            type: string
+        imports:
+          type: [array, "null"]
+          description: Modules those lines import; null together with `symbols`.
+          items:
+            type: string
       additionalProperties: false
     RulesSimulationRules:
       type: object

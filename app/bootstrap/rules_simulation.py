@@ -53,7 +53,7 @@ def build_rules_simulation_review(
         SqlAlchemySimulationPinsSource(session_factory),
         models,
         execution_profile=execution_profile,
-        suggestion_parser=SubprocessSourceParser,
+        parser=SubprocessSourceParser,
         claim_syntax=TreeSitterClaimSyntaxInspector(),
     )
 

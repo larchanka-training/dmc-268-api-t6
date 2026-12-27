@@ -115,11 +115,14 @@ class SimulationContext:
     """What the review model was given of the paste.
 
     ``tokens`` is the size of its prompt; the spend also has the verifier and repeated calls.
+    ``symbols`` and ``imports`` are of the shown lines, ``None`` when the paste was not parsed.
     """
 
     language: str | None
     tokens: int
     rules: tuple[SimulationRules, ...]
+    symbols: tuple[str, ...] | None
+    imports: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)

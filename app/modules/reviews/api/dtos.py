@@ -323,6 +323,8 @@ class RulesSimulationContextDto(ApiDto):
     language: str | None
     tokens: int
     rules: list[RulesSimulationRulesDto]
+    symbols: list[str] | None
+    imports: list[str] | None
 
 
 class RulesSimulationDto(ApiDto):

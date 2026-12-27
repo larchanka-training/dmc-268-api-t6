@@ -582,8 +582,10 @@ _RULE_FINDING_JSON: dict[str, Any] = {
 _NULLABLE = ("startLine", "suggestion", "ruleName", "verification", "requirementRefs")
 _CONTEXT_JSON = {
     "path": "src/app.py",
-    "language": "python",
+    "language": "Python",
     "tokens": 1240,
+    "symbols": ["load_total"],
+    "imports": ["sqlite3", "app.db"],
     "rules": [
         {"source": ".review/rules.md", "checksum": "a" * 64},
         {"source": "service-defaults", "checksum": "b" * 64},

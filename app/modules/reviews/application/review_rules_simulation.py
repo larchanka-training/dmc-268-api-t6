@@ -10,12 +10,19 @@ run would pin.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+import logging
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from app.modules.reviews.application.ast_symbols import SuggestionParser, language_for_path
+from app.modules.reviews.application.ast_symbols import (
+    AstFacts,
+    ParseRequest,
+    SourceParser,
+    SuggestionParser,
+    language_for_path,
+)
 from app.modules.reviews.application.claim_verifier import ClaimSyntaxInspector
 from app.modules.reviews.application.conventions import CachedConventions, GeneratedConventions
 from app.modules.reviews.application.coverage_model import RunCoverage
@@ -94,6 +101,8 @@ from app.modules.reviews.application.suggestion_validator import validate_review
 from app.modules.reviews.application.vcs_diff import is_generated_path
 
 # What the prompt says instead of the author, title and branches of a pull request.
+logger = logging.getLogger(__name__)
+
 _PLAYGROUND = "rules playground"
 _SERVICE_DEFAULTS = "service-defaults"
 
@@ -148,6 +157,10 @@ class SimulationReview:
     context: SimulationContext | None = None
 
 
+class SimulationParser(SourceParser, SuggestionParser, Protocol):
+    """Reads the pasted code in an isolated process, one of each instance."""
+
+
 class ReviewRulesSimulation:
     """Review one pasted file; a failure is raised with the error code of a run."""
 
@@ -157,13 +170,13 @@ class ReviewRulesSimulation:
         models: SimulationModels,
         *,
         execution_profile: ExecutionProfile,
-        suggestion_parser: Callable[[], SuggestionParser],
+        parser: Callable[[], SimulationParser],
         claim_syntax: ClaimSyntaxInspector | None = None,
     ) -> None:
         self._pins = pins
         self._models = models
         self._execution_profile = execution_profile
-        self._suggestion_parser = suggestion_parser
+        self._parser = parser
         self._claim_syntax = claim_syntax
 
     async def execute(
@@ -195,7 +208,7 @@ class ReviewRulesSimulation:
             return SimulationReview((), coverage, "diff_too_large")
 
         source = _PastedReviewInput(change, pins, snapshot)
-        result = _SimulationResult(change, request, pins, coverage, self._suggestion_parser)
+        result = _SimulationResult(change, request, pins, coverage, self._parser)
         model, reflection_pass = self._models(
             simulation_call_context(simulation, pins.workspace_id), source
         )
@@ -211,7 +224,8 @@ class ReviewRulesSimulation:
         if result.review is None or recorded.sent is None:
             raise RunFailure("internal_error", "the review of the simulation has no result")
         return replace(
-            result.review, context=await _simulation_context(recorded.sent, snapshot, request.path)
+            result.review,
+            context=await _simulation_context(recorded.sent, snapshot, request, self._parser),
         )
 
     def _policy(
@@ -321,18 +335,63 @@ class _RecordedModel:
 
 
 async def _simulation_context(
-    sent: ReviewContext, snapshot: PolicySnapshot, path: str
+    sent: ReviewContext,
+    snapshot: PolicySnapshot,
+    request: RulesSimulationRequest,
+    parser: Callable[[], SimulationParser],
 ) -> SimulationContext:
+    # Empty when not one line of the paste fitted the input budget.
+    shown = sent.changed_files
+    facts = await _pasted_facts(request, parser)
+    # A line of the model's file is a line of the paste: only code pasted whole has facts.
+    last_line = max((line.number for file in shown for line in file.lines), default=0)
     counter = token_counter_for(snapshot.execution_profile.counter_version)
     rules = [SimulationRules(_SERVICE_DEFAULTS, snapshot.defaults_checksum)]
     if snapshot.rules.raw_sha256 is not None:
         rules.insert(0, SimulationRules(RULES_DOCUMENT_PATH, snapshot.rules.raw_sha256))
     return SimulationContext(
-        language=language_for_path(path),
+        language=shown[0].language if shown else None,
         # Renders the prompt again: off the event loop, as the adapter does it.
         tokens=await asyncio.to_thread(prompt_tokens, sent, counter),
         rules=tuple(rules),
+        symbols=None
+        if facts is None
+        else _unique(
+            symbol.name
+            for symbol in facts.symbols
+            if symbol.enclosing is None and symbol.declaration_range.start_line <= last_line
+        ),
+        imports=None
+        if facts is None
+        else _unique(item.module for item in facts.imports if item.line <= last_line),
     )
+
+
+def _unique(names: Iterable[str | None]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
+async def _pasted_facts(
+    request: RulesSimulationRequest, open_parser: Callable[[], SimulationParser]
+) -> AstFacts | None:
+    """What the pasted file declares and imports; ``None`` for a diff, which is not a file."""
+    language = language_for_path(request.path)
+    if language is None or request.mode is not RulesSimulationMode.CODE:
+        return None
+    # Not the parser of the suggestions: an instance has one CPU budget for all it parses.
+    parser = open_parser()
+    try:
+        parsed = await parser.parse_many(
+            (ParseRequest(request.path, language, request.content.encode("utf-8")),)
+        )
+    except Exception as error:
+        # The review is paid for: it is kept without the symbols. The message may quote the paste.
+        logger.warning("Pasted code was not parsed error_type=%s", type(error).__name__)
+        return None
+    finally:
+        await parser.aclose()
+    facts = parsed[request.path]
+    return facts if isinstance(facts, AstFacts) else None
 
 
 class _SimulationResult:

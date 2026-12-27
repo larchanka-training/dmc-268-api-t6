@@ -13,7 +13,12 @@ from uuid import uuid4
 
 import pytest
 
-from app.modules.reviews.application.ast_symbols import SuggestionValidationResult
+from app.modules.reviews.application.ast_symbols import (
+    AstFacts,
+    AstFailureReason,
+    AstLanguage,
+    SuggestionValidationResult,
+)
 from app.modules.reviews.application.execute_review import ReviewReply
 from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
@@ -21,6 +26,7 @@ from app.modules.reviews.application.prompt_budget import token_counter_for
 from app.modules.reviews.application.prompt_builder import PromptBuilder, ReviewContext
 from app.modules.reviews.application.review_rules_simulation import (
     ReviewRulesSimulation,
+    SimulationParser,
     SimulationReview,
 )
 from app.modules.reviews.application.rules_simulation import (
@@ -28,6 +34,7 @@ from app.modules.reviews.application.rules_simulation import (
     SimulationRequirement,
 )
 from app.modules.reviews.application.run_failures import RunFailure
+from app.modules.reviews.infrastructure.subprocess_source_parser import SubprocessSourceParser
 from tests.policy_snapshot_fakes import make_complete_execution_profile
 from tests.rules_simulation_fakes import (
     PASTED_PATH,
@@ -59,7 +66,8 @@ class _CuttingModels(FakeSimulationModels):
         cut = dataclasses.replace(
             file, lines=file.lines[: self.shown_lines], total_lines=len(file.lines)
         )
-        self.sent.append(dataclasses.replace(context, changed_files=(cut,)))
+        shown = (cut,) if cut.lines else ()
+        self.sent.append(dataclasses.replace(context, changed_files=shown))
         manifest = PromptBuilder().build_manifest(self.sent[-1], call_id=uuid4(), stage="review")
         return ReviewReply(self._review(), self.sent[-1], manifest)
 
@@ -69,8 +77,8 @@ def _review(
     *,
     content: str = CODE,
     mode: RulesSimulationMode = RulesSimulationMode.CODE,
-    parser: RecordingSuggestionParser | None = None,
-    opened: list[RecordingSuggestionParser] | None = None,
+    parser: SimulationParser | None = None,
+    opened: list[SimulationParser] | None = None,
     pins: Any = SIMULATION_PINS,
     **changes: str,
 ) -> SimulationReview:
@@ -78,7 +86,7 @@ def _review(
         async def load(self, repository_id: object) -> Any:
             return pins
 
-    def open_parser() -> RecordingSuggestionParser:
+    def open_parser() -> SimulationParser:
         parsers = [] if opened is None else opened
         parsers.append(parser or RecordingSuggestionParser())
         return parsers[-1]
@@ -87,7 +95,7 @@ def _review(
         Pins(),
         models,
         execution_profile=make_complete_execution_profile("fast"),
-        suggestion_parser=open_parser,
+        parser=open_parser,
     )
     return asyncio.run(
         use_case.execute(running_simulation(), pasted(content, mode=mode, **changes))
@@ -247,8 +255,8 @@ def _prompt_tokens(context: ReviewContext) -> int:
 @pytest.mark.parametrize(
     ("changes", "language", "file_rules"),
     [
-        ({"rules_md": RULES}, "python", [(".review/rules.md", sha256(RULES.encode()).hexdigest())]),
-        ({"path": "web/app.tsx"}, "tsx", []),
+        ({"rules_md": RULES}, "Python", [(".review/rules.md", sha256(RULES.encode()).hexdigest())]),
+        ({"path": "web/App.kt"}, "Kotlin", []),
         ({"path": "notes.txt"}, None, []),
     ],
     ids=["with-rules", "defaults-only", "unknown-language"],
@@ -277,6 +285,68 @@ def test_the_context_is_the_one_cut_to_the_input_budget() -> None:
     assert context is not None
     [given], [sent] = models.contexts, models.sent
     assert context.tokens == _prompt_tokens(sent) < _prompt_tokens(given)
+
+
+DECLARING = """import os
+from app.db import session, engine
+import os
+
+LIMIT = 3
+
+
+class Order:
+    def add(self) -> None: ...
+
+
+def load() -> None: ...
+"""
+PARSED = AstFacts(AstLanguage.PYTHON, "", (), (), (), None, False, False, (), ())
+
+
+@pytest.mark.parametrize(
+    ("shown_lines", "symbols", "imports"),
+    [
+        (12, ("LIMIT", "Order", "load"), ("os", "app.db")),
+        (8, ("LIMIT", "Order"), ("os", "app.db")),
+        (1, (), ("os",)),
+        (0, (), ()),
+    ],
+    ids=["whole-file", "cut-before-the-function", "cut-after-an-import", "no-line-fits"],
+)
+def test_the_context_names_what_the_shown_lines_declare_and_import(
+    shown_lines: int, symbols: tuple[str, ...], imports: tuple[str, ...]
+) -> None:
+    models = _CuttingModels([], shown_lines=shown_lines)
+
+    context = _review(models, content=DECLARING, parser=SubprocessSourceParser()).context
+
+    assert context is not None
+    assert (context.symbols, context.imports) == (symbols, imports)
+
+
+@pytest.mark.parametrize(
+    ("facts", "changes"),
+    [
+        (AstFailureReason.AST_TIMEOUT, {}),
+        (RuntimeError(f"near {SECRET}"), {}),
+        (PARSED, {"path": "notes.txt"}),
+        (PARSED, {"mode": RulesSimulationMode.DIFF, "content": "@@ -0,0 +1 @@\n+import os\n"}),
+    ],
+    ids=["not-parsed", "parser-down", "no-language", "only-a-diff"],
+)
+def test_a_simulation_without_symbols_still_has_its_result(
+    facts: AstFacts | AstFailureReason | Exception,
+    changes: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    parser = RecordingSuggestionParser(facts=facts)
+
+    context = _review(FakeSimulationModels([]), parser=parser, **changes).context
+
+    assert context is not None
+    assert (context.symbols, context.imports) == (None, None)
+    assert parser.closed
+    assert SECRET not in caplog.text
 
 
 def test_a_paste_of_3000_changed_lines_is_still_reviewed() -> None:
@@ -308,7 +378,7 @@ def test_a_repository_without_active_versions_cannot_be_simulated() -> None:
 
 def test_a_paste_that_overflows_the_context_fails_instead_of_looking_clean() -> None:
     models = FakeSimulationModels(LlmCallFailed(LlmErrorCode.CONTEXT_OVERFLOW, "too long"))
-    opened: list[RecordingSuggestionParser] = []
+    opened: list[SimulationParser] = []
 
     with pytest.raises(RunFailure) as failure:
         _review(models, opened=opened)

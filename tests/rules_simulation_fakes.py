@@ -15,6 +15,9 @@ from uuid import UUID
 import httpx
 
 from app.modules.reviews.application.ast_symbols import (
+    AstFacts,
+    AstFailureReason,
+    ParseRequest,
     SuggestionValidationRequest,
     SuggestionValidationResult,
 )
@@ -327,8 +330,10 @@ STORED_FINDING = SimulationFinding(
 
 
 STORED_CONTEXT = SimulationContext(
-    language="python",
+    language="Python",
     tokens=1240,
+    symbols=("load_total",),
+    imports=("sqlite3", "app.db"),
     rules=(
         SimulationRules(".review/rules.md", "a" * 64),
         SimulationRules("service-defaults", "b" * 64),
@@ -433,9 +438,11 @@ class FakeSimulationModels:
 
 @dataclass
 class RecordingSuggestionParser:
-    """A suggestion parser that gives every request ``result`` and records what it was sent."""
+    """A parser that gives every suggestion ``result`` and every file ``facts``; it records what
+    it was sent."""
 
     result: SuggestionValidationResult = SuggestionValidationResult(is_valid=True)
+    facts: AstFacts | AstFailureReason | Exception = AstFailureReason.AST_FAILED
     requests: list[SuggestionValidationRequest] = field(default_factory=list)
     closed: bool = False
 
@@ -444,6 +451,13 @@ class RecordingSuggestionParser:
     ) -> dict[str, SuggestionValidationResult]:
         self.requests.extend(requests)
         return {request.key: self.result for request in requests}
+
+    async def parse_many(
+        self, requests: tuple[ParseRequest, ...]
+    ) -> dict[str, AstFacts | AstFailureReason]:
+        if isinstance(self.facts, Exception):
+            raise self.facts
+        return {request.key: self.facts for request in requests}
 
     async def aclose(self) -> None:
         self.closed = True
