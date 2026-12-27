@@ -298,6 +298,26 @@ class ManageGitLabPortalConnections:
             stored = False
         if stored:
             return True
+        await self._compensate_project_hook(
+            installation_id=installation_id,
+            origin=origin,
+            token=token,
+            project_id=project_id,
+            hook_id=hook_id,
+        )
+        return False
+
+    async def _compensate_project_hook(
+        self,
+        *,
+        installation_id: UUID,
+        origin: str,
+        token: str,
+        project_id: int,
+        hook_id: int,
+    ) -> None:
+        if self._hooks is None:
+            return
         removed = await self._hooks.delete_project_hook(
             origin=origin,
             token=token,
@@ -313,7 +333,6 @@ class ManageGitLabPortalConnections:
                     "hook_id": hook_id,
                 },
             )
-        return False
 
     async def disconnect(
         self,
