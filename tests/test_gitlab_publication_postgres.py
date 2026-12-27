@@ -988,6 +988,21 @@ def test_final_checkpoint_only_sql_transient_uses_safe_existing_retry_and_marker
                             async def checkpoint(self) -> None:
                                 await gateway.checkpoint()
 
+                            async def post_skip_note(
+                                self,
+                                *,
+                                project_id: int,
+                                pr_number: int,
+                                head_sha: str,
+                                keyword: str,
+                            ) -> int | None:
+                                return await gateway.post_skip_note(
+                                    project_id=project_id,
+                                    pr_number=pr_number,
+                                    head_sha=head_sha,
+                                    keyword=keyword,
+                                )
+
                         yield FinalGateway()
 
             async def pause(seconds: float) -> None:

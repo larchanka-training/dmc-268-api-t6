@@ -134,6 +134,21 @@ class _InstalledGateway:
     ) -> SubmittedReview:
         return await self._gateway.submit_review(submission, project_id=project_id)
 
+    async def post_skip_note(
+        self,
+        *,
+        project_id: int,
+        pr_number: int,
+        head_sha: str,
+        keyword: str,
+    ) -> int | None:
+        return await self._gateway.post_skip_note(
+            project_id=project_id,
+            pr_number=pr_number,
+            head_sha=head_sha,
+            keyword=keyword,
+        )
+
     async def checkpoint(self) -> None:
         await self._requests.checkpoint()
 

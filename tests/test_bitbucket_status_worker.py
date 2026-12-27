@@ -7,7 +7,10 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from app.modules.reviews.application.bitbucket_status import bitbucket_status_payload
-from app.modules.reviews.application.handle_review_run import HandleReviewRun
+from app.modules.reviews.application.handle_review_run import (
+    HandleReviewRun,
+    ProviderStatusNotifiers,
+)
 from tests.test_review_run_worker import RUN, FakeRun, FakeStore, FakeUow, RetryQueue
 
 
@@ -34,7 +37,7 @@ def test_worker_emits_running_and_cancelled_status_without_github() -> None:
             pipeline=pipeline,
             retry_queue=RetryQueue(),
             check_runs=None,
-            bitbucket_statuses=Statuses(run),
+            provider_notifiers=ProviderStatusNotifiers(bitbucket_statuses=Statuses(run)),
             worker_id="worker-1",
             run_url=lambda _: "https://review.example/runs/one",
             now=lambda: datetime(2026, 10, 27, tzinfo=UTC),
@@ -49,7 +52,7 @@ def test_worker_emits_running_and_cancelled_status_without_github() -> None:
             pipeline=pipeline,
             retry_queue=RetryQueue(),
             check_runs=None,
-            bitbucket_statuses=Statuses(cancelled),
+            provider_notifiers=ProviderStatusNotifiers(bitbucket_statuses=Statuses(cancelled)),
             worker_id="worker-1",
             run_url=lambda _: "https://review.example/runs/one",
             now=lambda: datetime(2026, 10, 27, tzinfo=UTC),
@@ -63,7 +66,9 @@ def test_worker_emits_running_and_cancelled_status_without_github() -> None:
             pipeline=pipeline,
             retry_queue=RetryQueue(),
             check_runs=None,
-            bitbucket_statuses=Statuses(attempted_cancel),
+            provider_notifiers=ProviderStatusNotifiers(
+                bitbucket_statuses=Statuses(attempted_cancel)
+            ),
             worker_id="worker-1",
             run_url=lambda _: "https://review.example/runs/one",
             now=lambda: datetime(2026, 10, 27, tzinfo=UTC),

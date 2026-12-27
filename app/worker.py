@@ -111,6 +111,7 @@ from app.modules.reviews.application.handle_review_run import (
     CheckpointedProvider,
     ClaimedAttempt,
     HandleReviewRun,
+    ProviderStatusNotifiers,
 )
 from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.policy_documents import (
@@ -210,6 +211,9 @@ from app.modules.reviews.infrastructure.github_run_source import GitHubRunSource
 from app.modules.reviews.infrastructure.github_vcs import (
     HttpGitHubVcsProvider,
     InstallationTokenProvider,
+)
+from app.modules.reviews.infrastructure.gitlab_skip_notes import (
+    SqlAlchemyGitLabSkipNotePublisher,
 )
 from app.modules.reviews.infrastructure.llm.ecb_fx import EcbFxQuoteCache, EcbFxRateAdapter
 from app.modules.reviews.infrastructure.llm.gateway import LlmGateway
@@ -923,6 +927,23 @@ class WorkerProcess:
             raise failure
 
 
+def _provider_notifiers(
+    lifecycle: Callable[[], SqlAlchemyRunLifecycleUnitOfWork],
+    gitlab: GitLabReviewWorkerResources | None,
+    bitbucket: BitbucketReviewWorkerResources | None,
+) -> ProviderStatusNotifiers:
+    return ProviderStatusNotifiers(
+        bitbucket_statuses=bitbucket.statuses if bitbucket is not None else None,
+        gitlab_skip_notes=(
+            SqlAlchemyGitLabSkipNotePublisher(
+                uow_factory=lifecycle, publications=gitlab.publications
+            )
+            if gitlab is not None
+            else None
+        ),
+    )
+
+
 def compose_worker_process(
     *,
     settings: WorkerSettings,
@@ -1046,7 +1067,7 @@ def compose_worker_process(
         pipeline=pipeline,
         retry_queue=queue,
         check_runs=github.check_runs if github is not None else None,
-        bitbucket_statuses=bitbucket.statuses if bitbucket is not None else None,
+        provider_notifiers=_provider_notifiers(lifecycle, gitlab, bitbucket),
         worker_id=settings.worker_id,
         selection=SqlAlchemyBranchSelectionRule(session_factory),
         delays=delays,

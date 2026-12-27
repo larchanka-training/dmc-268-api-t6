@@ -12,7 +12,7 @@ from typing import Protocol
 from uuid import UUID
 
 import httpx
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Exists, Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -74,6 +74,122 @@ class SqlAlchemyRunProvider:
         return provider if isinstance(provider, str) else None
 
 
+def _newer_same_head_exists() -> Exists:
+    newer = aliased(Run)
+    newer_origin = aliased(BitbucketRunOrigin)
+    return (
+        select(newer.id)
+        .join(newer_origin, newer_origin.run_id == newer.id)
+        .where(
+            newer.code_change_id == Run.code_change_id,
+            newer.head_sha == Run.head_sha,
+            newer_origin.run_order > BitbucketRunOrigin.run_order,
+        )
+        .exists()
+    )
+
+
+def _status_snapshot_statement(
+    run_id: UUID,
+) -> Select[
+    tuple[
+        Run,
+        CodeChange,
+        Repository,
+        ProviderInstallation,
+        BitbucketRunOrigin,
+        BitbucketConnection,
+    ]
+]:
+    open_or_cancelled = or_(
+        CodeChange.state == CodeChangeState.OPEN,
+        and_(
+            Run.state == RunState.CANCELLED,
+            CodeChange.state.in_([CodeChangeState.CLOSED, CodeChangeState.MERGED]),
+        ),
+    )
+    active_conn = and_(
+        BitbucketConnection.provider_installation_id == ProviderInstallation.id,
+        BitbucketConnection.workspace_id == ProviderInstallation.workspace_id,
+        BitbucketConnection.revoked_at.is_(None),
+    )
+    return (
+        select(
+            Run,
+            CodeChange,
+            Repository,
+            ProviderInstallation,
+            BitbucketRunOrigin,
+            BitbucketConnection,
+        )
+        .join(CodeChange, CodeChange.id == Run.code_change_id)
+        .join(Repository, Repository.id == CodeChange.repository_id)
+        .join(ProviderInstallation, ProviderInstallation.id == Run.origin_provider_installation_id)
+        .join(BitbucketRunOrigin, BitbucketRunOrigin.run_id == Run.id)
+        .join(BitbucketConnection, active_conn)
+        .where(
+            Run.id == run_id,
+            ProviderInstallation.provider == "bitbucket",
+            open_or_cancelled,
+            CodeChange.head_sha == Run.head_sha,
+            ~_newer_same_head_exists(),
+            active_origin_condition(),
+            active_bitbucket_run_origin(require_current_credential=False),
+        )
+    )
+
+
+async def _load_coverage_status(session: AsyncSession, run: Run) -> str:
+    severities = [
+        severity.value
+        for severity in (
+            await session.scalars(
+                select(Finding.severity).where(
+                    Finding.run_id == run.id,
+                    Finding.drop_reason.is_(None),
+                )
+            )
+        ).all()
+    ]
+    result = (await load_review_results(session, {run.id: run.head_sha}, {run.id: severities}))[
+        run.id
+    ]
+    return result.coverage.status.value
+
+
+def _build_status_snapshot(
+    *,
+    run: Run,
+    change: CodeChange,
+    installation: ProviderInstallation,
+    origin: BitbucketRunOrigin,
+    connection: BitbucketConnection,
+    coverage_status: str | None,
+) -> BitbucketStatusSnapshot | None:
+    if run.base_ref is None:
+        return None
+    return BitbucketStatusSnapshot(
+        run.id,
+        BoundBitbucketTarget(
+            installation.id,
+            installation.workspace_id,
+            origin.repository_id,
+            origin.repository_uuid,
+            connection.credential_generation,
+            origin.binding_generation,
+        ),
+        origin.pr_number,
+        run.head_sha,
+        change.source_branch,
+        run.state.value,
+        origin.run_order,
+        coverage_status,
+        run.base_ref,
+        run.error_code,
+        run.error_message,
+    )
+
+
 class SqlAlchemyBitbucketStatusSource:
     """Detach a validated Run snapshot before any provider request."""
 
@@ -81,100 +197,24 @@ class SqlAlchemyBitbucketStatusSource:
         self._sessions = sessions
 
     async def current(self, run_id: UUID) -> BitbucketStatusSnapshot | None:
-        newer = aliased(Run)
-        newer_origin = aliased(BitbucketRunOrigin)
-        newer_same_head = (
-            select(newer.id)
-            .join(newer_origin, newer_origin.run_id == newer.id)
-            .where(
-                newer.code_change_id == Run.code_change_id,
-                newer.head_sha == Run.head_sha,
-                newer_origin.run_order > BitbucketRunOrigin.run_order,
-            )
-            .exists()
-        )
-        statement = (
-            select(
-                Run,
-                CodeChange,
-                Repository,
-                ProviderInstallation,
-                BitbucketRunOrigin,
-                BitbucketConnection,
-            )
-            .join(CodeChange, CodeChange.id == Run.code_change_id)
-            .join(Repository, Repository.id == CodeChange.repository_id)
-            .join(
-                ProviderInstallation,
-                ProviderInstallation.id == Run.origin_provider_installation_id,
-            )
-            .join(BitbucketRunOrigin, BitbucketRunOrigin.run_id == Run.id)
-            .join(
-                BitbucketConnection,
-                and_(
-                    BitbucketConnection.provider_installation_id == ProviderInstallation.id,
-                    BitbucketConnection.workspace_id == ProviderInstallation.workspace_id,
-                    BitbucketConnection.revoked_at.is_(None),
-                ),
-            )
-            .where(
-                Run.id == run_id,
-                ProviderInstallation.provider == "bitbucket",
-                or_(
-                    CodeChange.state == CodeChangeState.OPEN,
-                    and_(
-                        Run.state == RunState.CANCELLED,
-                        CodeChange.state.in_([CodeChangeState.CLOSED, CodeChangeState.MERGED]),
-                    ),
-                ),
-                CodeChange.head_sha == Run.head_sha,
-                ~newer_same_head,
-                active_origin_condition(),
-                active_bitbucket_run_origin(require_current_credential=False),
-            )
-        )
+        statement = _status_snapshot_statement(run_id)
         async with self._sessions() as session:
             row = (await session.execute(statement)).one_or_none()
-            coverage_status = None
-            if row is not None and row[0].state == RunState.SUCCEEDED:
-                run = row[0]
-                severities = [
-                    severity.value
-                    for severity in (
-                        await session.scalars(
-                            select(Finding.severity).where(
-                                Finding.run_id == run.id,
-                                Finding.drop_reason.is_(None),
-                            )
-                        )
-                    ).all()
-                ]
-                result = (
-                    await load_review_results(session, {run.id: run.head_sha}, {run.id: severities})
-                )[run.id]
-                coverage_status = result.coverage.status.value
+            coverage_status = (
+                await _load_coverage_status(session, row[0])
+                if row is not None and row[0].state == RunState.SUCCEEDED
+                else None
+            )
         if row is None:
             return None
         run, change, _, installation, origin, connection = row
-        if run.base_ref is None:
-            return None
-        return BitbucketStatusSnapshot(
-            run.id,
-            BoundBitbucketTarget(
-                installation.id,
-                installation.workspace_id,
-                origin.repository_id,
-                origin.repository_uuid,
-                connection.credential_generation,
-                origin.binding_generation,
-            ),
-            origin.pr_number,
-            run.head_sha,
-            change.source_branch,
-            run.state.value,
-            origin.run_order,
-            coverage_status,
-            run.base_ref,
+        return _build_status_snapshot(
+            run=run,
+            change=change,
+            installation=installation,
+            origin=origin,
+            connection=connection,
+            coverage_status=coverage_status,
         )
 
 
@@ -430,6 +470,100 @@ class BitbucketBuildStatusPublisher:
                 await heartbeat_task
             await self._ledger.release(claim)
 
+    async def _resolve_pr_head(
+        self,
+        client: httpx.AsyncClient,
+        snapshot: BitbucketStatusSnapshot,
+        pr: dict[str, object],
+        token: str,
+        checkpoint: Callable[[BoundBitbucketTarget], Awaitable[None]],
+    ) -> tuple[UUID, str]:
+        target = snapshot.target
+        source = _mapping(pr.get("source"))
+        destination = _mapping(pr.get("destination"))
+        if (
+            snapshot.state == "cancelled"
+            and pr.get("state") in {"DECLINED", "MERGED"}
+            and source.get("commit") is None
+            and pr.get("id") == snapshot.pr_number
+            and _uuid(_mapping(destination.get("repository")).get("uuid")) == target.repository_uuid
+        ):
+            raise BitbucketStatusUnpublishable("Bitbucket closed PR no longer exposes its head")
+        source_repo_uuid = _uuid(_mapping(source.get("repository")).get("uuid"))
+        try:
+            prefix = pr_commit_hash(_mapping(source.get("commit")).get("hash"))
+        except ValueError:
+            raise BitbucketStatusUnavailable("Bitbucket PR head is malformed") from None
+        if len(prefix) != 12:
+            return source_repo_uuid, prefix
+        commit = _mapping(
+            await self._request(
+                client,
+                "GET",
+                f"{_ORIGIN}/2.0/repositories/%7B%7D/%7B{source_repo_uuid}%7D/commit/{prefix}",
+                token,
+                checkpoint=lambda: checkpoint(target),
+            )
+        )
+        try:
+            return source_repo_uuid, resolved_commit_hash(commit.get("hash"), prefix)
+        except ValueError:
+            raise BitbucketStatusUnavailable("Bitbucket PR head is malformed") from None
+
+    @staticmethod
+    def _validate_pr_identity(
+        snapshot: BitbucketStatusSnapshot,
+        pr: dict[str, object],
+        head: str,
+    ) -> None:
+        target = snapshot.target
+        source = _mapping(pr.get("source"))
+        destination = _mapping(pr.get("destination"))
+        remote_state = pr.get("state")
+        allowed_closed = snapshot.state == "cancelled" and remote_state in {"DECLINED", "MERGED"}
+        if remote_state != "OPEN" and not allowed_closed:
+            raise BitbucketStatusUnavailable("Bitbucket PR is no longer open", reason="pr_not_open")
+        target_branch_ok = (
+            snapshot.state == "cancelled"
+            or snapshot.target_branch is None
+            or _mapping(destination.get("branch")).get("name") == snapshot.target_branch
+        )
+        checks = (
+            pr.get("id") == snapshot.pr_number,
+            _uuid(_mapping(destination.get("repository")).get("uuid")) == target.repository_uuid,
+            head == snapshot.head_sha,
+            _mapping(source.get("branch")).get("name") == snapshot.source_branch,
+            target_branch_ok,
+        )
+        if not all(checks):
+            raise BitbucketStatusUnavailable("Bitbucket PR head or identity changed")
+
+    async def _remote_status_matches(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        status_root: str,
+        payload: dict[str, str],
+        token: str,
+        target: BoundBitbucketTarget,
+        checkpoint: Callable[[BoundBitbucketTarget], Awaitable[None]],
+    ) -> bool:
+        remote = await self._request(
+            client,
+            "GET",
+            f"{status_root}/{payload['key']}",
+            token,
+            checkpoint=lambda: checkpoint(target),
+            missing_ok=True,
+        )
+        if remote is None:
+            return False
+        status = _mapping(remote)
+        return all(
+            status.get(field) == payload[field]
+            for field in ("key", "state", "url", "refname", "name", "description")
+        )
+
     async def _publish_once(
         self,
         snapshot: BitbucketStatusSnapshot,
@@ -456,57 +590,10 @@ class BitbucketBuildStatusPublisher:
                     not_found_reason="pr_missing",
                 )
             )
-            source = _mapping(pr.get("source"))
-            destination = _mapping(pr.get("destination"))
-            if (
-                snapshot.state == "cancelled"
-                and pr.get("state") in {"DECLINED", "MERGED"}
-                and source.get("commit") is None
-                and pr.get("id") == snapshot.pr_number
-                and _uuid(_mapping(destination.get("repository")).get("uuid"))
-                == target.repository_uuid
-            ):
-                raise BitbucketStatusUnpublishable("Bitbucket closed PR no longer exposes its head")
-            source_repo_uuid = _uuid(_mapping(source.get("repository")).get("uuid"))
-            try:
-                prefix = pr_commit_hash(_mapping(source.get("commit")).get("hash"))
-            except ValueError:
-                raise BitbucketStatusUnavailable("Bitbucket PR head is malformed") from None
-            if len(prefix) == 12:
-                commit = _mapping(
-                    await self._request(
-                        client,
-                        "GET",
-                        f"{_ORIGIN}/2.0/repositories/%7B%7D/%7B{source_repo_uuid}%7D/commit/{prefix}",
-                        credential.token,
-                        checkpoint=lambda: checkpoint(target),
-                    )
-                )
-                try:
-                    head = resolved_commit_hash(commit.get("hash"), prefix)
-                except ValueError:
-                    raise BitbucketStatusUnavailable("Bitbucket PR head is malformed") from None
-            else:
-                head = prefix
-            if pr.get("state") != "OPEN" and not (
-                snapshot.state == "cancelled" and pr.get("state") in {"DECLINED", "MERGED"}
-            ):
-                raise BitbucketStatusUnavailable(
-                    "Bitbucket PR is no longer open", reason="pr_not_open"
-                )
-            if (
-                pr.get("id") != snapshot.pr_number
-                or _uuid(_mapping(destination.get("repository")).get("uuid"))
-                != target.repository_uuid
-                or head != snapshot.head_sha
-                or _mapping(source.get("branch")).get("name") != snapshot.source_branch
-                or (
-                    snapshot.state != "cancelled"
-                    and snapshot.target_branch is not None
-                    and _mapping(destination.get("branch")).get("name") != snapshot.target_branch
-                )
-            ):
-                raise BitbucketStatusUnavailable("Bitbucket PR head or identity changed")
+            source_repo_uuid, head = await self._resolve_pr_head(
+                client, snapshot, pr, credential.token, checkpoint
+            )
+            self._validate_pr_identity(snapshot, pr, head)
             payload = bitbucket_status_payload(
                 workspace_id=target.workspace_id,
                 repository_uuid=target.repository_uuid,
@@ -516,6 +603,8 @@ class BitbucketBuildStatusPublisher:
                 run_url=run_url,
                 state=snapshot.state,
                 coverage_status=snapshot.coverage_status,
+                error_code=snapshot.error_code,
+                error_message=snapshot.error_message,
             )
             if await self._source.current(snapshot.run_id) != snapshot:
                 return False
@@ -526,22 +615,15 @@ class BitbucketBuildStatusPublisher:
                 f"{_ORIGIN}/2.0/repositories/%7B%7D/%7B{source_repo_uuid}%7D/"
                 f"commit/{snapshot.head_sha}/statuses/build"
             )
-            if verify_remote:
-                remote = await self._request(
-                    client,
-                    "GET",
-                    f"{status_root}/{payload['key']}",
-                    fresh.token,
-                    checkpoint=lambda: checkpoint(target),
-                    missing_ok=True,
-                )
-                if remote is not None:
-                    status = _mapping(remote)
-                    if all(
-                        status.get(field) == payload[field]
-                        for field in ("key", "state", "url", "refname", "name", "description")
-                    ):
-                        return True
+            if verify_remote and await self._remote_status_matches(
+                client=client,
+                status_root=status_root,
+                payload=payload,
+                token=fresh.token,
+                target=target,
+                checkpoint=checkpoint,
+            ):
+                return True
             await self._request(
                 client,
                 "POST",

@@ -34,6 +34,10 @@ from app.modules.reviews.application.conventions import (
 from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.execute_review import ReviewModel, ReviewReply
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
+from app.modules.reviews.application.gitlab_skip_notes import (
+    GitLabSkipNoteGateway,
+    notify_gitlab_skip_note,
+)
 from app.modules.reviews.application.llm import EngineName
 from app.modules.reviews.application.pr_limits import (
     RateLimitWindowCounts,
@@ -288,6 +292,14 @@ class CheckpointedProvider:
         )
 
 
+@dataclass(frozen=True)
+class ProviderStatusNotifiers:
+    """Optional provider-side status and skip-note notifiers for a worker."""
+
+    bitbucket_statuses: BitbucketStatusGateway | None = None
+    gitlab_skip_notes: GitLabSkipNoteGateway | None = None
+
+
 class HandleReviewRun:
     def __init__(
         self,
@@ -297,7 +309,7 @@ class HandleReviewRun:
         retry_queue: RunRetryQueue,
         check_runs: CheckRunGateway | None,
         worker_id: str,
-        bitbucket_statuses: BitbucketStatusGateway | None = None,
+        provider_notifiers: ProviderStatusNotifiers | None = None,
         selection: RunSelectionRule | None = None,
         delays: RetryDelays | None = None,
         attempt_deadline: timedelta = FAST_ATTEMPT_DEADLINE,
@@ -306,12 +318,14 @@ class HandleReviewRun:
         run_url: Callable[[UUID], str | None] = lambda _: None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        notifiers = provider_notifiers or ProviderStatusNotifiers()
         self._uow_factory = uow_factory
         self._pipeline = pipeline
         self._pipelines: set[asyncio.Future[bool]] = set()
         self._retry_queue = retry_queue
         self._check_runs = check_runs
-        self._bitbucket_statuses = bitbucket_statuses
+        self._bitbucket_statuses = notifiers.bitbucket_statuses
+        self._gitlab_skip_notes = notifiers.gitlab_skip_notes
         self._worker_id = worker_id
         self._selection = selection or MatchAllRuns()
         self._delays = delays or RetryDelays()
@@ -374,6 +388,39 @@ class HandleReviewRun:
         except Exception:
             _LOGGER.exception("Run %s interrupted lease cleanup failed", run_id)
 
+    async def _evaluate_queued_decision(
+        self,
+        uow: RunLifecycleUnitOfWork,
+        snapshot: RunGuardSnapshot,
+        matches: bool,
+        now: datetime,
+    ) -> tuple[str, str, str | None] | None:
+        decision = self._guard(snapshot, matches)
+        if decision is None and snapshot.attempt == 0 and is_rate_limited_trigger(snapshot.trigger):
+            counts = await uow.runs.count_rate_limit_windows(
+                run_id=snapshot.run_id,
+                workspace_id=snapshot.workspace_id,
+                repository_id=snapshot.repository_id,
+                code_change_id=snapshot.code_change_id,
+                now=now,
+            )
+            if rate_limit_exceeded(counts):
+                return ("skipped", "rate_limited", None)
+        return decision
+
+    async def _notify_without_claim(
+        self, run_id: UUID, state: str, reason: str, attempt: int
+    ) -> None:
+        # No check-run before the first claim, except an immediate T5 skip (§7).
+        if reason == "closed" or (
+            reason != "repo_disabled" and (state == "skipped" or attempt >= 1)
+        ):
+            await self._update_check_run(run_id)
+            if reason == "title_keyword_matched":
+                await notify_gitlab_skip_note(self._gitlab_skip_notes, run_id)
+        elif self._bitbucket_statuses is not None:
+            await update_bitbucket_status(self._bitbucket_statuses, run_id, self._run_url(run_id))
+
     async def _execute(self, run_id: UUID, execution: _Execution) -> DeliveryOutcome:
         matches = await self._selection.matches(run_id)
         async with self._uow_factory() as uow:
@@ -387,21 +434,7 @@ class HandleReviewRun:
             elif snapshot.state != "queued" or snapshot.available_at > now:
                 return DeliveryOutcome.ACK
             else:
-                decision = self._guard(snapshot, matches)
-                if (
-                    decision is None
-                    and snapshot.attempt == 0
-                    and is_rate_limited_trigger(snapshot.trigger)
-                ):
-                    counts = await uow.runs.count_rate_limit_windows(
-                        run_id=snapshot.run_id,
-                        workspace_id=snapshot.workspace_id,
-                        repository_id=snapshot.repository_id,
-                        code_change_id=snapshot.code_change_id,
-                        now=now,
-                    )
-                    if rate_limit_exceeded(counts):
-                        decision = ("skipped", "rate_limited", None)
+                decision = await self._evaluate_queued_decision(uow, snapshot, matches, now)
                 if decision is not None:
                     state, reason, error_message = decision
                     await uow.runs.finish(
@@ -424,16 +457,7 @@ class HandleReviewRun:
                 await uow.commit()
 
         if decision is not None:
-            state, reason, _ = decision
-            # No check-run before the first claim, except an immediate T5 skip (§7).
-            if reason == "closed" or (
-                reason != "repo_disabled" and (state == "skipped" or snapshot.attempt >= 1)
-            ):
-                await self._update_check_run(run_id)
-            elif self._bitbucket_statuses is not None:
-                await update_bitbucket_status(
-                    self._bitbucket_statuses, run_id, self._run_url(run_id)
-                )
+            await self._notify_without_claim(run_id, decision[0], decision[1], snapshot.attempt)
             return DeliveryOutcome.ACK
 
         await self._update_check_run(run_id)

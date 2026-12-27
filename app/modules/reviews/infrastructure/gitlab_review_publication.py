@@ -16,6 +16,10 @@ from app.modules.integrations.gitlab.infrastructure.run_http import (
     GitLabRunHttpError,
     JsonValue,
 )
+from app.modules.reviews.application.gitlab_skip_notes import (
+    gitlab_skip_note_body,
+    gitlab_skip_note_marker,
+)
 from app.modules.reviews.application.publication_coordinates import gitlab_text_position
 from app.modules.reviews.application.publish_run_review import (
     PublishError,
@@ -275,6 +279,24 @@ class GitLabMergeRequestDiscussionGateway:
             return SubmittedReview(summary_id, (), posted_inline_finding_ids=posted_inline)
         except httpx.TransportError:
             raise PublishError("retryable", "GitLab publication request failed") from None
+
+    async def post_skip_note(
+        self, *, project_id: int, pr_number: int, head_sha: str, keyword: str
+    ) -> int | None:
+        prefix = f"/api/v4/projects/{project_id}/merge_requests/{pr_number}"
+        marker = gitlab_skip_note_marker(keyword)
+        try:
+            await self._require_current_head(prefix, head_sha)
+            discussions = await self._discussions(f"{prefix}/discussions")
+            if _note_id_for_marker(discussions, marker) is not None:
+                return None
+            return await self._create(
+                f"{prefix}/discussions",
+                body=gitlab_skip_note_body(keyword),
+                position=None,
+            )
+        except httpx.TransportError:
+            raise PublishError("retryable", "GitLab skip note request failed") from None
 
     async def _load_version(self, prefix: str, head_sha: str) -> dict[str, str]:
         """Refresh MR versions and fail fast when the run head is no longer current."""

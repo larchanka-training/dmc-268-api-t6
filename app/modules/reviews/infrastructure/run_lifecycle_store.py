@@ -549,6 +549,17 @@ class SqlAlchemyRunLifecycleStore:
         )
         return state
 
+    async def run_skip_keyword(self, run_id: UUID) -> str | None:
+        """Return the matched title keyword for a ``title_keyword_matched`` skipped Run."""
+        keyword: str | None = await self._session.scalar(
+            select(Run.error_message).where(
+                Run.id == run_id,
+                Run.state == RunState.SKIPPED,
+                Run.error_code == "title_keyword_matched",
+            )
+        )
+        return keyword or None
+
     async def run_message(self, run_id: UUID) -> PendingRunMessage | None:
         row = (await self._session.execute(_pointer_rows().where(Run.id == run_id))).one_or_none()
         return None if row is None else _message(*row)
