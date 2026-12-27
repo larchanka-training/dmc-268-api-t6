@@ -119,6 +119,7 @@ _STATUS_BY_CODE: dict[str, int] = {
     "invalid_page": 400,
     "origin_not_allowed": 400,
     "private_origin_not_allowed": 400,
+    "project_access_denied": 403,
     "project_unavailable": 422,
     "invalid_project": 422,
     "invalid_languages": 422,

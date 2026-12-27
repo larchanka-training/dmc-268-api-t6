@@ -780,12 +780,17 @@ paths:
       tags: [gitlab]
       summary: Connect one accessible GitLab project to the portal workspace
       description: >-
-        Creates the connection, binds the project with default rules, and activates intake.
-        When the token can create project webhooks (Maintainer/Owner), the service creates the
-        project hook automatically, stores `hook_id`, and returns `webhook.autoCreated=true` with
-        `webhook.secret=null`. Otherwise (including HTTP 403/429 or hook API errors) it falls back
-        cleanly to manual setup with `webhook.autoCreated=false` and the one-time `webhook.secret`.
-        All GitLab API calls execute outside database transactions.
+        Verifies via `GET /projects/:id/members/all/:user_id` (including inherited group
+        membership) that the token owner is a project member with at least Reporter access
+        (`access_level >= 20`); non-members and lower roles are rejected with HTTP 403
+        `project_access_denied` before anything is created (`429 provider_rate_limited` and
+        `502 project_access_failed` on membership check failures). Creates the connection, binds
+        the project with default rules, and activates intake. When the token can create project
+        webhooks (Maintainer/Owner), the service creates the project hook automatically, stores
+        `hook_id`, and returns `webhook.autoCreated=true` with `webhook.secret=null`. Otherwise
+        (including roles below Maintainer, HTTP 403/429, or hook API errors) it falls back cleanly
+        to manual setup with `webhook.autoCreated=false` and the one-time `webhook.secret`. All
+        GitLab API calls execute outside database transactions.
       x-service: portal-api
       requestBody:
         required: true
@@ -800,6 +805,11 @@ paths:
               schema: { $ref: "#/components/schemas/GitLabConnectResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: The token owner is not a project member or has access below Reporter (`access_level < 20`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/BitbucketConflict" }
         "413": { $ref: "#/components/responses/PayloadTooLarge" }

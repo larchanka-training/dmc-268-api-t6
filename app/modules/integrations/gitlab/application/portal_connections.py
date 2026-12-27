@@ -23,6 +23,7 @@ from app.modules.integrations.gitlab.application.manage_connection import (
 from app.modules.repositories.application.onboard_repository import DefaultRuleSet
 
 DEFAULT_GITLAB_ORIGIN = "https://gitlab.com"
+MIN_GITLAB_CONNECT_ACCESS_LEVEL = 20
 GITLAB_WEBHOOK_EVENTS: tuple[str, ...] = ("Merge Request Hook",)
 ConnectionStatus = Literal["awaiting_webhook", "active"]
 
@@ -108,6 +109,10 @@ class GitLabDiscoveryAccess(GitLabProjectAccess, Protocol):
     async def list_projects(
         self, *, origin: str, token: str, page: int = 1, per_page: int = 100
     ) -> DiscoveredGitLabProjectPage: ...
+
+    async def verify_project_membership(
+        self, *, origin: str, token: str, project_id: int
+    ) -> None: ...
 
 
 class GitLabPortalStore(Protocol):
@@ -211,6 +216,11 @@ class ManageGitLabPortalConnections:
     ) -> PortalConnectResult:
         _require_workspace_scope(scope, workspace_id)
         origin = self._origins.validate(DEFAULT_GITLAB_ORIGIN)
+        await self._projects.verify_project_membership(
+            origin=origin,
+            token=token,
+            project_id=project_id,
+        )
         installation_id = uuid4()
         webhook_secret = self._secret_factory()
         await self._manager.create(
@@ -233,46 +243,14 @@ class ManageGitLabPortalConnections:
             await self._cleanup_partial_connection(installation_id)
             raise
         webhook_url = self.webhook_url(activated.installation_id)
-        auto_created = False
-        if self._hooks is not None:
-            hook_id = await self._hooks.create_project_hook(
-                origin=origin,
-                token=token,
-                project_id=project_id,
-                url=webhook_url,
-                secret=webhook_secret,
-            )
-            if hook_id is not None:
-                try:
-                    stored = await self._record_hook_id(activated.installation_id, hook_id)
-                except Exception as error:
-                    _LOGGER.warning(
-                        "GitLab webhook hook ID persistence failed",
-                        extra={
-                            "installation_id": str(activated.installation_id),
-                            "hook_id": hook_id,
-                            "error_type": type(error).__name__,
-                        },
-                    )
-                    stored = False
-                if stored:
-                    auto_created = True
-                else:
-                    removed = await self._hooks.delete_project_hook(
-                        origin=origin,
-                        token=token,
-                        project_id=project_id,
-                        hook_id=hook_id,
-                    )
-                    if not removed:
-                        _LOGGER.warning(
-                            "GitLab compensating project hook delete failed",
-                            extra={
-                                "installation_id": str(activated.installation_id),
-                                "project_id": project_id,
-                                "hook_id": hook_id,
-                            },
-                        )
+        auto_created = await self._setup_project_hook(
+            installation_id=activated.installation_id,
+            origin=origin,
+            token=token,
+            project_id=project_id,
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+        )
         return PortalConnectResult(
             installation_id=activated.installation_id,
             repository_id=binding.repository_id,
@@ -284,6 +262,77 @@ class ManageGitLabPortalConnections:
             webhook_secret=None if auto_created else webhook_secret,
             webhook_auto_created=auto_created,
         )
+
+    async def _setup_project_hook(
+        self,
+        *,
+        installation_id: UUID,
+        origin: str,
+        token: str,
+        project_id: int,
+        webhook_url: str,
+        webhook_secret: str,
+    ) -> bool:
+        if self._hooks is None:
+            return False
+        hook_id = await self._hooks.create_project_hook(
+            origin=origin,
+            token=token,
+            project_id=project_id,
+            url=webhook_url,
+            secret=webhook_secret,
+        )
+        if hook_id is None:
+            return False
+        try:
+            stored = await self._record_hook_id(installation_id, hook_id)
+        except Exception as error:
+            _LOGGER.warning(
+                "GitLab webhook hook ID persistence failed",
+                extra={
+                    "installation_id": str(installation_id),
+                    "hook_id": hook_id,
+                    "error_type": type(error).__name__,
+                },
+            )
+            stored = False
+        if stored:
+            return True
+        await self._compensate_project_hook(
+            installation_id=installation_id,
+            origin=origin,
+            token=token,
+            project_id=project_id,
+            hook_id=hook_id,
+        )
+        return False
+
+    async def _compensate_project_hook(
+        self,
+        *,
+        installation_id: UUID,
+        origin: str,
+        token: str,
+        project_id: int,
+        hook_id: int,
+    ) -> None:
+        if self._hooks is None:
+            return
+        removed = await self._hooks.delete_project_hook(
+            origin=origin,
+            token=token,
+            project_id=project_id,
+            hook_id=hook_id,
+        )
+        if not removed:
+            _LOGGER.warning(
+                "GitLab compensating project hook delete failed",
+                extra={
+                    "installation_id": str(installation_id),
+                    "project_id": project_id,
+                    "hook_id": hook_id,
+                },
+            )
 
     async def disconnect(
         self,
