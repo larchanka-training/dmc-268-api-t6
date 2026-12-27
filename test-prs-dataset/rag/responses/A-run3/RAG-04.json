@@ -1,1 +1,1 @@
-{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The new constant and validation ensure uploads are never purged below the minimum retention period, and the function signature and docstring remain unchanged.", "effort": "none"}}
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The retention policy enforces a minimum of 30 days and the purge function correctly counts and deletes older uploads.", "effort": "none"}}

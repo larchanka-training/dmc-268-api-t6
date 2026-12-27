@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The function is now internal (`function` instead of `export function`), reducing the public API surface without changing behavior.", "effort": "none"}}

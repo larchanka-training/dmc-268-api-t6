@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The `slip_title` docstring clarifies the function’s purpose, and `extend_due_date` now accepts a configurable `days` parameter instead of a hardcoded 7-day extension.", "effort": "none"}}

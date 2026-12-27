@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new helper `last_active_label` uses the existing `recent` function and formats the result clearly. The `kind_label` helper is concise and readable.", "effort": "none"}}

@@ -1,5 +1,5 @@
 {
-  "corpus_digest": "sha256-v1:167fce233b630a026927a02addeb5dac31df2edfc2d56ee9e74903796dfe73cb",
+  "corpus_digest": "sha256-v1:d18fb6cdad6b83cddda636fa9e6e94eda522e2951de9c1cd4557aacf8eb95e85",
   "model_id": "mistral-small-4",
   "prompt_path": "review/prompts/review.system.v10.md",
   "prompt_sha": "c2015e2e8f35d8b213fd76253bf8664dfe1ad24aef6143b362c4c74c3504e47f",
@@ -29,7 +29,11 @@
     "RAG-22": "responses/RAG-22.json",
     "RAG-23": "responses/RAG-23.json",
     "RAG-24": "responses/RAG-24.json",
-    "RAG-25": "responses/RAG-25.json"
+    "RAG-25": "responses/RAG-25.json",
+    "RAG-26": "responses/RAG-26.json",
+    "RAG-27": "responses/RAG-27.json",
+    "RAG-28": "responses/RAG-28.json",
+    "RAG-29": "responses/RAG-29.json"
   },
   "run_metadata": {
     "baseline_publishable": true,
@@ -258,6 +262,42 @@
         "first_provider_label": "mistral",
         "gateway_status": "accepted",
         "paid_metadata_error": false
+      },
+      "RAG-26": {
+        "first_call": "answer",
+        "first_kind": "primary",
+        "first_model": "mistral-small-4",
+        "first_provider_digest": "sha256-v1:8e1af0131864f4488dc577f497afcf5c87b74b237e86f0322abf99e8c2ef018a",
+        "first_provider_label": "mistral",
+        "gateway_status": "accepted",
+        "paid_metadata_error": false
+      },
+      "RAG-27": {
+        "first_call": "answer",
+        "first_kind": "primary",
+        "first_model": "mistral-small-4",
+        "first_provider_digest": "sha256-v1:8e1af0131864f4488dc577f497afcf5c87b74b237e86f0322abf99e8c2ef018a",
+        "first_provider_label": "mistral",
+        "gateway_status": "accepted",
+        "paid_metadata_error": false
+      },
+      "RAG-28": {
+        "first_call": "answer",
+        "first_kind": "primary",
+        "first_model": "mistral-small-4",
+        "first_provider_digest": "sha256-v1:8e1af0131864f4488dc577f497afcf5c87b74b237e86f0322abf99e8c2ef018a",
+        "first_provider_label": "mistral",
+        "gateway_status": "accepted",
+        "paid_metadata_error": false
+      },
+      "RAG-29": {
+        "first_call": "answer",
+        "first_kind": "primary",
+        "first_model": "mistral-small-4",
+        "first_provider_digest": "sha256-v1:8e1af0131864f4488dc577f497afcf5c87b74b237e86f0322abf99e8c2ef018a",
+        "first_provider_label": "mistral",
+        "gateway_status": "accepted",
+        "paid_metadata_error": false
       }
     },
     "effective_settings": {
@@ -315,31 +355,35 @@
     "engine": "fast",
     "fallback_model_id": "mistral-small-3.2-24b",
     "latency_ms": {
-      "RAG-01": 6084,
-      "RAG-02": 4265,
-      "RAG-03": 4541,
-      "RAG-04": 2044,
-      "RAG-05": 1933,
-      "RAG-06": 1922,
-      "RAG-07": 1894,
-      "RAG-08": 1863,
-      "RAG-09": 1934,
-      "RAG-10": 3316,
-      "RAG-11": 2442,
-      "RAG-12": 3244,
-      "RAG-13": 5242,
-      "RAG-14": 4113,
-      "RAG-15": 1724,
-      "RAG-16": 1869,
-      "RAG-17": 1898,
-      "RAG-18": 5010,
-      "RAG-19": 1711,
-      "RAG-20": 2841,
-      "RAG-21": 1772,
-      "RAG-22": 1899,
-      "RAG-23": 1705,
-      "RAG-24": 1915,
-      "RAG-25": 2096
+      "RAG-01": 4836,
+      "RAG-02": 4174,
+      "RAG-03": 6264,
+      "RAG-04": 1811,
+      "RAG-05": 7268,
+      "RAG-06": 2023,
+      "RAG-07": 2454,
+      "RAG-08": 1983,
+      "RAG-09": 2290,
+      "RAG-10": 4873,
+      "RAG-11": 1823,
+      "RAG-12": 2925,
+      "RAG-13": 5419,
+      "RAG-14": 4642,
+      "RAG-15": 4665,
+      "RAG-16": 1571,
+      "RAG-17": 7308,
+      "RAG-18": 1191,
+      "RAG-19": 2045,
+      "RAG-20": 1292,
+      "RAG-21": 1709,
+      "RAG-22": 1708,
+      "RAG-23": 1360,
+      "RAG-24": 2706,
+      "RAG-25": 7421,
+      "RAG-26": 3680,
+      "RAG-27": 3240,
+      "RAG-28": 3949,
+      "RAG-29": 3719
     },
     "nonpublishable_case_ids": [],
     "policy_arm": "none",
@@ -537,9 +581,9 @@
       },
       "RAG-22": {
         "fallback_called": false,
-        "non_rag_prompt_digest": "sha256-v1:dfd01baac4f14603ac62982f5a5fdf2ab565a7e817fd74bb904189d7e9641675",
+        "non_rag_prompt_digest": "sha256-v1:397de71906094f3c28c70cb27d8563961c0f725d5c1db713434b5e5ac1144d5e",
         "offline_retrieved_ids": [],
-        "prompt_digest": "sha256-v1:dfd01baac4f14603ac62982f5a5fdf2ab565a7e817fd74bb904189d7e9641675",
+        "prompt_digest": "sha256-v1:397de71906094f3c28c70cb27d8563961c0f725d5c1db713434b5e5ac1144d5e",
         "repair_called": false,
         "retrieved": [],
         "trimmed": false
@@ -564,16 +608,52 @@
       },
       "RAG-25": {
         "fallback_called": false,
-        "non_rag_prompt_digest": "sha256-v1:1ac8f61aff02d220535b5210851ce430a0b44e474c63fc67c5d27c1c3c4c0635",
+        "non_rag_prompt_digest": "sha256-v1:fe76b102d6f72a507b1ef4c982dd32c75442acdb88e8daf3a909af421a2ca16b",
         "offline_retrieved_ids": [],
-        "prompt_digest": "sha256-v1:1ac8f61aff02d220535b5210851ce430a0b44e474c63fc67c5d27c1c3c4c0635",
+        "prompt_digest": "sha256-v1:fe76b102d6f72a507b1ef4c982dd32c75442acdb88e8daf3a909af421a2ca16b",
+        "repair_called": false,
+        "retrieved": [],
+        "trimmed": false
+      },
+      "RAG-26": {
+        "fallback_called": false,
+        "non_rag_prompt_digest": "sha256-v1:5b94e6ee2ea32024984397bd42f2fb5555187709fb7a3dae67c00ed82d9c75cb",
+        "offline_retrieved_ids": [],
+        "prompt_digest": "sha256-v1:5b94e6ee2ea32024984397bd42f2fb5555187709fb7a3dae67c00ed82d9c75cb",
+        "repair_called": false,
+        "retrieved": [],
+        "trimmed": false
+      },
+      "RAG-27": {
+        "fallback_called": false,
+        "non_rag_prompt_digest": "sha256-v1:3f84bcab26da80f51e561d2d9885e45a17f9fdfabfa52b669a505f81382b2069",
+        "offline_retrieved_ids": [],
+        "prompt_digest": "sha256-v1:3f84bcab26da80f51e561d2d9885e45a17f9fdfabfa52b669a505f81382b2069",
+        "repair_called": false,
+        "retrieved": [],
+        "trimmed": false
+      },
+      "RAG-28": {
+        "fallback_called": false,
+        "non_rag_prompt_digest": "sha256-v1:a8bb7901bb615ed3e2d1ab3e7bac55d16f0133549aa48a3e56df05c10ee427f6",
+        "offline_retrieved_ids": [],
+        "prompt_digest": "sha256-v1:a8bb7901bb615ed3e2d1ab3e7bac55d16f0133549aa48a3e56df05c10ee427f6",
+        "repair_called": false,
+        "retrieved": [],
+        "trimmed": false
+      },
+      "RAG-29": {
+        "fallback_called": false,
+        "non_rag_prompt_digest": "sha256-v1:f4c05571ec5184fc8083321469c1a242c3db9de33ba59dee1d3fc9d3477cc5f9",
+        "offline_retrieved_ids": [],
+        "prompt_digest": "sha256-v1:f4c05571ec5184fc8083321469c1a242c3db9de33ba59dee1d3fc9d3477cc5f9",
         "repair_called": false,
         "retrieved": [],
         "trimmed": false
       }
     },
-    "rag_index_digest": "sha256-v1:4b24013bbc1e62541d4bc7e6801d7003019d1b0a3a01d2933b2b100256ab8639",
-    "recorded_at": "2026-12-18T08:58:40.534073Z",
+    "rag_index_digest": "sha256-v1:a2be36db7cd977e0ee4d67b5ffd565c87298bb5eaf541e81b79316442cf4c19e",
+    "recorded_at": "2026-12-26T17:30:43.212227Z",
     "snapshot_pseudo_revisions": {
       "RAG-01": {
         "base": "d22f4893f05393ca688aebba25d6cfeeb96eb54e",
@@ -674,104 +754,120 @@
       "RAG-25": {
         "base": "0f7797273079bca9c9779fbbb6293689370cdac2",
         "head": "cbb674dbfbc933d6e37e6ab5d0c4b9772469055f"
+      },
+      "RAG-26": {
+        "base": "efe519d1cb0b49d858cc1773934baa43b5e3e408",
+        "head": "8acdbeeb0da963bb6f128b47b31e0c3e48b362b6"
+      },
+      "RAG-27": {
+        "base": "bb319f51b0029ae5d2beecfa92a5b9e913c8d92d",
+        "head": "f1501849cb8abfb03fb183e83f5a177a0cee0645"
+      },
+      "RAG-28": {
+        "base": "dc674cd5b18d7ff9900f175e3fe75021677b380d",
+        "head": "c81037ca6f790e044530d90fb7e6c14ecbf07596"
+      },
+      "RAG-29": {
+        "base": "60440ccbfd4c661c1713e864704e23f6a5ea1f46",
+        "head": "9444b458cb67b4a767da69d1ddf7a605d8d08d98"
       }
     },
-    "static_digest_without_prompt": "sha256-v1:b520c47e013771f5f43c127189f2f1d09f8b8f925e6a2fc5dda2dd6ad772316a",
+    "static_digest_without_prompt": "sha256-v1:888f3ed5b81b8fac213a63b154319e00a19de8eb3d8b0d18ae7c65fdcec0449c",
     "usage": {
       "RAG-01": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.000503",
+          "cache_read_tokens": 6292,
+          "cost_usd": "0.000362",
           "operation": "review",
           "tokens_in": 6556,
-          "tokens_out": 315
+          "tokens_out": 325
         }
       ],
       "RAG-02": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.000532",
+          "cache_read_tokens": 5780,
+          "cost_usd": "0.000285",
           "operation": "review",
           "tokens_in": 5988,
-          "tokens_out": 501
+          "tokens_out": 236
         }
       ],
       "RAG-03": [
         {
-          "cache_read_tokens": 5316,
-          "cost_usd": "0.000561",
+          "cache_read_tokens": 6164,
+          "cost_usd": "0.000452",
           "operation": "review",
           "tokens_in": 6425,
-          "tokens_out": 440
+          "tokens_out": 466
         }
       ],
       "RAG-04": [
         {
-          "cache_read_tokens": 5316,
-          "cost_usd": "0.000307",
+          "cache_read_tokens": 6164,
+          "cost_usd": "0.000179",
           "operation": "review",
           "tokens_in": 6399,
-          "tokens_out": 62
+          "tokens_out": 59
         }
       ],
       "RAG-05": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.000282",
+          "cache_read_tokens": 5908,
+          "cost_usd": "0.000184",
           "operation": "review",
           "tokens_in": 6151,
-          "tokens_out": 82
+          "tokens_out": 70
         }
       ],
       "RAG-06": [
         {
-          "cache_read_tokens": 5284,
-          "cost_usd": "0.000465",
+          "cache_read_tokens": 7060,
+          "cost_usd": "0.000202",
           "operation": "review",
           "tokens_in": 7257,
-          "tokens_out": 79
+          "tokens_out": 81
         }
       ],
       "RAG-07": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000275",
+          "cache_read_tokens": 6036,
+          "cost_usd": "0.000175",
           "operation": "review",
           "tokens_in": 6236,
-          "tokens_out": 57
+          "tokens_out": 65
         }
       ],
       "RAG-08": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000352",
+          "cache_read_tokens": 6420,
+          "cost_usd": "0.000193",
           "operation": "review",
           "tokens_in": 6681,
-          "tokens_out": 63
+          "tokens_out": 67
         }
       ],
       "RAG-09": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000228",
+          "cache_read_tokens": 5780,
+          "cost_usd": "0.000156",
           "operation": "review",
           "tokens_in": 5943,
-          "tokens_out": 60
+          "tokens_out": 51
         }
       ],
       "RAG-10": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000371",
+          "cache_read_tokens": 5908,
+          "cost_usd": "0.0003",
           "operation": "review",
           "tokens_in": 6180,
-          "tokens_out": 217
+          "tokens_out": 239
         }
       ],
       "RAG-11": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000346",
+          "cache_read_tokens": 6420,
+          "cost_usd": "0.000185",
           "operation": "review",
           "tokens_in": 6593,
           "tokens_out": 76
@@ -779,107 +875,107 @@
       ],
       "RAG-12": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.000467",
+          "cache_read_tokens": 6164,
+          "cost_usd": "0.000283",
           "operation": "review",
           "tokens_in": 6310,
-          "tokens_out": 323
+          "tokens_out": 238
         }
       ],
       "RAG-13": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000463",
+          "cache_read_tokens": 6036,
+          "cost_usd": "0.000453",
           "operation": "review",
           "tokens_in": 6295,
-          "tokens_out": 327
+          "tokens_out": 470
         }
       ],
       "RAG-14": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000546",
+          "cache_read_tokens": 6164,
+          "cost_usd": "0.000412",
           "operation": "review",
           "tokens_in": 6358,
-          "tokens_out": 438
+          "tokens_out": 422
         }
       ],
       "RAG-15": [
         {
-          "cache_read_tokens": 5316,
-          "cost_usd": "0.000327",
+          "cache_read_tokens": 6292,
+          "cost_usd": "0.000325",
           "operation": "review",
           "tokens_in": 6489,
-          "tokens_out": 69
+          "tokens_out": 286
         }
       ],
       "RAG-16": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.00033",
+          "cache_read_tokens": 6292,
+          "cost_usd": "0.000182",
           "operation": "review",
           "tokens_in": 6487,
-          "tokens_out": 70
+          "tokens_out": 69
         }
       ],
       "RAG-17": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000235",
+          "cache_read_tokens": 5780,
+          "cost_usd": "0.000441",
           "operation": "review",
           "tokens_in": 6005,
-          "tokens_out": 55
+          "tokens_out": 468
         }
       ],
       "RAG-18": [
         {
-          "cache_read_tokens": 5316,
-          "cost_usd": "0.000493",
+          "cache_read_tokens": 5652,
+          "cost_usd": "0.000173",
           "operation": "review",
           "tokens_in": 5921,
-          "tokens_out": 463
+          "tokens_out": 53
         }
       ],
       "RAG-19": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.000245",
+          "cache_read_tokens": 5780,
+          "cost_usd": "0.000173",
           "operation": "review",
           "tokens_in": 6036,
-          "tokens_out": 55
+          "tokens_out": 53
         }
       ],
       "RAG-20": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.000381",
+          "cache_read_tokens": 5780,
+          "cost_usd": "0.000164",
           "operation": "review",
           "tokens_in": 5953,
-          "tokens_out": 289
+          "tokens_out": 60
         }
       ],
       "RAG-21": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.00035",
+          "cache_read_tokens": 6420,
+          "cost_usd": "0.000176",
           "operation": "review",
           "tokens_in": 6624,
-          "tokens_out": 67
+          "tokens_out": 55
         }
       ],
       "RAG-22": [
         {
-          "cache_read_tokens": 5300,
-          "cost_usd": "0.000337",
+          "cache_read_tokens": 6420,
+          "cost_usd": "0.000177",
           "operation": "review",
-          "tokens_in": 6557,
-          "tokens_out": 64
+          "tokens_in": 6610,
+          "tokens_out": 60
         }
       ],
       "RAG-23": [
         {
-          "cache_read_tokens": 5332,
-          "cost_usd": "0.00022",
+          "cache_read_tokens": 5652,
+          "cost_usd": "0.000173",
           "operation": "review",
           "tokens_in": 5915,
           "tokens_out": 55
@@ -887,8 +983,8 @@
       ],
       "RAG-24": [
         {
-          "cache_read_tokens": 5316,
-          "cost_usd": "0.000318",
+          "cache_read_tokens": 6292,
+          "cost_usd": "0.000173",
           "operation": "review",
           "tokens_in": 6490,
           "tokens_out": 55
@@ -896,17 +992,53 @@
       ],
       "RAG-25": [
         {
-          "cache_read_tokens": 5316,
-          "cost_usd": "0.000333",
+          "cache_read_tokens": 6420,
+          "cost_usd": "0.000426",
           "operation": "review",
-          "tokens_in": 6497,
-          "tokens_out": 76
+          "tokens_in": 6659,
+          "tokens_out": 425
+        }
+      ],
+      "RAG-26": [
+        {
+          "cache_read_tokens": 5908,
+          "cost_usd": "0.000327",
+          "operation": "review",
+          "tokens_in": 6132,
+          "tokens_out": 292
+        }
+      ],
+      "RAG-27": [
+        {
+          "cache_read_tokens": 5652,
+          "cost_usd": "0.000274",
+          "operation": "review",
+          "tokens_in": 5841,
+          "tokens_out": 227
+        }
+      ],
+      "RAG-28": [
+        {
+          "cache_read_tokens": 5652,
+          "cost_usd": "0.000295",
+          "operation": "review",
+          "tokens_in": 5868,
+          "tokens_out": 252
+        }
+      ],
+      "RAG-29": [
+        {
+          "cache_read_tokens": 5652,
+          "cost_usd": "0.000305",
+          "operation": "review",
+          "tokens_in": 5886,
+          "tokens_out": 262
         }
       ]
     }
   },
   "schema_version": 1,
-  "static_digest": "sha256-v1:d9d008881a4f9875568aaca2906d1abd0205b3e70169e884206da0e09a8e190f",
+  "static_digest": "sha256-v1:f9e5174cc34aa1a895af2d85c0fb2561ba60b9989c6f7b0e6fa8099ae2cce45c",
   "static_inputs": [
     "app/bootstrap/llm_gateway.py",
     "app/common/application/languages.py",

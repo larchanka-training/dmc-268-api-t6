@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The function now validates its input type and documents its purpose. The caller in `receiving.py` already passes integers, so the new guard is defensive without breaking compatibility.", "effort": "none"}}

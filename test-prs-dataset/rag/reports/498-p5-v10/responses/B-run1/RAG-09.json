@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The `slugify` function is now private, which prevents accidental misuse and keeps the API surface minimal. The exported `postPath` and `feedEntryId` utilities continue to work as before.", "effort": "none"}}

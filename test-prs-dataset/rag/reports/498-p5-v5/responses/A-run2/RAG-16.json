@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new pagination helper `pageAtOffset` is implemented with a clear offset-to-page conversion and bounds the offset to non-negative values.", "effort": "none"}}

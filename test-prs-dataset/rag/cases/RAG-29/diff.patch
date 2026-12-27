@@ -1,0 +1,10 @@
+diff --git a/lockers/limits.py b/lockers/limits.py
+index c719edc..b7c275c 100644
+--- a/lockers/limits.py
++++ b/lockers/limits.py
+@@ -5,4 +5,4 @@ MAX_PARCEL_GRAMS = 20_000
+ 
+ def fits_locker(weight_grams: int) -> bool:
+     """Tell whether a locker takes the parcel: up to MAX_PARCEL_GRAMS, that weight included."""
+-    return weight_grams <= MAX_PARCEL_GRAMS
++    return weight_grams < MAX_PARCEL_GRAMS

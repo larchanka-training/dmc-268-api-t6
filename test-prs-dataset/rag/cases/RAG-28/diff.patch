@@ -1,0 +1,10 @@
+diff --git a/greenhouse/moisture.py b/greenhouse/moisture.py
+index 2f6b98f..dd4f812 100644
+--- a/greenhouse/moisture.py
++++ b/greenhouse/moisture.py
+@@ -5,4 +5,4 @@ DRY_PERCENT = 30
+ 
+ def needs_water(moisture_percent: int) -> bool:
+     """Tell whether a bed is dry: true when its moisture is below DRY_PERCENT."""
+-    return moisture_percent < DRY_PERCENT
++    return moisture_percent > DRY_PERCENT

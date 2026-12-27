@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "indexed_commit_sha": "dc674cd5b18d7ff9900f175e3fe75021677b380d",
+  "extractor": {
+    "limits_version": "limits/v1:fdf4e4d96f1a13a708d0af7b941297dc",
+    "parser_profile": "39409961245fa4d8e7284fe26c974a79dea7225e088d7bdbbd17c83384e1271a",
+    "exclusions_version": "index-exclusions/v2"
+  },
+  "file_count": 4,
+  "symbol_count": 5,
+  "files": [
+    {
+      "path": "greenhouse/__init__.py",
+      "blob_sha": "5f70c10381dfcec921976b4fe8a2d7b7baa2a55e"
+    },
+    {
+      "path": "greenhouse/irrigation.py",
+      "blob_sha": "c6f02c124907f948da1be205966bdfbd40359a9d"
+    },
+    {
+      "path": "greenhouse/moisture.py",
+      "blob_sha": "2f6b98f0eccdcd71d10d4a86fedaaed6338a58b5"
+    },
+    {
+      "path": "greenhouse/valves.py",
+      "blob_sha": "b6bb4827e31316c77fede6161c76707f08ee1b33"
+    }
+  ],
+  "edges": [
+    {
+      "path": "greenhouse/irrigation.py",
+      "kind": "imports",
+      "target_path": "greenhouse/moisture.py",
+      "target_name": ""
+    },
+    {
+      "path": "greenhouse/irrigation.py",
+      "kind": "imports",
+      "target_path": "greenhouse/valves.py",
+      "target_name": ""
+    },
+    {
+      "path": "greenhouse/irrigation.py",
+      "kind": "uses_imported",
+      "target_path": "greenhouse/moisture.py",
+      "target_name": "needs_water"
+    },
+    {
+      "path": "greenhouse/irrigation.py",
+      "kind": "uses_imported",
+      "target_path": "greenhouse/valves.py",
+      "target_name": "open_valve"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The new `Speed` type and `SPEED_FACTOR` constant are introduced, and `shippingCents` is updated to accept a `speed` parameter and apply the factor. The existing `ZONE_RATES` usage is preserved.", "effort": "none"}}

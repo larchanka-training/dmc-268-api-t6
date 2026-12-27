@@ -1,1 +1,1 @@
-{"findings":[],"summary":{"problem":"No defect was found in this change.", "done_well":"The sorting order was inverted to place newer postings first, which matches the docstring and the function name.", "effort":"none"}}
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The sorting order is now explicitly reversed, which matches the docstring’s intent to reflect the statement’s listing order.", "effort": "none"}}

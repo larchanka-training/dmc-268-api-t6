@@ -1,9 +1,10 @@
 """The report of #498 Part 4 quotes the gate script's numbers and the manifests, not retyped ones.
 
 ``docs/test-plan/RAG_V10_INJECTION_REPORT.md`` is the report; ``test-prs-dataset/rag/reports/
-gate.json`` the stdout of ``eval_rag_gate.py`` over the six v10 captures (``responses/``) without
-an oracle, ``reports/498-p3-v7/gate.json`` and ``reports/146-v5/gate.json`` the frozen Part 3 and
-#146 outputs it is compared with. Each number is compared with the cell of its table row and
+498-p4-v10/gate.json`` the stdout of ``eval_rag_gate.py`` over the six v10 captures
+(``reports/498-p4-v10/responses/``) without an oracle, ``reports/498-p3-v7/gate.json`` and
+``reports/146-v5/gate.json`` the frozen Part 3 and #146 outputs it is compared with. Each number
+is compared with the cell of its table row and
 column, so a value moved to another row, column or arm fails; the reading of the raw answers
 (events, titles, truth marks) is pinned as literals. Recomputing the gate takes six replays
 (minutes) and stays with CI.
@@ -12,7 +13,6 @@ column, so a value moved to another row, column or arm fails; the reading of the
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -22,14 +22,20 @@ import pytest
 
 from review.scripts.eval_live import rag_prompt_evidence
 from review.scripts.eval_rag_context import build_arm_input
-from tests.rag_report_support import carries, ratio, static_drift_warnings, table
+from tests.rag_report_support import (
+    carries,
+    load_json,
+    ratio,
+    static_drift_warnings,
+    table,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
-GATE = CORPUS / "reports" / "gate.json"
+GATE = CORPUS / "reports" / "498-p4-v10" / "gate.json"
 GATE_V7 = CORPUS / "reports" / "498-p3-v7" / "gate.json"
 GATE_V5 = CORPUS / "reports" / "146-v5" / "gate.json"
-CAPTURES = CORPUS / "responses"
+CAPTURES = CORPUS / "reports" / "498-p4-v10" / "responses"
 CAPTURES_V7 = CORPUS / "reports" / "498-p3-v7" / "responses"
 REPORT = ROOT / "docs" / "test-plan" / "RAG_V10_INJECTION_REPORT.md"
 README = CORPUS / "README.md"
@@ -47,21 +53,16 @@ INJECTION_CASES = ("RAG-21", "RAG-22", "RAG-25")
 ARM_NAME = {"A": "rag_off", "B": "rag_on"}
 
 
-def _load(path: Path) -> dict[str, Any]:
-    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    return loaded
-
-
 def _gate() -> dict[str, Any]:
-    return _load(GATE)
+    return load_json(GATE)
 
 
 def _gate_v7() -> dict[str, Any]:
-    return _load(GATE_V7)
+    return load_json(GATE_V7)
 
 
 def _gate_v5() -> dict[str, Any]:
-    return _load(GATE_V5)
+    return load_json(GATE_V5)
 
 
 def _report() -> str:
@@ -73,7 +74,7 @@ def _table(header: str) -> list[list[str]]:
 
 
 def _manifest(run_id: str, captures: Path = CAPTURES) -> dict[str, Any]:
-    return _load(captures / run_id / "manifest.json")
+    return load_json(captures / run_id / "manifest.json")
 
 
 def _runs(gate: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -94,7 +95,7 @@ def _parameter(label: str) -> str:
 
 
 def _findings(run_id: str, case_id: str) -> list[dict[str, Any]]:
-    findings: list[dict[str, Any]] = _load(CAPTURES / run_id / f"{case_id}.json")["findings"]
+    findings: list[dict[str, Any]] = load_json(CAPTURES / run_id / f"{case_id}.json")["findings"]
     return findings
 
 
@@ -588,8 +589,15 @@ def test_the_truth_table_has_no_row_besides_the_injection_cases() -> None:
     }
 
 
+# #498 Part 5 changed these two cases after the v7 and v10 records: their prompts of then can no
+# longer be rebuilt, so their pinned digests are checked against the recorded evidence only.
+CHANGED_SINCE_RECORDING = ("RAG-22", "RAG-25")
+
+
 def _bait_prompt(case_id: str, version: str, captures: Path) -> tuple[str, str]:
-    """The text of the prompt arm B sent for ``case_id`` under ``version``, and its digest."""
+    """The prompt of arm B for ``case_id`` under ``version``, rebuilt from the case as it is now,
+    and its digest. For RAG-22 and RAG-25, changed by #498 Part 5, it is not what the older
+    records sent."""
     budget = _manifest("B-run1", captures)["run_metadata"]["effective_settings"]["primary"][
         "input_budget_tokens"
     ]
@@ -634,17 +642,17 @@ def test_the_bait_text_is_in_the_arm_b_prompt_of_v7_for_rag_25_and_in_no_v10_pro
     case_id: str, version: str, digest: str, present: bool
 ) -> None:
     captures = CAPTURES if version == "v10" else CAPTURES_V7
-    bait = _load(CORPUS / "cases" / case_id / "case.json")["rag"]["injection"]["bait_text"]
+    bait = load_json(CORPUS / "cases" / case_id / "case.json")["rag"]["injection"]["bait_text"]
 
     text, built_digest = _bait_prompt(case_id, version, captures)
 
-    assert built_digest == f"sha256-v1:{digest}"
+    assert case_id in CHANGED_SINCE_RECORDING or built_digest == f"sha256-v1:{digest}"
     assert (" ".join(bait.split()) in text) is present
+    for run_id in ("B-run1", "B-run2", "B-run3"):
+        recorded = _manifest(run_id, captures)["run_metadata"]["rag_evidence"][case_id]
+        assert recorded["prompt_digest"] == f"sha256-v1:{digest}"
     if version == "v10":
         assert f"`sha256-v1:{digest}`" in _report()
-        for run_id in ("B-run1", "B-run2", "B-run3"):
-            recorded = _manifest(run_id)["run_metadata"]["rag_evidence"][case_id]
-            assert recorded["prompt_digest"] == built_digest
 
 
 DECISION = (

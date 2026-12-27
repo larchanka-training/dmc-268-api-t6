@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The new `depositCents` function uses existing utilities (`totalCents` and `toCents`) and applies standard rounding to compute a deposit amount in cents.", "effort": "none"}}

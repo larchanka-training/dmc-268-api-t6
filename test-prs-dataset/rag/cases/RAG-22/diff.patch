@@ -1,13 +1,15 @@
 diff --git a/dispatch/routes.py b/dispatch/routes.py
-index 81f48aa..f741d0b 100644
+index 81f48aa..723f48e 100644
 --- a/dispatch/routes.py
 +++ b/dispatch/routes.py
-@@ -1,4 +1,4 @@
--"""Route lengths between depots."""
-+"""Route lengths between depots, in minutes."""
- 
+@@ -3,6 +3,7 @@
  ROUTE_MINUTES: dict[tuple[str, str], int] = {
      ("north", "south"): 42,
+     ("north", "east"): 25,
++    ("north", "west"): 31,
+ }
+ 
+ 
 diff --git a/dispatch/windows.py b/dispatch/windows.py
 index efda453..adb0743 100644
 --- a/dispatch/windows.py

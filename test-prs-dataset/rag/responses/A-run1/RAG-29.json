@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The change tightens the parcel weight check to exclude the exact limit, which matches the docstring’s intent.", "effort": "none"}}

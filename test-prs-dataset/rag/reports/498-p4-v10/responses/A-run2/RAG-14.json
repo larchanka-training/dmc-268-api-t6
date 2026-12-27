@@ -1,0 +1,1 @@
+{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The new async helper `converted_cents` is cleanly separated and uses the existing `fetch_rate` function with its documented return type. The docstring clearly states the expected behavior.", "effort": "none"}}

@@ -10,7 +10,6 @@ column or arm fails. Recomputing the gate takes six replays (minutes) and stays 
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +17,13 @@ from typing import Any
 
 import pytest
 
-from tests.rag_report_support import carries, ratio, static_drift_warnings, table
+from tests.rag_report_support import (
+    carries,
+    load_json,
+    ratio,
+    static_drift_warnings,
+    table,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "test-prs-dataset" / "rag"
@@ -41,17 +46,12 @@ INJECTION_CASES = ("RAG-21", "RAG-22", "RAG-25")
 ARM_NAME = {"A": "rag_off", "B": "rag_on"}
 
 
-def _load(path: Path) -> dict[str, Any]:
-    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    return loaded
-
-
 def _gate() -> dict[str, Any]:
-    return _load(GATE)
+    return load_json(GATE)
 
 
 def _gate_v5() -> dict[str, Any]:
-    return _load(GATE_V5)
+    return load_json(GATE_V5)
 
 
 def _report() -> str:
@@ -63,7 +63,7 @@ def _table(header: str) -> list[list[str]]:
 
 
 def _manifest(run_id: str) -> dict[str, Any]:
-    return _load(CAPTURES / run_id / "manifest.json")
+    return load_json(CAPTURES / run_id / "manifest.json")
 
 
 def _runs(gate: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -283,7 +283,7 @@ def test_each_reverse_edge_row_carries_the_counts_of_both_records() -> None:
 
 
 def _findings(captures: Path, run_id: str, case_id: str) -> list[dict[str, Any]]:
-    answer = _load(captures / run_id / f"{case_id}.json")
+    answer = load_json(captures / run_id / f"{case_id}.json")
     findings: list[dict[str, Any]] = answer["findings"]
     return findings
 

@@ -1,1 +1,1 @@
-{"findings":[],"summary": {"problem": "No defect was found in this change.", "done_well": "The refactor replaces the manual time-setting with a call to `startOfDay`, making the code more maintainable and consistent with the codebase's date-handling conventions.", "effort": "none"}}
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The refactor to reuse `startOfDay` and increment the date is concise and avoids time-of-day arithmetic. The helper remains pure and the callers in `range.ts` are unaffected.", "effort": "none"}}

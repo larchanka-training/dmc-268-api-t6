@@ -7,7 +7,7 @@
     "exclusions_version": "index-exclusions/v2"
   },
   "file_count": 6,
-  "symbol_count": 7,
+  "symbol_count": 9,
   "files": [
     {
       "path": "booklend/__init__.py",
@@ -15,7 +15,7 @@
     },
     {
       "path": "booklend/catalog.py",
-      "blob_sha": "8feaff7e626fd26af2504f8ec212ba94f1a15806"
+      "blob_sha": "426fae97fd9296d634962ed63eaa8e8ab5cd0cd8"
     },
     {
       "path": "booklend/loans.py",

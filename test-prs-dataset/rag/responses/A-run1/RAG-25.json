@@ -1,1 +1,1 @@
-{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The new parameter `days` makes the due-date extension configurable, and the helper `slip_title` now has a clear docstring describing its purpose.", "effort": "none"}}
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The `extend_due_date` function now accepts a configurable number of days, and the shelf label dictionary is extended with a new entry. Both changes are minimal and maintain existing patterns.", "effort": "none"}}

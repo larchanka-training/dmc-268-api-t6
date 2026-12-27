@@ -1,0 +1,1 @@
+{"findings": [], "summary": {"problem": "No defect was found in this change.", "done_well": "The function `extend_due_date` now accepts a configurable number of days instead of a hard-coded 7-day extension, improving flexibility. The shelf label dictionary in `catalog.py` was updated consistently with the existing pattern.", "effort": "none"}}
