@@ -150,6 +150,7 @@ from app.modules.reviews.application.get_metrics_summary import (
     GetMetricsSummary,
     MetricsRange,
     MetricsSummary,
+    WorkspaceDailyBudget,
 )
 from app.modules.reviews.application.get_run import (
     GetRunDetail,
@@ -855,6 +856,16 @@ def _findings_by_category_dto(item: FindingsByCategory) -> FindingsByCategoryDto
     )
 
 
+def _workspace_daily_budget_dto(item: WorkspaceDailyBudget) -> WorkspaceDailyBudgetDto:
+    return WorkspaceDailyBudgetDto(
+        id=item.id,
+        name=item.name,
+        daily_budget_usd=float(item.daily_budget_usd),
+        spent_today_usd=float(item.spent_today_usd),
+        paused=item.paused,
+    )
+
+
 def to_metrics_summary_dto(item: MetricsSummary) -> MetricsSummaryDto:
     totals = item.totals
     return MetricsSummaryDto(
@@ -898,16 +909,7 @@ def to_metrics_summary_dto(item: MetricsSummary) -> MetricsSummaryDto:
             )
             for day in item.series
         ],
-        workspaces=[
-            WorkspaceDailyBudgetDto(
-                id=workspace.id,
-                name=workspace.name,
-                daily_budget_usd=float(workspace.daily_budget_usd),
-                spent_today_usd=float(workspace.spent_today_usd),
-                paused=workspace.paused,
-            )
-            for workspace in item.workspaces
-        ],
+        workspaces=[_workspace_daily_budget_dto(workspace) for workspace in item.workspaces],
     )
 
 
