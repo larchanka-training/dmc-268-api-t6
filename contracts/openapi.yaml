@@ -3216,7 +3216,8 @@ components:
     RulesSimulation:
       type: object
       description: |
-        A simulation as stored; the pasted code and rules are never returned. `tokensIn`,
+        A simulation as stored; the pasted code and rules are never returned, only the names in
+        `context` and what a finding quotes. `tokensIn`,
         `tokensOut` and `costUsd` add up the model calls made so far, whatever the status: a
         `failed` simulation keeps the cost of the calls paid before the failure.
       required:
