@@ -254,6 +254,7 @@ async def _anonymize_rules_simulations(
                 (RulesSimulation.findings.is_not(None), literal_column("'[]'::jsonb")),
                 else_=None,
             ),
+            context=None,
         )
     )
 

@@ -100,6 +100,7 @@ from tests.portal_postgres import (
     Env,
 )
 from tests.rules_simulation_fakes import STORED_CONTEXT, STORED_FINDING
+from tests.rules_simulation_postgres import SIMULATION, run_scenario, store_simulation
 
 _USER_ID = 42
 
@@ -855,3 +856,38 @@ def test_purge_stops_inflight_rules_simulation_before_late_succeed(portal_env: E
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_purge_erases_the_names_of_client_code_in_a_finished_simulation(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await store_simulation(factory, SIMULATION)
+        async with SqlAlchemySimulationJobUnitOfWork(factory) as jobs:
+            review = SimulationReview(
+                (STORED_FINDING,), RunCoverage(CoverageStatus.COMPLETE, 1), context=STORED_CONTEXT
+            )
+            assert await jobs.simulations.succeed(SIMULATION, review, now=_NOW)
+            await jobs.commit()
+        async with factory.begin() as session:
+            await session.execute(
+                update(Workspace)
+                .where(Workspace.id == WS_A)
+                .values(status=WorkspaceStatus.DELETED, deleted_at=_NOW - timedelta(minutes=5))
+            )
+            await session.execute(
+                update(Run)
+                .where(Run.id == RUN_ATTEMPTED)
+                .values(state=RunState.CANCELLED, finished_at=_NOW)
+            )
+
+        use_case = PurgeWorkspaceData(
+            lambda: SqlAlchemyPurgeWorkspaceDataUnitOfWork(factory), clock=lambda: _NOW
+        )
+        assert await use_case.execute(WS_A) is not None
+
+        async with factory() as session:
+            stored = await session.get(RulesSimulation, SIMULATION)
+        assert stored is not None
+        assert (stored.status, stored.findings) == (RulesSimulationStatus.SUCCEEDED, [])
+        assert stored.context is None
+
+    run_scenario(portal_env, scenario)
