@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Protocol
 from uuid import UUID, uuid4
 
 from app.modules.reviews.application.ast_symbols import SuggestionParser
@@ -75,6 +75,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationMode,
     RulesSimulationRequest,
+    SimulationStopReason,
     simulation_call_context,
 )
 from app.modules.reviews.application.run_coverage import project_run_coverage
@@ -128,12 +129,12 @@ type SimulationModels = Callable[
 class SimulationReview:
     """The findings a pull request would get, inline ones first.
 
-    ``stop_reason`` says why no model was asked; it is a ``context.build`` reason of a run.
+    ``stop_reason`` says why no model was asked.
     """
 
     findings: tuple[ReviewFinding | ReviewFindingV2, ...]
     coverage: RunCoverage
-    stop_reason: Literal["all_changes_ignored", "diff_too_large"] | None = None
+    stop_reason: SimulationStopReason | None = None
 
 
 class ReviewRulesSimulation:

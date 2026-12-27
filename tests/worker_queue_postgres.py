@@ -63,6 +63,7 @@ from app.modules.reviews.infrastructure.amqp import (
     PUBLISH_QUEUE,
     RETRY_EXCHANGE,
     RETRY_KEYS,
+    SIMULATION_QUEUE,
     AmqpChannels,
     retry_queue,
     run_queue,
@@ -110,7 +111,13 @@ async def _reset_topology(url: str) -> None:
     connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel()
-        names = [DEAD_LETTER_QUEUE, PUBLISH_QUEUE, index_amqp.DEAD_LETTER_QUEUE, index_amqp.QUEUE]
+        names = [
+            DEAD_LETTER_QUEUE,
+            PUBLISH_QUEUE,
+            SIMULATION_QUEUE,
+            index_amqp.DEAD_LETTER_QUEUE,
+            index_amqp.QUEUE,
+        ]
         for engine in ENGINES:
             names.append(run_queue(engine))
             names.extend(retry_queue(key, engine) for key in RETRY_KEYS)

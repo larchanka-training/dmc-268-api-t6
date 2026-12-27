@@ -238,6 +238,7 @@ def test_public_channels_close_owned_connection_on_startup_error_and_cancellatio
 _QUEUES = (
     "reviews.dlq",
     "review.publish",
+    "review.simulation",
     "review.run.fast",
     "review.run.deep",
     "retry.30s.fast",

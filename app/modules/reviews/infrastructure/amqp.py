@@ -13,6 +13,7 @@ from functools import cache
 from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
+from uuid import UUID
 
 import aio_pika
 from aio_pika.abc import (
@@ -40,6 +41,7 @@ from app.common.infrastructure.telemetry import (
 )
 from app.modules.reviews.application.handle_review_run import DeliveryOutcome
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer, message_trigger
+from app.modules.reviews.application.rules_simulation import RulesSimulationStatus
 from app.modules.reviews.application.run_delivery import RunDeliveryPointer
 from app.modules.reviews.application.run_failures import RetryDelays
 from app.modules.reviews.application.try_enqueue_webhook_run import (
@@ -49,6 +51,7 @@ from app.modules.reviews.application.try_enqueue_webhook_run import (
 from app.modules.reviews.infrastructure.amqp_messages import (
     ReviewPublishMessage,
     ReviewRunMessage,
+    ReviewSimulationMessage,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,6 +61,7 @@ RETRY_EXCHANGE = "reviews.retry"
 DEAD_LETTER_EXCHANGE = "reviews.dlx"
 DEAD_LETTER_QUEUE = "reviews.dlq"
 PUBLISH_QUEUE = "review.publish"
+SIMULATION_QUEUE = "review.simulation"
 ENGINES = ("fast", "deep")
 RETRY_KEYS = ("30s", "2m", "10m")
 # SD §7.1: rerun and the T6 close signal jump the queue.
@@ -98,6 +102,12 @@ def publish_message_body(pointer: ReviewPublishPointer) -> dict[str, Any]:
     return body
 
 
+def simulation_message_body(simulation_id: UUID) -> dict[str, Any]:
+    body = ReviewSimulationMessage(message_id=simulation_id, simulation_id=simulation_id).wire()
+    validate_message("review.simulation.v1", body)
+    return body
+
+
 async def declare_topology(channel: AbstractChannel, delays: RetryDelays) -> None:
     """Declare SD §7.1 in full; queue arguments are immutable once declared."""
     reviews = await channel.declare_exchange(EXCHANGE, aio_pika.ExchangeType.DIRECT, durable=True)
@@ -135,14 +145,16 @@ async def declare_topology(channel: AbstractChannel, delays: RetryDelays) -> Non
                 },
             )
             await retry_q.bind(retry, name)
-    publish = await channel.declare_queue(
-        PUBLISH_QUEUE,
-        durable=True,
-        arguments={
-            "x-dead-letter-exchange": DEAD_LETTER_EXCHANGE,
-        },
-    )
-    await publish.bind(reviews, PUBLISH_QUEUE)
+    # No retry queues: a publication waits between its own retries, a simulation has one attempt.
+    for name in (PUBLISH_QUEUE, SIMULATION_QUEUE):
+        queue = await channel.declare_queue(
+            name,
+            durable=True,
+            arguments={
+                "x-dead-letter-exchange": DEAD_LETTER_EXCHANGE,
+            },
+        )
+        await queue.bind(reviews, name)
 
 
 class AmqpQueuePublisher:
@@ -190,6 +202,12 @@ class AmqpQueuePublisher:
         with publish_span(PUBLISH_QUEUE, pointer.run_id):
             await self._reviews.publish(
                 self._message(publish_message_body(pointer), 0), PUBLISH_QUEUE
+            )
+
+    async def publish_simulation(self, simulation_id: UUID) -> None:
+        with publish_span(SIMULATION_QUEUE, simulation_id):
+            await self._reviews.publish(
+                self._message(simulation_message_body(simulation_id), 0), SIMULATION_QUEUE
             )
 
     async def republish_after_error(
@@ -493,6 +511,29 @@ async def handle_publish_delivery(
         await message.ack()
 
 
+async def handle_simulation_delivery(
+    message: AbstractIncomingMessage,
+    handler: Callable[[UUID], Awaitable[RulesSimulationStatus | None]],
+    publisher: AmqpQueuePublisher,
+) -> None:
+    """A failed simulation is an outcome, not an error: only an unstored one is redelivered."""
+    decoded = _decode("review.simulation.v1", ReviewSimulationMessage, message)
+    if decoded is None:
+        _clear_delivery_attempts(_delivery_key(message))
+        await message.nack(requeue=False)
+        return
+    with consume_span(SIMULATION_QUEUE, message.headers, decoded.simulation_id) as span:
+        try:
+            status = await handler(decoded.simulation_id)
+        except Exception as error:
+            mark_error(span, error)
+            await _requeue_after_error(message, publisher)
+            return
+        span.set_attribute(OUTCOME, "dropped" if status is None else status.value)
+        _clear_delivery_attempts(_delivery_key(message))
+        await message.ack()
+
+
 async def consume(
     queue: AbstractQueue,
     handle: Callable[[AbstractIncomingMessage], Awaitable[None]],
@@ -552,7 +593,8 @@ class LazyAmqpPublisher:
     """Connect on first publication, so that portal-api starts without a reachable broker.
 
     A failed publication raises; the caller leaves the Run for the outbox replay or the
-    reconciler. The robust connection reconnects on its own once it was established.
+    reconciler, and fails a simulation. The robust connection reconnects on its own once it
+    was established.
     """
 
     def __init__(self, url: str, delays: RetryDelays | None = None) -> None:
@@ -583,6 +625,9 @@ class LazyAmqpPublisher:
 
     async def publish_review(self, pointer: ReviewPublishPointer) -> None:
         await (await self._connected()).publish_review(pointer)
+
+    async def publish_simulation(self, simulation_id: UUID) -> None:
+        await (await self._connected()).publish_simulation(simulation_id)
 
     async def aclose(self) -> None:
         if self._stack is not None:

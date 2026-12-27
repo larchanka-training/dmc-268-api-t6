@@ -646,6 +646,24 @@ def test_reference_errors_are_logged_without_the_answer_text(
     assert not any(reason in str(vars(record)) for record in caplog.records)
 
 
+def test_the_gateway_of_simulations_logs_the_number_of_reference_errors_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An id that matched nothing is model text; for a paste it may quote the code (#311)."""
+    quoting = _decision("c-1")
+    quoting["evidence_refs"] = [{"block_id": "sk-pasted", "start_line": 1, "end_line": 1}]
+    provider = _Provider([completion(_answer(quoting)), completion(_answer(_decision("c-1")))])
+    policy = replace(SETTINGS.policy, log_answer_errors=False)
+
+    with caplog.at_level(logging.INFO, logger=gateway_module.__name__):
+        provider.run(_verify_one(), settings=replace(SETTINGS, policy=policy))
+
+    # The repair still names the id to the model, which wrote it.
+    assert "sk-pasted" in provider.bodies()[1]["messages"][-1]["content"]
+    assert "llm answer failed the manifest check: 1 errors" in caplog.messages
+    assert not any("sk-pasted" in str(vars(record)) for record in caplog.records)
+
+
 def test_a_reference_error_without_a_free_slot_fails_without_recovery() -> None:
     # C1 -> R1 -> R2 fallback -> V1: the verifier's primary is the attempt's fourth and last
     # call (max_calls_per_attempt=4), so its invalid answer has no repair and no fallback.

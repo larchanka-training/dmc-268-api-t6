@@ -6,6 +6,7 @@ quoted in an error: a rules diagnostic names a line and a column, never the text
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -31,7 +32,10 @@ from app.modules.reviews.application.prompt_budget import (
     token_counter_for,
 )
 from app.modules.reviews.application.review_ignore import parse_review_ignore
+from app.modules.reviews.application.review_output import Category, Severity
 from app.modules.reviews.application.unified_diff import UnifiedDiffError
+
+_LOGGER = logging.getLogger(__name__)
 
 MAX_CONTENT_BYTES = 65_536
 # The counter a fast run pins today (``app/worker.py``); the run that executes the
@@ -61,9 +65,42 @@ ACTIVE_SIMULATION_STATUSES = frozenset(
 )
 
 
+# Why no model was asked: a ``context.build`` reason of a run.
+SimulationStopReason = Literal["all_changes_ignored", "diff_too_large"]
+
+
+@dataclass(frozen=True)
+class SimulationFinding:
+    """A finding on the pasted file; a line of a diff is one of its right side."""
+
+    path: str
+    line: int
+    start_line: int | None
+    severity: Severity
+    category: Category
+    title: str
+    body: str
+    suggestion: str | None
+    confidence: float
+    rule_name: str | None
+
+
+@dataclass(frozen=True)
+class SimulationUsage:
+    """What the model calls of a simulation took so far, whatever its status."""
+
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: Decimal = Decimal(0)
+
+
 @dataclass(frozen=True)
 class RulesSimulation:
-    """What the caller reads back; the pasted code and rules are not part of it."""
+    """What the caller reads back; the pasted code and rules are not part of it.
+
+    ``findings`` is ``None`` until the simulation has succeeded; empty with a ``stop_reason``
+    means that no model saw the code, not that the code is clean.
+    """
 
     id: UUID
     repository_id: UUID
@@ -73,6 +110,9 @@ class RulesSimulation:
     error_code: str | None
     created_at: datetime
     finished_at: datetime | None
+    findings: tuple[SimulationFinding, ...] | None = None
+    stop_reason: SimulationStopReason | None = None
+    usage: SimulationUsage = SimulationUsage()
 
 
 def simulation_call_context(simulation: RulesSimulation, workspace_id: UUID) -> RunCallContext:
@@ -188,6 +228,10 @@ class RulesSimulationStore(Protocol):
         """Store a ``queued`` simulation; ``None`` when the caller already has an active one."""
         ...
 
+    async def fail_queued(self, simulation_id: UUID, error_code: str, *, now: datetime) -> None:
+        """Fail the caller's simulation unless a worker already took it."""
+        ...
+
     async def active_id(self) -> UUID | None: ...
 
     async def get(self, simulation_id: UUID) -> RulesSimulation | None: ...
@@ -198,27 +242,52 @@ class RulesSimulationUnitOfWork(UnitOfWork, Protocol):
     def simulations(self) -> RulesSimulationStore: ...
 
 
+class RulesSimulationQueue(Protocol):
+    async def publish_simulation(self, simulation_id: UUID) -> None:
+        """Return only after the broker confirmed the ``review.simulation/v1`` message."""
+        ...
+
+
 class CreateRulesSimulation:
-    """Check the input, then store a ``queued`` simulation; ``None`` is an unseen repository.
+    """Store a checked input as ``queued`` and send it to the worker; ``None`` is an unseen
+    repository.
 
     An overdue simulation of the caller is failed first, so it never blocks a new one. An
     active one is named before the budget is checked (INCREMENTAL_REVIEW_AND_LIMITS_SPEC
     §7.4.2): it may itself have spent the budget, and the caller waits for it.
+
+    Nothing sends a lost message again. A simulation the broker did not take is failed at once,
+    or it would block its user until the deadline; without a ``queue`` (no RabbitMQ) it waits
+    for that deadline.
     """
 
     def __init__(
         self,
         uow_factory: Callable[[], RulesSimulationUnitOfWork],
+        queue: RulesSimulationQueue | None = None,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         new_id: Callable[[], UUID] = uuid4,
     ) -> None:
         self._uow_factory = uow_factory
+        self._queue = queue
         self._now = now
         self._new_id = new_id
 
     async def execute(self, request: RulesSimulationRequest) -> RulesSimulation | None:
         check_simulation_input(request)
+        created = await self._create(request)
+        if created is not None and self._queue is not None:
+            try:
+                await self._queue.publish_simulation(created.id)
+            except Exception:
+                _LOGGER.exception("Rules simulation %s did not reach the worker", created.id)
+                async with self._uow_factory() as uow:
+                    await uow.simulations.fail_queued(created.id, "internal_error", now=self._now())
+                    await uow.commit()
+        return created
+
+    async def _create(self, request: RulesSimulationRequest) -> RulesSimulation | None:
         async with self._uow_factory() as uow:
             if not await uow.simulations.repository_visible(request.repository_id):
                 return None

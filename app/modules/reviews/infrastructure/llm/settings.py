@@ -80,6 +80,8 @@ class GatewayPolicy:
     max_jitter_s: float = 1.0
     max_retry_after_s: float = 30.0
     rate_limit_default_delay_s: float = 2.0
+    # Off for rules simulations (#311): an id of an answer that matched nothing is model text.
+    log_answer_errors: bool = True
 
 
 @dataclass(frozen=True)

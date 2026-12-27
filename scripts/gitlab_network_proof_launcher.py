@@ -29,6 +29,7 @@ FIXTURES = ROOT / "tests/fixtures/gitlab_network"
 QUEUES = [
     "reviews.dlq",
     "review.publish",
+    "review.simulation",
     "code_index.dlq",
     "index.repo",
     "review.run.fast",

@@ -87,7 +87,12 @@ async def _reset_topology(url: str) -> None:
     connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel()
-        names = [*_INDEX_QUEUES, review_amqp.DEAD_LETTER_QUEUE, review_amqp.PUBLISH_QUEUE]
+        names = [
+            *_INDEX_QUEUES,
+            review_amqp.DEAD_LETTER_QUEUE,
+            review_amqp.PUBLISH_QUEUE,
+            review_amqp.SIMULATION_QUEUE,
+        ]
         for engine in review_amqp.ENGINES:
             names.append(review_amqp.run_queue(engine))
             names.extend(review_amqp.retry_queue(key, engine) for key in review_amqp.RETRY_KEYS)
@@ -569,7 +574,7 @@ def test_the_heartbeat_stays_fresh_with_three_consumers(
             connection = await aio_pika.connect(broker)
             try:
                 channel = await connection.channel()
-                names = ("review.run.fast", "review.publish", "index.repo")
+                names = ("review.run.fast", "review.publish", "review.simulation", "index.repo")
                 consumers = {name: (await _count(channel, name))[1] for name in names}
             finally:
                 await connection.close()
@@ -580,7 +585,7 @@ def test_the_heartbeat_stays_fresh_with_three_consumers(
 
     assert asyncio.run(scenario()) == (
         True,
-        {"review.run.fast": 1, "review.publish": 1, "index.repo": 1},
+        {"review.run.fast": 1, "review.publish": 1, "review.simulation": 1, "index.repo": 1},
     )
 
 

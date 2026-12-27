@@ -43,6 +43,7 @@ pytestmark = pytest.mark.integration
 _QUEUES = (
     "reviews.dlq",
     "review.publish",
+    "review.simulation",
     "review.run.fast",
     "review.run.deep",
     "retry.30s.fast",

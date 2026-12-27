@@ -16,6 +16,7 @@ flowchart TD
 
   subgraph apiProc["API · uvicorn app.main:app"]
     route["POST /webhooks/github<br/>HMAC, ответ 202"]
+    sandbox["POST /api/repos/{id}/rules-simulations<br/>ответ 202"]
   end
 
   subgraph wwProc["webhook-worker · python -m app.webhook_worker"]
@@ -27,6 +28,7 @@ flowchart TD
   subgraph mq["RabbitMQ"]
     qrun[["review.run.fast"]]
     qpub[["review.publish"]]
+    qsim[["review.simulation"]]
     qidx[["index.repo"]]
   end
 
@@ -36,6 +38,7 @@ flowchart TD
     verify["постобработка и verifier"]
     store["запись результата"]
     publish["публикация:<br/>ревью и check-run"]
+    simulate["симуляция песочницы правил:<br/>контекст → verifier, без публикации"]
     indexer["индексатор графа RAG"]
     context --> draft --> verify --> store
   end
@@ -43,6 +46,7 @@ flowchart TD
   subgraph pg["PostgreSQL"]
     events[("webhook_events")]
     runsdb[("code_changes, runs, findings,<br/>comments, run_actions, usage_events")]
+    simdb[("rules_simulations,<br/>usage_events")]
     graphdb[("code_index_*")]
   end
 
@@ -66,6 +70,11 @@ flowchart TD
   qpub --> publish
   publish -->|"ревью и check-run · REST"| gh
   publish -->|"комментарии, состояние Run"| runsdb
+  sandbox -->|"новая симуляция"| simdb
+  sandbox --> qsim
+  qsim --> simulate
+  simulate -->|"промпт, проверка находок"| llm
+  simulate -->|"замечания, расход"| simdb
   qidx --> indexer
   indexer -->|"архив репозитория · REST"| gh
   indexer --> graphdb
@@ -105,7 +114,7 @@ flowchart TD
 | Процесс | Точка входа | Роль |
 |---|---|---|
 | `backend` (на staging `api`) | `app/main.py` | маршруты портала, входа и вебхуков в одном приложении; читает и пишет PostgreSQL, Redis не использует |
-| `worker` | `app/worker.py` | `review.run.fast`, `review.publish`, `index.repo`, лидер: no-CI sweep, повторная публикация, задачи индекса |
+| `worker` | `app/worker.py` | `review.run.fast`, `review.publish`, `review.simulation`, `index.repo`, лидер: no-CI sweep, повторная публикация, задачи индекса |
 | `webhook-worker` | `app/webhook_worker.py` | квитанции `webhook_events` → проекция и Run |
 | `bootstrap` | миграции Alembic, `app/bootstrap/seed_prompts.py` (локально ещё `app/bootstrap/seed_demo.py`) | разово: схема БД и промпты (+ локальные demo-данные) |
 

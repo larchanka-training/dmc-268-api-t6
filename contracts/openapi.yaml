@@ -1037,8 +1037,9 @@ paths:
         its result is read with `getRulesSimulation`. Visibility is the same as
         `getRepository`: a repository of another Workspace is 404.
 
-        **Not executed yet.** Until #311 Part 4 no worker takes a simulation: it stays
-        `queued` and is `failed` with `deadline_exceeded` 10 minutes after its creation.
+        A worker reviews the simulation once; it is never retried. When the queue does not take
+        it, the answer is still `202` with `queued`, and `getRulesSimulation` then answers
+        `failed` with `internal_error`.
 
         Every refusal comes before any model call and stores nothing:
         - `422` `path_invalid`: `path` is not a canonical repository path (no empty, `.` or `..`
@@ -1079,7 +1080,7 @@ paths:
               $ref: "#/components/schemas/RulesSimulationCreate"
       responses:
         "202":
-          description: The simulation is stored as `queued`.
+          description: The simulation is stored as `queued`; it has no result yet.
           content:
             application/json:
               schema:
@@ -1124,13 +1125,15 @@ paths:
     get:
       operationId: getRulesSimulation
       tags: [rules]
-      summary: Status of a rules playground simulation
+      summary: Status and result of a rules playground simulation
       description: |
         A simulation of the caller in a repository the caller can still see; another user's
         simulation, or one whose repository is no longer visible, is 404. A `queued` or
         `running` simulation not finished 10 minutes after `createdAt` is answered, and
-        stored, as `failed` with `errorCode: deadline_exceeded`. `errorCode` is set only for
-        `failed`.
+        stored, as `failed` with `errorCode: deadline_exceeded`; the time in the queue counts.
+        `errorCode` is set only for `failed`: a code, never the text of the error. `findings` is
+        set only for `succeeded`. `tokensIn`, `tokensOut` and `costUsd` sum the model calls made
+        so far, so a `failed` simulation keeps what it spent before the failure.
       x-service: portal-api
       responses:
         "200":
@@ -3202,8 +3205,24 @@ components:
       enum: [code, diff]
     RulesSimulation:
       type: object
-      description: A simulation as stored; the pasted code and rules are never returned.
-      required: [id, repositoryId, mode, path, status, errorCode, createdAt, finishedAt]
+      description: |
+        A simulation as stored; the pasted code and rules are never returned. `tokensIn`,
+        `tokensOut` and `costUsd` add up the model calls made so far, whatever the status: a
+        `failed` simulation keeps the cost of the calls paid before the failure.
+      required:
+        - id
+        - repositoryId
+        - mode
+        - path
+        - status
+        - errorCode
+        - createdAt
+        - finishedAt
+        - findings
+        - stopReason
+        - tokensIn
+        - tokensOut
+        - costUsd
       properties:
         id:
           type: string
@@ -3228,6 +3247,73 @@ components:
         finishedAt:
           type: [string, "null"]
           format: date-time
+        findings:
+          type: [array, "null"]
+          description: >-
+            Set only for `succeeded`, the ones a pull request would get inline first. Empty with a
+            `stopReason` does not mean clean code: no model saw it.
+          items:
+            $ref: "#/components/schemas/RulesSimulationFinding"
+        stopReason:
+          type: [string, "null"]
+          description: >-
+            Why a `succeeded` simulation asked no model: every change is ignored by
+            `review-ignore` or the built-in exclusions, or the paste is over the size limit of a
+            review.
+          enum: [all_changes_ignored, diff_too_large, null]
+        tokensIn:
+          type: integer
+          minimum: 0
+        tokensOut:
+          type: integer
+          minimum: 0
+        costUsd:
+          type: number
+          minimum: 0
+      additionalProperties: false
+    RulesSimulationFinding:
+      type: object
+      description: A finding on the pasted file, checked and filtered like one of a pull request.
+      required:
+        - path
+        - line
+        - startLine
+        - severity
+        - category
+        - title
+        - body
+        - suggestion
+        - confidence
+        - ruleName
+      properties:
+        path:
+          type: string
+        line:
+          type: integer
+          minimum: 1
+          description: A line of the pasted file, or of the right side of a pasted diff.
+        startLine:
+          type: [integer, "null"]
+          minimum: 1
+          description: First line of a multi-line finding; always before `line`.
+        severity:
+          $ref: "#/components/schemas/Severity"
+        category:
+          $ref: "#/components/schemas/Category"
+        title:
+          type: string
+        body:
+          type: string
+        suggestion:
+          type: [string, "null"]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        ruleName:
+          type: [string, "null"]
+          description: >-
+            RULES_FORMAT_SPEC §8.2: `.review/rules.md`, `service-defaults:<ID>` or null.
       additionalProperties: false
     RulesSimulationConflict:
       type: object

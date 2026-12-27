@@ -353,7 +353,7 @@ def test_run_worker_consumes_index_repo_beside_the_review_queues(
         sources = object()
 
         async def consume(self) -> None:
-            while len(consumed) < 2:
+            while len(consumed) < 3:
                 await asyncio.sleep(0)
             consumed.append("index.repo")
             raise _IndexStopped
@@ -397,7 +397,7 @@ def test_run_worker_consumes_index_repo_beside_the_review_queues(
         asyncio.run(worker.run_worker(settings, delays=delays, github_transport=transport))
 
     assert stopped.group_contains(_IndexStopped)
-    assert consumed == ["review.run.fast", "review.publish", "index.repo"]
+    assert consumed == ["review.run.fast", "review.publish", "review.simulation", "index.repo"]
     # SD §13: a SQL error of a job logs no bound parameters (paths, symbol names).
     session_factory = composed.pop("session_factory")
     assert isinstance(session_factory, async_sessionmaker)

@@ -460,7 +460,7 @@ def test_fixed_scenario_enters_private_config_with_unchanged_runtime_limits(
     assert config["scenario"] == ("all" if scenario is None else "retirement")
     assert config["runtime_timeout"] == 600
     assert config["postman_port"] == 49400 and config["tls_port"] == 49443
-    assert len(config["queues"]) == 15 and len(config["exchanges"]) == 6
+    assert len(config["queues"]) == 16 and len(config["exchanges"]) == 6
 
 
 def test_arbitrary_scenario_is_rejected_before_scratch_creation(
