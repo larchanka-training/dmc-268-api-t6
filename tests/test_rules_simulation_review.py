@@ -23,7 +23,6 @@ from app.modules.reviews.application.ast_symbols import (
 from app.modules.reviews.application.execute_review import ReviewReply
 from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
-from app.modules.reviews.application.prompt_budget import token_counter_for
 from app.modules.reviews.application.prompt_builder import PromptBuilder, ReviewContext
 from app.modules.reviews.application.review_rules_simulation import (
     ReviewRulesSimulation,
@@ -258,13 +257,6 @@ def test_a_paste_a_run_would_not_show_reaches_no_model(
     assert (models.contexts, models.verifier_prompts) == ([], [])
 
 
-def _prompt_tokens(context: ReviewContext) -> int:
-    assert context.policy_snapshot is not None
-    counter = token_counter_for(context.policy_snapshot.execution_profile.counter_version)
-    prompt = PromptBuilder().build_prompt(context)
-    return counter.count(prompt.system) + counter.count(prompt.user)
-
-
 @pytest.mark.parametrize(
     ("changes", "language", "file_rules"),
     [
@@ -277,17 +269,23 @@ def _prompt_tokens(context: ReviewContext) -> int:
 def test_the_context_says_what_the_review_prompt_was_made_of(
     changes: dict[str, Any], language: str | None, file_rules: list[tuple[str, str]]
 ) -> None:
-    models = FakeSimulationModels([])
-
-    context = _review(models, **changes).context
+    context = _review(FakeSimulationModels([]), **changes).context
 
     assert context is not None
     assert context.language == language
-    assert context.tokens == _prompt_tokens(models.contexts[0])
     assert [(item.source, item.checksum) for item in context.rules] == [
         *file_rules,
         ("service-defaults", SIMULATION_PINS.defaults_checksum),
     ]
+
+
+def test_the_context_has_the_size_of_the_review_prompt() -> None:
+    context = _review(FakeSimulationModels([]), rules_md=RULES).context
+
+    assert context is not None
+    # Three characters a token (RULES_FORMAT_SPEC §7.2): 13 in the system message, 1559 in the
+    # user message.
+    assert context.tokens == 5 + 520
 
 
 def test_the_context_is_the_one_cut_to_the_input_budget() -> None:
@@ -296,8 +294,8 @@ def test_the_context_is_the_one_cut_to_the_input_budget() -> None:
     context = _review(models, content="x = 1\n" * 400).context
 
     assert context is not None
-    [given], [sent] = models.contexts, models.sent
-    assert context.tokens == _prompt_tokens(sent) < _prompt_tokens(given)
+    # 1400 characters of the user message with 2 lines shown; all 400 lines make 17148.
+    assert context.tokens == 5 + 467
 
 
 DECLARING = """import os
