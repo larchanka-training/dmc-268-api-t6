@@ -1,9 +1,8 @@
-"""SQLAlchemy implementation of ADR 0003 §6/§6.1 workspace data purge (#551)."""
+"""SQLAlchemy implementation of ADR 0003 §6/§6.1 batched workspace data purge (#551)."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +10,7 @@ from sqlalchemy import String, cast, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
-from app.modules.auth.infrastructure.models import AuthAgentDeviceFlow
+from app.modules.auth.infrastructure.models import AuthAgentDeviceFlow, AuthAgentToken
 from app.modules.code_index.infrastructure.models import (
     BitbucketPublishedManifest,
     BitbucketRawCheckpointBlob,
@@ -40,6 +39,7 @@ from app.modules.reviews.infrastructure.models import (
     FinalReviewResult,
     Finding,
     ReviewCandidateCheckpoint,
+    RulesSimulation,
     Run,
     RunAction,
     RunActionResponseBody,
@@ -47,9 +47,9 @@ from app.modules.reviews.infrastructure.models import (
     RunPolicySnapshot,
 )
 from app.modules.workspaces.application.purge_workspace_data import (
-    PurgeWorkspaceDataResult,
     PurgeWorkspaceDataStore,
     PurgeWorkspaceDataUnitOfWork,
+    WorkspaceEntitiesPurgeStats,
     WorkspacePurgeState,
 )
 from app.modules.workspaces.infrastructure.models import (
@@ -59,7 +59,10 @@ from app.modules.workspaces.infrastructure.models import (
     Workspace,
 )
 
-_EMPTY_RULES_SHA256 = sha256(b"[]").hexdigest()
+# Reuse RuleVersion.from_rules so canonical JSON rules checksum stays single-sourced.
+_EMPTY_RULES_SHA256 = RuleVersion.from_rules(
+    repository_id=UUID(int=0), version=1, rules=[]
+).checksum
 
 
 def _rowcount(result: Any) -> int:
@@ -75,7 +78,7 @@ async def _delete_by_column(
 
 
 async def _delete_access_rows(
-    session: AsyncSession, workspace_id: UUID, installation_ids: list[UUID]
+    session: AsyncSession, workspace_id: UUID, installation_ids: list[UUID], now: datetime
 ) -> int:
     deleted = _rowcount(
         await session.execute(
@@ -96,11 +99,26 @@ async def _delete_access_rows(
         GitHubInstallationAccessRevocation.provider_installation_id,
         installation_ids,
     )
+    await session.execute(
+        update(AuthAgentToken)
+        .where(AuthAgentToken.workspace_id == workspace_id)
+        .values(revoked_at=func.coalesce(AuthAgentToken.revoked_at, now))
+    )
     return deleted
 
 
 async def _delete_rag_index_rows(session: AsyncSession, repository_ids: list[UUID]) -> int:
-    models = (
+    # Delete CodeIndexState first: an active replace_file() holds FOR NO KEY UPDATE on it,
+    # so waiting here lets in-flight writes commit before graph rows are wiped. The
+    # bitbucket_* checkpoint/manifest tables cascade from code_index_states.
+    if not repository_ids:
+        return 0
+    total = _rowcount(
+        await session.execute(
+            delete(CodeIndexState).where(CodeIndexState.repository_id.in_(repository_ids))
+        )
+    )
+    for model in (
         CodeIndexEdge,
         CodeIndexImport,
         CodeIndexSymbol,
@@ -108,18 +126,24 @@ async def _delete_rag_index_rows(session: AsyncSession, repository_ids: list[UUI
         BitbucketPublishedManifest,
         BitbucketRawCheckpointBlob,
         BitbucketTreeCheckpointPage,
-        CodeIndexState,
-    )
-    total = 0
-    for model in models:
+    ):
         total += await _delete_by_column(session, model, model.repository_id, repository_ids)
     return total
 
 
-async def _delete_run_artifacts(
-    session: AsyncSession, run_ids: list[UUID], repository_ids: list[UUID]
-) -> int:
-    run_models = (
+async def _delete_repo_artifacts(session: AsyncSession, repository_ids: list[UUID]) -> int:
+    total = await _delete_by_column(
+        session, CachedFileBlob, CachedFileBlob.repository_id, repository_ids
+    )
+    total += await _delete_by_column(
+        session, RepositoryRulesStatus, RepositoryRulesStatus.repository_id, repository_ids
+    )
+    return total
+
+
+async def _delete_run_artifacts(session: AsyncSession, run_ids: list[UUID]) -> int:
+    total = 0
+    for model in (
         RunActionResponseBody,
         ReviewCandidateCheckpoint,
         ContextManifest,
@@ -127,16 +151,8 @@ async def _delete_run_artifacts(
         RunPolicyDocument,
         RunPolicySnapshot,
         CodeChangeDiff,
-    )
-    total = 0
-    for model in run_models:
+    ):
         total += await _delete_by_column(session, model, model.run_id, run_ids)
-    total += await _delete_by_column(
-        session, CachedFileBlob, CachedFileBlob.repository_id, repository_ids
-    )
-    total += await _delete_by_column(
-        session, RepositoryRulesStatus, RepositoryRulesStatus.repository_id, repository_ids
-    )
     return total
 
 
@@ -163,10 +179,7 @@ async def _anonymize_workspace_entities(
     await session.execute(
         update(Workspace)
         .where(Workspace.id == workspace_id)
-        .values(
-            name=func.concat("Deleted Workspace ", cast(Workspace.id, String)),
-            data_purged_at=now,
-        )
+        .values(name=func.concat("Deleted Workspace ", cast(Workspace.id, String)))
     )
     if installation_ids:
         await session.execute(
@@ -178,9 +191,8 @@ async def _anonymize_workspace_entities(
                 deleted_at=func.coalesce(ProviderInstallation.deleted_at, now),
             )
         )
-    if not repository_ids:
-        return
-    await _anonymize_repository_rows(session, repository_ids)
+    if repository_ids:
+        await _anonymize_repository_rows(session, repository_ids)
 
 
 async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list[UUID]) -> None:
@@ -189,6 +201,7 @@ async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list
         .where(Repository.id.in_(repository_ids))
         .values(
             full_name=func.concat("deleted-repo-", cast(Repository.id, String)),
+            default_branch="deleted",
             web_url=func.concat("https://deleted.local/", cast(Repository.id, String)),
         )
     )
@@ -203,6 +216,11 @@ async def _anonymize_repository_rows(session: AsyncSession, repository_ids: list
             target_branch="deleted",
             web_url="https://redacted.local",
         )
+    )
+    await session.execute(
+        update(RulesSimulation)
+        .where(RulesSimulation.repository_id.in_(repository_ids))
+        .values(path="[DELETED]", content="", rules_md="")
     )
     await session.execute(
         update(RuleVersion)
@@ -233,6 +251,7 @@ async def _anonymize_run_entities(
         update(Run)
         .where(Run.id.in_(run_ids))
         .values(
+            base_ref=None,
             review_body=None,
             error_message=None,
             triggered_by="deleted-user",
@@ -264,41 +283,26 @@ async def _anonymize_run_entities(
     )
 
 
-async def _load_workspace_targets(
+async def _load_workspace_repo_targets(
     session: AsyncSession, workspace_id: UUID
-) -> tuple[list[UUID], list[UUID], list[str], list[UUID]]:
+) -> tuple[list[UUID], list[UUID], list[str]]:
     installation_ids = list(
         await session.scalars(
             select(ProviderInstallation.id).where(ProviderInstallation.workspace_id == workspace_id)
         )
     )
-    repo_rows = (
-        list(
-            (
-                await session.execute(
-                    select(Repository.id, Repository.full_name).where(
-                        Repository.provider_installation_id.in_(installation_ids)
-                    )
+    if not installation_ids:
+        return [], [], []
+    repo_rows = list(
+        (
+            await session.execute(
+                select(Repository.id, Repository.full_name).where(
+                    Repository.provider_installation_id.in_(installation_ids)
                 )
-            ).all()
-        )
-        if installation_ids
-        else []
-    )
-    repository_ids = [row.id for row in repo_rows]
-    full_names = [row.full_name for row in repo_rows]
-    run_ids = (
-        list(
-            await session.scalars(
-                select(Run.id)
-                .join(CodeChange, CodeChange.id == Run.code_change_id)
-                .where(CodeChange.repository_id.in_(repository_ids))
             )
-        )
-        if repository_ids
-        else []
+        ).all()
     )
-    return installation_ids, repository_ids, full_names, run_ids
+    return installation_ids, [row.id for row in repo_rows], [row.full_name for row in repo_rows]
 
 
 class SqlAlchemyPurgeWorkspaceDataStore(PurgeWorkspaceDataStore):
@@ -333,32 +337,67 @@ class SqlAlchemyPurgeWorkspaceDataStore(PurgeWorkspaceDataStore):
         )
         return int(await self._session.scalar(stmt) or 0)
 
-    async def purge_and_anonymize(
+    async def purge_workspace_entities(
         self, workspace_id: UUID, *, now: datetime
-    ) -> PurgeWorkspaceDataResult:
-        installation_ids, repository_ids, full_names, run_ids = await _load_workspace_targets(
+    ) -> WorkspaceEntitiesPurgeStats:
+        installation_ids, repository_ids, full_names = await _load_workspace_repo_targets(
             self._session, workspace_id
         )
         agent_flows_deleted = await _delete_agent_flows(self._session, full_names)
         access_rows_deleted = await _delete_access_rows(
-            self._session, workspace_id, installation_ids
+            self._session, workspace_id, installation_ids, now
         )
         rag_rows_deleted = await _delete_rag_index_rows(self._session, repository_ids)
-        artifacts_deleted = await _delete_run_artifacts(self._session, run_ids, repository_ids)
+        repo_artifacts_deleted = await _delete_repo_artifacts(self._session, repository_ids)
         await _anonymize_workspace_entities(
             self._session, workspace_id, installation_ids, repository_ids, now
         )
-        await _anonymize_run_entities(self._session, run_ids, now)
-        return PurgeWorkspaceDataResult(
-            workspace_id=workspace_id,
-            purged_at=now,
+        return WorkspaceEntitiesPurgeStats(
             repositories_count=len(repository_ids),
-            runs_count=len(run_ids),
-            artifacts_deleted=artifacts_deleted,
             rag_rows_deleted=rag_rows_deleted,
+            repo_artifacts_deleted=repo_artifacts_deleted,
             access_rows_deleted=access_rows_deleted,
             agent_flows_deleted=agent_flows_deleted,
         )
+
+    async def purge_runs_batch(
+        self,
+        workspace_id: UUID,
+        *,
+        after_run_id: UUID | None,
+        limit: int,
+        now: datetime,
+    ) -> tuple[list[UUID], int]:
+        stmt = (
+            select(Run.id)
+            .join(CodeChange, CodeChange.id == Run.code_change_id)
+            .join(Repository, Repository.id == CodeChange.repository_id)
+            .join(
+                ProviderInstallation,
+                ProviderInstallation.id == Repository.provider_installation_id,
+            )
+            .where(ProviderInstallation.workspace_id == workspace_id)
+            .order_by(Run.id)
+            .limit(limit)
+        )
+        if after_run_id is not None:
+            stmt = stmt.where(Run.id > after_run_id)
+        run_ids = list(await self._session.scalars(stmt))
+        if not run_ids:
+            return [], 0
+        artifacts_deleted = await _delete_run_artifacts(self._session, run_ids)
+        await _anonymize_run_entities(self._session, run_ids, now)
+        return run_ids, artifacts_deleted
+
+    async def mark_workspace_purged(self, workspace_id: UUID, *, now: datetime) -> datetime:
+        purged_at = await self._session.scalar(
+            update(Workspace)
+            .where(Workspace.id == workspace_id)
+            .values(data_purged_at=func.coalesce(Workspace.data_purged_at, now))
+            .returning(Workspace.data_purged_at)
+        )
+        assert purged_at is not None
+        return purged_at
 
 
 class SqlAlchemyPurgeWorkspaceDataUnitOfWork(SqlAlchemyUnitOfWork, PurgeWorkspaceDataUnitOfWork):

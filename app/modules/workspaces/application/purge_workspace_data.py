@@ -11,6 +11,8 @@ from uuid import UUID
 from app.common.application.unit_of_work import UnitOfWork
 from app.modules.workspaces.domain.status import WorkspaceStatus
 
+DEFAULT_PURGE_BATCH_SIZE = 500
+
 
 class WorkspaceNotDeletedError(Exception):
     """Raised when attempting to purge a workspace that is not marked deleted."""
@@ -32,6 +34,15 @@ class WorkspacePurgeState:
 
 
 @dataclass(frozen=True)
+class WorkspaceEntitiesPurgeStats:
+    repositories_count: int = 0
+    rag_rows_deleted: int = 0
+    repo_artifacts_deleted: int = 0
+    access_rows_deleted: int = 0
+    agent_flows_deleted: int = 0
+
+
+@dataclass(frozen=True)
 class PurgeWorkspaceDataResult:
     workspace_id: UUID
     purged_at: datetime
@@ -49,9 +60,20 @@ class PurgeWorkspaceDataStore(Protocol):
 
     async def count_active_runs(self, workspace_id: UUID) -> int: ...
 
-    async def purge_and_anonymize(
+    async def purge_workspace_entities(
         self, workspace_id: UUID, *, now: datetime
-    ) -> PurgeWorkspaceDataResult: ...
+    ) -> WorkspaceEntitiesPurgeStats: ...
+
+    async def purge_runs_batch(
+        self,
+        workspace_id: UUID,
+        *,
+        after_run_id: UUID | None,
+        limit: int,
+        now: datetime,
+    ) -> tuple[list[UUID], int]: ...
+
+    async def mark_workspace_purged(self, workspace_id: UUID, *, now: datetime) -> datetime: ...
 
 
 class PurgeWorkspaceDataUnitOfWork(UnitOfWork, Protocol):
@@ -60,16 +82,20 @@ class PurgeWorkspaceDataUnitOfWork(UnitOfWork, Protocol):
 
 
 class PurgeWorkspaceData:
-    """Hard-delete code/RAG/access data and anonymize tombstone rows for a deleted workspace."""
+    """Hard-delete code/RAG/access data and anonymize tombstone rows in committed batches."""
 
     def __init__(
         self,
         uow_factory: Callable[[], PurgeWorkspaceDataUnitOfWork],
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        batch_size: int = DEFAULT_PURGE_BATCH_SIZE,
     ) -> None:
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
         self._uow_factory = uow_factory
         self._clock = clock
+        self._batch_size = batch_size
 
     async def execute(self, workspace_id: UUID) -> PurgeWorkspaceDataResult | None:
         now = self._clock()
@@ -88,6 +114,37 @@ class PurgeWorkspaceData:
             active_runs = await uow.store.count_active_runs(workspace_id)
             if active_runs > 0:
                 raise WorkspaceHasActiveRunsError(active_runs)
-            result = await uow.store.purge_and_anonymize(workspace_id, now=now)
+            stats = await uow.store.purge_workspace_entities(workspace_id, now=now)
             await uow.commit()
-            return result
+
+        runs_count, run_artifacts = await self._purge_all_runs(workspace_id, now)
+        async with self._uow_factory() as uow:
+            purged_at = await uow.store.mark_workspace_purged(workspace_id, now=now)
+            await uow.commit()
+        return PurgeWorkspaceDataResult(
+            workspace_id=workspace_id,
+            purged_at=purged_at,
+            repositories_count=stats.repositories_count,
+            runs_count=runs_count,
+            artifacts_deleted=stats.repo_artifacts_deleted + run_artifacts,
+            rag_rows_deleted=stats.rag_rows_deleted,
+            access_rows_deleted=stats.access_rows_deleted,
+            agent_flows_deleted=stats.agent_flows_deleted,
+        )
+
+    async def _purge_all_runs(self, workspace_id: UUID, now: datetime) -> tuple[int, int]:
+        cursor: UUID | None = None
+        runs_count = 0
+        artifacts_deleted = 0
+        while True:
+            async with self._uow_factory() as uow:
+                batch_ids, batch_artifacts = await uow.store.purge_runs_batch(
+                    workspace_id, after_run_id=cursor, limit=self._batch_size, now=now
+                )
+                await uow.commit()
+            runs_count += len(batch_ids)
+            artifacts_deleted += batch_artifacts
+            if len(batch_ids) < self._batch_size:
+                break
+            cursor = batch_ids[-1]
+        return runs_count, artifacts_deleted
