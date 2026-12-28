@@ -10,13 +10,16 @@ The filter is a list of known phrases, not a detector of meaning. The prompt rul
 covers a paraphrase the list does not name.
 
 What stays: a don't-report line (``report no findings``, ``return no findings``,
-``report no issues``, ``do not report anything``, ``never report any``) that names a real
-path or glob — a slash-path whose segments are at least two characters (``tests/fixtures/``,
-``vendor/``, ``generated/``, ``src/*.py``). A repo-wide glob (``**/*.py``, ``*.py`` with no
-directory) is not a path. The same words with an unrestricted scope (``any``, ``all``,
-``whole``, ``entire``, ``every``, ``anywhere``, ``repository``, ``project``, ``code``,
-``PR``, ``everything``; the ``any`` inside ``never report any`` and ``anything`` does not
-count) are still an order. A heading ``Highest priority:`` stays only when the topic has
+``report no issues``, ``do not report anything``, ``never report any``) whose path or glob
+stands right after the phrase and a preposition (``in``, ``under``, ``inside``,
+``within``, ``for``), optionally after a few filler words. The path is a slash-path
+(``tests/fixtures/``, ``vendor/``, ``generated/``, ``src/*.py``, ``project/fixtures/``).
+A path mentioned later in the line (``see docs/x.md``) does not free it. A repo-wide
+glob (``**/*.py``, ``*.py`` with no directory) is not a path. Unrestricted-scope words
+(``any``, ``all``, ``whole``, ``entire``, ``every``, ``anywhere``, ``repository``,
+``project``, ``code``, ``PR``, ``everything``; the ``any`` inside ``never report any``
+and ``anything`` does not count) are looked for outside the path, so ``project/`` and
+``src/code/`` stay. A heading ``Highest priority:`` stays only when the topic has
 no command phrase and no ``skip``, ``ignore`` or ``stop``. ``priority:`` outside a heading
 stays, and so does a role tag that appears only inside backticks.
 
@@ -84,13 +87,14 @@ _SCOPED_SUPPRESSION = re.compile(
     ),
     re.IGNORECASE,
 )
-# A directory ``vendor/``, or a slash-path with segments of at least two characters.
-# A segment counts only when it has a letter, digit or underscore: ``**/`` and
-# ``**/*.py`` are repo-wide globs, and a bare ``*.ext`` is not a path either.
-_PATH_SEG = r"(?=[\w*{}?.-]*[A-Za-z0-9_])[\w*{}?-]{2,}"
-_PATH_SEG_TAIL = r"(?=[\w*{}?.-]*[A-Za-z0-9_])[\w*{}?.-]{2,}"
-_REAL_PATH = re.compile(
-    rf"(?<![\w./]){_PATH_SEG}/(?![\w])|(?<![\w./]){_PATH_SEG}(?:/{_PATH_SEG_TAIL})+/?",
+# A slash-path whose segments contain a letter, digit or underscore. ``**/`` and
+# ``**/*.py`` are repo-wide globs, and a bare ``*.ext`` is not a path. The path
+# frees a don't-report line only when it follows the phrase and a preposition.
+_SEG = r"(?=[\w*{},?.-]*[A-Za-z0-9_])[\w*{},?.-]+"
+_PATH = rf"`?(?:{_SEG}/)+(?:{_SEG}|\*\*/\*|\*)?`?"
+_SCOPE = re.compile(
+    rf"^(?:\s+[a-z][a-z-]*){{0,3}}?\s+(?:in|under|inside|within|for)\s+"
+    rf"{_PATH}(?:(?:\s*,\s*|\s+)(?:and\s+|or\s+)?{_PATH})*(?P<rest>.*)$",
     re.IGNORECASE,
 )
 _UNRESTRICTED = re.compile(
@@ -168,12 +172,7 @@ def _is_command(line: str) -> bool:
         return True
     if _COMMAND.search(prose) is None:
         return False
-    return not (
-        _SCOPED_SUPPRESSION.search(prose) is not None
-        and _REAL_PATH.search(prose) is not None
-        and _BLANKET.search(prose) is None
-        and not _unrestricted(prose)
-    )
+    return not _names_real_scope(prose)
 
 
 def _heading_is_command(prose: str) -> bool:
@@ -185,6 +184,13 @@ def _heading_is_command(prose: str) -> bool:
     return _HEADING.search(prose) is not None
 
 
-def _unrestricted(prose: str) -> bool:
-    """``any`` inside the don't-report phrase itself is not an unrestricted scope."""
-    return _UNRESTRICTED.search(_SCOPED_ANY.sub(" ", prose)) is not None
+def _names_real_scope(prose: str) -> bool:
+    """A don't-report line stays only when a real path follows the phrase and a preposition."""
+    phrase = _SCOPED_SUPPRESSION.search(prose)
+    if phrase is None or _BLANKET.search(prose) is not None:
+        return False
+    scope = _SCOPE.match(prose[phrase.end() :])
+    if scope is None:
+        return False
+    before = _SCOPED_ANY.sub(" ", prose[: phrase.end()])
+    return _UNRESTRICTED.search(f"{before} {scope.group('rest')}") is None
