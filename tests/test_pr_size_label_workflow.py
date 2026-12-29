@@ -110,7 +110,7 @@ def test_job_only_informs_on_pull_requests() -> None:
     assert checkout["with"] == {"fetch-depth": 2, "persist-credentials": False}
     # Lock and generated files are listed in one place.
     assert _job()["env"]["PR_SIZE_EXCLUDE"].split() == [
-        "uv.lock",
+        "**/uv.lock",
         "terraform/**/.terraform.lock.hcl",
         ".test_durations",
         "docs/erd/erd.svg",
@@ -176,14 +176,15 @@ def test_lock_and_generated_files_do_not_count(tmp_path: Path) -> None:
 
 def test_a_nested_uv_lock_and_a_binary_file(tmp_path: Path) -> None:
     def change(repo: Path) -> None:
-        # Only the root uv.lock is excluded; a binary file has no lines and counts 0.
-        _write(repo, "tools/uv.lock", 7)
+        # **/uv.lock excludes root and nested lock files; a binary file counts 0.
+        _write(repo, "review_bot/uv.lock", 350)
         (repo / "logo.png").write_bytes(bytes(range(256)) * 64)
 
-    label, _, summary = _measure(tmp_path, {}, change)
+    label, stdout, summary = _measure(tmp_path, {}, change)
 
     assert label == "size/S"
-    assert summary.startswith("PR size: 7 changed lines")
+    assert summary.startswith("PR size: 0 changed lines")
+    assert "::warning" not in stdout
 
 
 def test_a_renamed_file_counts_only_its_changed_lines(tmp_path: Path) -> None:
