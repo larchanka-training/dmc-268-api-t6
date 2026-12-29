@@ -31,12 +31,17 @@ def step_succeeded(response: Any) -> bool:
 
 
 def step_error_type(response: Any) -> str | None:
-    """``type`` (an exception) or ``class`` (an LLM error) of a failed step; None on success."""
+    """``type`` (an exception), ``class`` (an LLM error) or ``http_<status>`` of a failed step."""
     if step_succeeded(response):
         return None
     error = response["error"]
     if isinstance(error, dict):
-        return str(error.get("type") or error.get("class") or "error")
+        named = error.get("type") or error.get("class")
+        if named:
+            return str(named)
+        status = error.get("http_status")
+        if isinstance(status, int) and not isinstance(status, bool):
+            return f"http_{status}"
     return "error"
 
 
