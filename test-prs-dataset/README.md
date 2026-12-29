@@ -167,7 +167,7 @@ The manifest also stores sorted `static_inputs`, `static_digest`, and `corpus_di
 | `app/modules/reviews/infrastructure/llm/transport.py` | Encodes provider requests and extracts response text. |
 | `review/eval/pr-commit-messages.json` | Supplies verified bounded PR prefixes and tail evidence. |
 | `review/schemas/review-output.schema.json` | Defines strict response format and validation. |
-| `review/schemas/review-output.schema.v2.json` | Defines the response format and validation of a snapshot-path prompt (v4/v5). |
+| `review/schemas/review-output.schema.v2.json` | Defines the response format and validation of a snapshot-path prompt (v4/v5/v7/v8/v10). |
 | `review/scripts/eval_live.py` | Assembles each case request and selects first-call raw content. |
 | `review/scripts/commit_context.py` | Validates prefix schema and binds cohort/active identities. |
 | `test-prs-dataset/cases/*/case.json` (each canonical file) | Supplies the complete cohort identity used by sidecar binding, including subset captures. |

@@ -908,7 +908,7 @@ verifier недействителен). Блок `retrieved_excerpt` без
 `repository_id` — нарушение и без snapshot. Проверки ignore deny-set,
 policy-документов и репозитория кодового блока (его `repository_id` должен совпасть с
 репозиторием snapshot) требуют policy snapshot. После #130 F1 worker передаёт snapshot
-только для run с закреплённым `review.system` v4 или v5, выполняя guard в адаптере после
+только для run с закреплённым `review.system` v4, v5, v7, v8 или v10, выполняя guard в адаптере после
 единственного fit; legacy остаётся без snapshot и verifier. F2 seed активировал
 v4, а после #350 новые runs закрепляют v5, после #498 — v7, после #318 — v8, после #498 Ч.4 — v10; закреплённый v3 или ниже сохраняет legacy-путь. Полный guard выше остаётся целевым контрактом
 #107; наличие функций не означает внедрения всего нового lifecycle (§12).
@@ -1483,7 +1483,7 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 - потерю changed patch и технические drops `unknown_path`, `line_absent`,
   `cross_hunk_range`, `anchor_not_visible`, `evidence_not_shown`, `insufficient_context`
   (канон текста — в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions));
-- маршрут snapshot по закреплённому v4/v5 и legacy-путь для v3 и ниже;
+- маршрут snapshot по закреплённому v4/v5/v7/v8/v10 и legacy-путь для v3 и ниже;
 - инварианты complete/partial;
 - fallback без достоверной classification, общий валидатор чтения, повреждённый JSON с warning по `run_id`,
   отказ `StoreReviewOutput` без backend summary;
@@ -2265,7 +2265,7 @@ quality gates не объявляются достигнутыми без baseli
 | PIPELINE_SPEC §1: нет running → skipped для ignore | §2.2: добавить переход/уведомление all_changes_ignored |
 | PIPELINE_SPEC §4–6: общий budget/recovery без verifier | §7–8: slots/cost/time reserve, новые ошибки, checkpoints |
 | PIPELINE_SPEC §9–11 / review-output schema | v2 evidence_refs и новая attribution, coverage-aware verdict; v3 side отдельно |
-| TEST_PLAN §3.4: после #133 есть схемы ReviewOutput v2/verifier, исторический prompt `review.verifier.v1.md` (#133), `review.verifier.v2.md` (#219, остаётся pin-ом старых snapshots и fallback `"v2"` в `PromptBindings`/`reflection_pass.py`) и текущий активный seed `review.verifier.v3.md` (#628), unit-сценарии; #130 F1 подключает Reflection Pass в worker только для закреплённого v4 или v5, F2 seed активировал v4, а после #350 новые runs закрепляют v5; v3 или ниже сохраняет legacy | §7/§11: v4 активирован F2, v5 — #350, полный lifecycle и quality baseline остаются целевыми; raw eval и независимый ручной oracle сохраняются |
+| TEST_PLAN §3.4: после #133 есть схемы ReviewOutput v2/verifier, исторический prompt `review.verifier.v1.md` (#133), `review.verifier.v2.md` (#219, остаётся pin-ом старых snapshots и fallback `"v2"` в `PromptBindings`/`reflection_pass.py`) и текущий активный seed `review.verifier.v3.md` (#628), unit-сценарии; #130 F1 подключает Reflection Pass в worker только для закреплённого v4, v5, v7, v8 или v10, F2 seed активировал v4, а после #350 новые runs закрепляют v5, после #498 — v7, после #318 — v8, после #498 Ч.4 — v10; v3 или ниже сохраняет legacy | §7/§11: v4 активирован F2, v5 — #350, v7 — #498, v8 — #318, v10 — #498 Ч.4, полный lifecycle и quality baseline остаются целевыми; raw eval и независимый ручной oracle сохраняются |
 | API RunDetail/RunSession/latestRun и UI | Добавить coverage, resultVersion/verificationMode; null verdict при partial без значимых supported findings |
 | Legacy review/postprocess/lint-filter.md, порог severity | В #107 перенести severity threshold за verifier (§6.2), сохранить код lint_pattern; legacy-порядок PS §9 отдельно |
 | Postprocess/lint-filter, prompt fixtures и review README | Версии evidence/атрибуции и фильтров; не восстанавливать raw summary |
