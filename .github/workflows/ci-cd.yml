@@ -47,7 +47,7 @@ jobs:
     env:
       # Lock and generated files, left out of the size: one git glob pathspec per line.
       PR_SIZE_EXCLUDE: |
-        uv.lock
+        **/uv.lock
         terraform/**/.terraform.lock.hcl
         .test_durations
         docs/erd/erd.svg
