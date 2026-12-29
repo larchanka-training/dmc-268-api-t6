@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import jwt
 
+from app.modules.auth.application.exchange_github_code import ACCESS_TOKEN_LIFETIME
 from app.modules.auth.application.scope import AuthScope
 
 
@@ -37,7 +38,7 @@ class Rs256AccessTokenIssuer:
             "iss": self._issuer,
             "aud": self._audience,
             "iat": int(now.timestamp()),
-            "exp": int((now + timedelta(minutes=15)).timestamp()),
+            "exp": int((now + ACCESS_TOKEN_LIFETIME).timestamp()),
         }
         return jwt.encode(claims, self._private_key, algorithm="RS256")
 

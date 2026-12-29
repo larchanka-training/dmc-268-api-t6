@@ -18,6 +18,7 @@ from app.bootstrap.auth_api import (
 from app.bootstrap.portal_auth import get_auth_scope
 from app.common.strict_json import StrictJsonRoute
 from app.modules.auth.application.exchange_github_code import (
+    ACCESS_TOKEN_LIFETIME,
     REFRESH_TOKEN_LIFETIME,
     ExchangedSession,
     ExchangeGitHubCode,
@@ -55,7 +56,7 @@ class AuthSessionDto(BaseModel):
 
     access_token: str
     token_type: Literal["Bearer"]
-    expires_in: Literal[900]
+    expires_in: int = Field(ge=1)
     user: AuthUserDto
 
 
@@ -183,7 +184,7 @@ def _session_response(session: ExchangedSession, response: Response) -> AuthSess
     return AuthSessionDto(
         access_token=session.access_token,
         token_type="Bearer",
-        expires_in=900,
+        expires_in=int(ACCESS_TOKEN_LIFETIME.total_seconds()),
         user=AuthUserDto(
             id=session.user.id,
             login=session.user.login,
