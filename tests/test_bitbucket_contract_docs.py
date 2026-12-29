@@ -16,19 +16,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_snapshot_and_rag_docs_cover_bitbucket_with_the_common_active_prompt() -> None:
     assert "bitbucket" in SNAPSHOT_REVIEW_PROVIDERS
-    assert "v4" in SNAPSHOT_REVIEW_PROMPT_VERSIONS
-    assert "v5" in SNAPSHOT_REVIEW_PROMPT_VERSIONS
+    assert {"v4", "v5", "v7", "v8", "v10"} <= SNAPSHOT_REVIEW_PROMPT_VERSIONS
 
     system_design = (ROOT / "docs/SYSTEM_DESIGN.md").read_text()
     pipeline = (ROOT / "docs/PIPELINE_SPEC.md").read_text()
 
     assert "(GitHub, GitLab и Bitbucket Cloud)" in system_design
     assert "Bitbucket run закрепляет общую активную версию `review.system`" in system_design
-    assert "После #350 активен общий v5" in system_design
+    assert (
+        "После #350 активен общий v5, после #498 — v7, после #318 — v8, после #498 Ч.4 — v10"
+        in system_design
+    )
     assert "GitHub, GitLab и Bitbucket Cloud runs закрепляют общую активную версию" in pipeline
-    assert "после #350 это v5" in pipeline
-    assert "закреплённому v4 или v5; runs с v3 или ниже" in pipeline
-    assert "`context.manifest` — только snapshot-путь с закреплённым v4 или v5" in pipeline
+    assert "после #350 это v5, после #498 — v7, после #318 — v8, после #498 Ч.4 — v10" in pipeline
+    assert "закреплённому v4, v5, v7, v8 или v10; runs с v3 или ниже" in pipeline
+    assert (
+        "`context.manifest` — только snapshot-путь с закреплённым v4, v5, v7, v8 или v10"
+        in pipeline
+    )
     assert (
         "`context.rag` — только при включённом тумблере RAG доступного репозитория "
         "GitHub или Bitbucket Cloud"
@@ -48,10 +53,16 @@ def test_current_runtime_doc_rows_name_common_v5_and_historical_v4() -> None:
     finding = next(line for line in pipeline_lines if line.startswith("| Finding «от Теклида»"))
     worker = next(line for line in system_lines if line.startswith("- Worker собирает LLM Gateway"))
 
-    assert "F2 seed активировал v4, а после #350 для новых runs активен общий v5" in metadata
-    assert "F2 seed активировал v4, а после #350 новые runs закрепляют общий v5" in severity
-    assert "verifier подключена #130 F1 для закреплённого v4 или v5" in finding
-    assert "Snapshot-путь (run на v4 или v5):" in worker
+    assert (
+        "F2 seed активировал v4, а после #350 для новых runs активен общий v5, "
+        "после #498 — v7, после #318 — v8, после #498 Ч.4 — v10"
+    ) in metadata
+    assert (
+        "F2 seed активировал v4, а после #350 новые runs закрепляют общий v5, "
+        "после #498 — v7, после #318 — v8, после #498 Ч.4 — v10"
+    ) in severity
+    assert "verifier подключена #130 F1 для закреплённого v4, v5, v7, v8 или v10" in finding
+    assert "Snapshot-путь (run на v4, v5, v7, v8 или v10):" in worker
 
 
 def test_test_plan_keeps_v4_rules_fixture_historical_and_new_runs_on_v5() -> None:
@@ -68,17 +79,20 @@ def test_test_plan_keeps_v4_rules_fixture_historical_and_new_runs_on_v5() -> Non
 
     assert (
         "F2 seed активировал `review.system:v4` для новых runs; "
-        "после #350 новые runs закрепляют общий v5."
+        "после #350 новые runs закрепляют общий v5, после #498 — v7, после #318 — v8, "
+        "после #498 Ч.4 — v10."
     ) in plan
-    assert "Snapshot-путь выбирается по закреплённому v4 или v5" in plan
+    assert "Snapshot-путь выбирается по закреплённому v4, v5, v7, v8 или v10" in plan
     assert (
         "С #130 F2 (PR #332) новый run GitHub закрепляет активный `review.system` "
-        "(v4, с #350 — v5), если репозиторий не закрепил свой промпт"
+        "(v4, с #350 — v5, с #498 — v7, с #318 — v8, с #498 Ч.4 — v10), "
+        "если репозиторий не закрепил свой промпт"
     ) in plan
     assert "таблица А проверяет это на seed `[v4]`" in plan
-    assert "с закреплённым `review.system:v4` или `review.system:v5`" in plan
+    assert "с закреплённым `review.system:v4`, `v5`, `v7`, `v8` или `v10`" in plan
     assert (
-        "После F2 seed v4 был активен для новых runs; после #350 новые runs закрепляют общий v5."
+        "После F2 seed v4 был активен для новых runs; после #350 новые runs закрепляют общий v5, "
+        "после #498 — v7, после #318 — v8, после #498 Ч.4 — v10."
     ) in plan
 
 

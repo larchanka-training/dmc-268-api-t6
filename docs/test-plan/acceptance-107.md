@@ -95,8 +95,8 @@ reviewed count, в том числе через обе reflection ветки. Т
 benign lint/dedupe/severity drops — нет.
 
 После #130 F1 worker собирает Reflection Pass. F2 seed активировал
-`review.system:v4` для новых runs; после #350 новые runs закрепляют общий v5.
-Snapshot-путь выбирается по закреплённому v4 или v5; runs с v3 или ниже,
+`review.system:v4` для новых runs; после #350 новые runs закрепляют общий v5, после #498 — v7, после #318 — v8, после #498 Ч.4 — v10.
+Snapshot-путь выбирается по закреплённому v4, v5, v7, v8 или v10; runs с v3 или ниже,
 созданные до F2 seed либо с pins до 0039,
 сохраняют legacy-путь без verifier. Адаптер ревью
 выполняет fit/guard/manifest один раз: snapshot-ответ `ReviewReply` несёт
@@ -271,7 +271,7 @@ Committed regression inventory #213 (наличие теста не заменя
    `test_context_provenance.py` (роль, ревизия, путь и диапазоны строк фрагмента); что каждая
    production-композиция стадии пишет строку `context_payloads`, стережёт
    `test_context_stage_wiring.py`.
-6. Snapshot-путь с закреплённым `review.system:v4` или `review.system:v5`:
+6. Snapshot-путь с закреплённым `review.system:v4`, `v5`, `v7`, `v8` или `v10`:
    `test_review_path.py`, `test_snapshot_path_live_pin.py`,
    `test_review_prompt_v4.py`, `test_review_context_blocks.py`,
    `test_reflection_pass_snapshot_path.py`, `test_gateway_verifier_snapshot_path.py`,
