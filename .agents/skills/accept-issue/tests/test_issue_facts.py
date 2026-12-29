@@ -382,11 +382,120 @@ def test_html_comments_are_skipped() -> None:
     assert ac_texts("before <!-- one\n- [ ] hidden\n--> after\n- [ ] a\n") == ["a"]
     # Comment markers inside a fence are code, not comments.
     assert ac_texts("```\n<!--\n```\n- [ ] a\n") == ["a"]
-    # A comment that never closes hides the rest.
+    # A comment that never closes hides the rest (line-start opener, 0-3 spaces).
     assert ac_texts("- [ ] a\n<!-- never closed\n- [ ] hidden\n") == ["a"]
+    assert ac_texts("- [ ] a\n   <!-- never closed\n- [ ] hidden\n") == ["a"]
+    # 4 leading spaces or mid-line opener without same-paragraph closer is ordinary text.
+    assert ac_texts("- [ ] a\n    <!-- not a block\n\n- [ ] visible -->\n") == [
+        "a",
+        "visible -->",
+    ]
     # A heading inside a comment does not end the section.
     body = "## Acceptance Criteria\n<!--\n## Other\n-->\n- [ ] a\n"
     assert facts.build_checkboxes(body)["ac"]["total"] == 1
+
+
+_UI_342_ORIGINAL_BODY = (
+    "**Environment:** `.agents/skills/implement-issue/scripts/preflight.py` "
+    "(`visible_lines`, SYNC с `dmc-268-api-t6`) на `main` `1027f205`; через него тело PR "
+    "читают `implement-issue` и `pr-review` (`pr_context.py`).\n"
+    "\n"
+    "## Steps to reproduce\n"
+    "\n"
+    "1. Взять тело PR, где в прозе есть inline-код `` `<!--` ``, а ниже строка `Refs #N` "
+    "(так в #337: строка 7 тела, `Refs #336` в `## Why` и `## Refs`).\n"
+    "2. Запустить `python3 .agents/skills/pr-review/scripts/pr_context.py ui#337`.\n"
+    '3. Короче: `python3 -c "import sys; sys.path.insert(0, '
+    "'.agents/skills/implement-issue/scripts'); import preflight as p; "
+    "print(p.refs_of('', 'a \\`<!--\\` b\\nRefs #1', 'o/r'))\"`.\n"
+    "\n"
+    "**Expected:** `<!--` внутри code span не открывает HTML-комментарий, как и в рендере "
+    "GitHub: `refs_of` возвращает `{('o/r', 1)}`, а `pr_context.py ui#337` даёт `go` с "
+    "Part 1 of #336.\n"
+    "\n"
+    "**Actual:** `refs_of` возвращает `set()`, `pr_context.py ui#337` останавливается с "
+    "«has no `Refs` line naming an issue», хотя на GitHub `Refs #336` виден. Остаток тела "
+    "после `` `<!--` `` пропадает для всех сканов поверх `visible_lines`: Refs, части, "
+    "Kickoff.\n"
+    "\n"
+    "**Severity:** Medium\n"
+    "\n"
+    "## Acceptance Criteria\n"
+    "\n"
+    "- [ ] `visible_lines` не считает `<!--` внутри inline code span (обратные кавычки любой "
+    "длины, CommonMark) началом HTML-комментария: `` `<!--` `` в теле больше не прячет "
+    "следующие строки.\n"
+    "- [ ] Регрессионный тест: тело с `` `<!--` `` и `Refs #N` ниже → `refs_of` находит `#N`; "
+    "тело с настоящим `<!-- … -->` вокруг `Refs` по-прежнему его не находит. Golden examples "
+    "`pr-review` и `implement-issue` проходят байт-в-байт.\n"
+    "- [ ] SYNC-копия в `dmc-268-api-t6` получила ту же правку, `diff -r` скиллов между "
+    "репозиториями чистый.\n"
+    "\n"
+    "## Dependencies\n"
+    "\n"
+    "**Связано, не блокирует:**\n"
+    "\n"
+    "- #337 — тот же класс бага в `.github/scripts/check_pr_hygiene.py:88` (ревью r5 22.11): "
+    "решать там отдельно\n"
+    "\n"
+    "## DoD Checklist\n"
+    "\n"
+    "- [ ] Gates green (AGENTS.md → Commands)\n"
+    "- [ ] Docs updated\n"
+    "- [ ] PR approved, all review threads resolved\n"
+    "- [ ] Issue status updated on board 12\n"
+    "\n"
+    "## References\n"
+    "\n"
+    "- #337 — PR, на котором воспроизведён ложный stop `pr-review` (22.11)\n"
+)
+
+
+@pytest.mark.parametrize("opener", ["`<!--`", "<!--"])
+def test_ui_384_repro_mid_line_and_inline_openers_do_not_hide_ac(opener: str) -> None:
+    body = (
+        f"Текст {opener}\n\n"
+        "## Acceptance Criteria\n\n"
+        "- [ ] a\n- [ ] b -->\n\n"
+        "## DoD Checklist\n\n"
+        "- [ ] c\n"
+    )
+    boxes = facts.build_checkboxes(body)
+    assert boxes["ac"]["total"] == 2
+    assert boxes["dod"]["total"] == 1
+
+
+def test_original_ui_342_body_keeps_all_ac_and_dod_with_raw_indices() -> None:
+    boxes = facts.build_checkboxes(_UI_342_ORIGINAL_BODY)
+    assert boxes["ac"]["total"] == 3
+    assert boxes["dod"]["total"] == 4
+    raw_lines = _UI_342_ORIGINAL_BODY.splitlines()
+    for index, section, _, _ in facts.scan_checkboxes(_UI_342_ORIGINAL_BODY):
+        assert section in ("ac", "dod")
+        assert raw_lines[index].lstrip().startswith("- [ ]")
+
+
+def test_mid_line_comment_closing_in_same_paragraph_still_hides_lines() -> None:
+    body = "## Acceptance Criteria\n\nintro <!--\n- [ ] hidden\n-->\n- [ ] visible\n"
+    assert ac_texts(body.split("\n", 2)[2]) == ["visible"]
+    assert facts.hidden_checkbox_lines(body) == [4]
+
+
+def test_hidden_checkbox_lines_skips_fences_and_trailing_inline_comments() -> None:
+    body = (
+        "## Acceptance Criteria\n"
+        "- [ ] visible <!-- note -->\n"
+        "<!-- - [ ] one-line-hidden -->\n"
+        "<!--\n"
+        "- [ ] multi-line-hidden\n"
+        "-->\n"
+        "```\n"
+        "<!--\n"
+        "- [ ] fenced-not-hidden\n"
+        "-->\n"
+        "```\n"
+    )
+    assert facts.hidden_checkbox_lines(body) == [3, 5]
 
 
 def pr_node(body: str | None, title: str = "t") -> dict[str, Any]:

@@ -525,10 +525,45 @@ def test_inline_code_comment_opener_does_not_hide_the_rest_of_the_body() -> None
     hidden = "<!--\nRefs #4\n-->\nRefs #5\n"
     assert pf.refs_of("", hidden, "o/r") == {("o/r", 5)}
     assert pf.refs_of("", "<!-- Refs #6 -->\n", "o/r") == set()
-    # No closer on this line: the backtick run is text, so the comment still opens.
-    unclosed = "a `<!--\nRefs #7\n"
-    assert list(pf.visible_lines(unclosed, skip_quotes=False)) == ["a `"]
-    assert pf.refs_of("", unclosed, "o/r") == set()
+    # Mid-line opener without a closer in the same paragraph is ordinary text (ui#384).
+    mid_unclosed = "a `<!--\nRefs #7\n"
+    assert list(pf.visible_lines(mid_unclosed, skip_quotes=False)) == ["a `<!--", "Refs #7"]
+    assert pf.refs_of("", mid_unclosed, "o/r") == {("o/r", 7)}
+    # Mid-line opener closing in the same paragraph still hides lines.
+    mid_closed = "a `<!--\nRefs #7\n-->\nRefs #8\n"
+    assert pf.refs_of("", mid_closed, "o/r") == {("o/r", 8)}
+    # Mid-line opener separated from closer by a blank line does not hide lines.
+    cross_para = "a <!--\n\nRefs #9\n-->\n"
+    assert pf.refs_of("", cross_para, "o/r") == {("o/r", 9)}
+    # Line-start opener (0-3 leading spaces) hides until close or EOF.
+    unclosed_block = "<!--\nRefs #10\n"
+    assert pf.refs_of("", unclosed_block, "o/r") == set()
+    indented_block = "   <!--\n\nRefs #11\n"
+    assert pf.refs_of("", indented_block, "o/r") == set()
+
+
+def test_original_ui_342_body_keeps_acceptance_criteria_section() -> None:
+    body = (
+        "## Steps to reproduce\n\n"
+        '3. Короче: `python3 -c "import sys; '
+        "print(p.refs_of('', 'a \\`<!--\\` b\\nRefs #1'))\"`.\n\n"
+        "**Expected:** `<!--` внутри code span не открывает HTML-комментарий.\n\n"
+        "## Acceptance Criteria\n\n"
+        "- [ ] first AC\n"
+        "- [ ] second AC with `<!-- … -->`\n"
+        "- [ ] third AC\n\n"
+        "## DoD Checklist\n\n"
+        "- [ ] dod 1\n"
+    )
+    ac_lines = pf.section_lines(
+        body, lambda h: h.lower() == "acceptance criteria", skip_quotes=True
+    )
+    assert ac_lines is not None
+    assert [line for line in ac_lines if line.lstrip().startswith("- [ ]")] == [
+        "- [ ] first AC",
+        "- [ ] second AC with `<!-- … -->`",
+        "- [ ] third AC",
+    ]
 
 
 # ─── how a pull request names a part ────────────────────────────────────────

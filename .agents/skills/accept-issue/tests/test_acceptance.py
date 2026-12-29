@@ -1191,3 +1191,49 @@ def test_a_moved_row_that_is_returned_does_not_also_warn(tmp_path: Path) -> None
     out = json.loads(accepter(tmp_path, "accept", "api#500", fx=fx).stdout)
     assert [i["id"] for i in out["return_items"]] == ["AC3"]
     assert MOVED_WARNING not in out["warnings"]
+
+
+def test_dod_without_ac_stops_table_accept_and_return_without_writing(tmp_path: Path) -> None:
+    body = "## Acceptance Criteria\n<!--\n- [ ] AC1\n- [ ] AC2\n-->\n## DoD Checklist\n- [ ] DoD1\n"
+    # table
+    fx_t = fixtures_of(STEP_AUTHOR, tmp_path / "table")
+    for name in ("issue-p1", "acceptance-p1"):
+        doc = read(fx_t / f"{name}.json")
+        doc["data"]["repository"]["issue"]["body"] = body
+        put(fx_t, name, doc)
+    log_t = tmp_path / "table.log"
+    r_t = table(tmp_path / "table", good_rows(), "--apply", fixtures=fx_t, log=log_t)
+    assert r_t.returncode == 1
+    out_t = json.loads(r_t.stdout)
+    assert out_t["verdict"] == "stop"
+    assert any("DoD checkboxes but no Acceptance Criteria" in s for s in out_t["stops"])
+    assert any("3, 4" in w for w in out_t["warnings"])
+    assert not log_t.exists()
+
+    # accept and return
+    for command, step, extra in (
+        ("accept", STEP_ACCEPT, ()),
+        ("return", STEP_RETURN, ("--fail", "DoD1=x")),
+    ):
+        fx = accept_fx(tmp_path / command, step)
+        set_body(fx, body)
+        log = tmp_path / f"{command}.log"
+        r = accepter(tmp_path, command, "api#500", *extra, "--apply", fx=fx, log=log)
+        assert r.returncode == 1
+        out = json.loads(r.stdout)
+        assert out["verdict"] == "stop"
+        assert any("DoD checkboxes but no Acceptance Criteria" in s for s in out["stops"])
+        assert any("3, 4" in w for w in out["warnings"])
+        assert not log.exists()
+
+
+def test_hidden_checkbox_lines_warn_even_when_ac_remain(tmp_path: Path) -> None:
+    fx = accept_fx(tmp_path, STEP_ACCEPT)
+    extra = "\n<!--\n- [ ] hidden a\n- [ ] hidden b\n-->\n"
+    updated = body_of_fx(fx) + extra
+    start_line = len(body_of_fx(fx).splitlines()) + 3
+    set_body(fx, updated)
+    r = accepter(tmp_path, "accept", "api#500", fx=fx)
+    assert r.returncode == 0, r.stderr
+    warnings = json.loads(r.stdout)["warnings"]
+    assert any(f"{start_line}, {start_line + 1}" in w for w in warnings)

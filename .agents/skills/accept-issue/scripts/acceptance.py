@@ -481,6 +481,42 @@ def plan_card(not_done: bool, status: str | None) -> tuple[str, str | None, str 
     return ("none", None, stop, None)
 
 
+def hidden_checkbox_warnings(body: str) -> list[str]:
+    """Warning naming 1-based line numbers when HTML comments hid checkbox lines."""
+    hidden = issue_facts.hidden_checkbox_lines(body)
+    if not hidden:
+        return []
+    lines = ", ".join(str(line) for line in hidden)
+    return [f"HTML comment hid checkbox lines in issue body: {lines}"]
+
+
+def body_items_stop(snap: Snapshot, action: str) -> str | None:
+    if not snap.items:
+        return f"issue {snap.ref} has no AC or DoD checkboxes: there is nothing to {action}"
+    if any(item.kind == "dod" for item in snap.items) and not any(
+        item.kind == "ac" for item in snap.items
+    ):
+        return (
+            f"issue {snap.ref} has DoD checkboxes but no Acceptance Criteria checkboxes: "
+            f"refusing to {action}"
+        )
+    return None
+
+
+def _table_warnings(snap: Snapshot, base: list[str]) -> list[str]:
+    open_prs = [
+        f"PR {pr['ref']} is OPEN and has a Refs line naming this issue: "
+        "the self-check follows the last PR of the task"
+        for pr in snap.facts["prs"]
+        if pr["refs"] and pr["state"] == "OPEN"
+    ]
+    warnings = [*base, *open_prs]
+    if snap.viewer not in snap.assignees:
+        listing = ", ".join(snap.assignees) or "none"
+        warnings.append(f"viewer {snap.viewer} is not an assignee (assignees: {listing})")
+    return warnings
+
+
 # ─── table ──────────────────────────────────────────────────────────────────
 def table_output(snap: Snapshot, apply: bool) -> Json:
     return {
@@ -497,7 +533,7 @@ def table_output(snap: Snapshot, apply: bool) -> Json:
         "stops": [],
         "verdict": "stop",
         "viewer": snap.viewer,
-        "warnings": [],
+        "warnings": hidden_checkbox_warnings(snap.body),
     }
 
 
@@ -512,23 +548,15 @@ def run_table(ref: str, rows_path: str, apply: bool) -> Json:
     if snap.facts["issue"]["state"] == "CLOSED":
         out["stops"] = [f"issue {snap.ref} is CLOSED: the self-check applies to an open issue"]
         return out
-    if not snap.items:
-        out["stops"] = [f"issue {snap.ref} has no AC or DoD checkboxes: there is nothing to check"]
+    if item_stop := body_items_stop(snap, "check"):
+        out["stops"] = [item_stop]
         return out
     rows, problems = build_rows(snap.items, spec)
     if problems:
         out["stops"] = problems
         return out
     out["rows"] = rows
-    warnings = [
-        f"PR {pr['ref']} is OPEN and has a Refs line naming this issue: "
-        "the self-check follows the last PR of the task"
-        for pr in snap.facts["prs"]
-        if pr["refs"] and pr["state"] == "OPEN"
-    ]
-    if snap.viewer not in snap.assignees:
-        listing = ", ".join(snap.assignees) or "none"
-        warnings.append(f"viewer {snap.viewer} is not an assignee (assignees: {listing})")
+    warnings = _table_warnings(snap, out["warnings"])
     not_done = any(row["status"] == "not_done" for row in rows)
     status = board_status.read_status(repo, number)
     action, to, stop, card_warning = plan_card(not_done, status)
@@ -866,7 +894,7 @@ def accepter_output(snap: Snapshot, command: str, apply: bool) -> Json:
         "tick": [],
         "verdict": "stop",
         "viewer": snap.viewer,
-        "warnings": [],
+        "warnings": hidden_checkbox_warnings(snap.body),
     }
 
 
@@ -961,8 +989,8 @@ def run_accepter(
     if snap.facts["issue"]["state"] == "CLOSED":
         stops.append(closed_stop(snap, command))
         return out
-    if not snap.items:
-        stops.append(f"issue {snap.ref} has no AC or DoD checkboxes: there is nothing to {command}")
+    if item_stop := body_items_stop(snap, command):
+        stops.append(item_stop)
         return out
     for pr in snap.facts["prs"]:
         if pr["refs"] and pr["state"] == "OPEN":
@@ -983,7 +1011,7 @@ def run_accepter(
         "via": table.via,
     }
     out["rows"] = table.rows
-    early_warnings: list[str] = []
+    early_warnings: list[str] = list(out["warnings"])
     later = snap.comments[snap.comments.index(table.comment) + 1 :]
     returned_after = [c for c in later if c.body.lstrip().startswith(RETURNED_MARK)]
     if returned_after:
