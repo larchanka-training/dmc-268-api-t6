@@ -130,12 +130,13 @@ def _snapshot(store: Store) -> PolicySnapshot:
 
 
 def test_the_snapshot_contract_has_one_source() -> None:
-    assert frozenset({"v4", "v5", "v7", "v8", "v10"}) == SNAPSHOT_REVIEW_PROMPT_VERSIONS
+    assert frozenset({"v4", "v5", "v7", "v8", "v10", "v11"}) == SNAPSHOT_REVIEW_PROMPT_VERSIONS
     assert answers.review_answer_contract("v4").name == "ReviewOutputV2"
     assert answers.review_answer_contract("v5").name == "ReviewOutputV2"
     assert answers.review_answer_contract("v7").name == "ReviewOutputV2"
     assert answers.review_answer_contract("v8").name == "ReviewOutputV2"
     assert answers.review_answer_contract("v10").name == "ReviewOutputV2"
+    assert answers.review_answer_contract("v11").name == "ReviewOutputV2"
     assert answers.review_answer_contract("v3").name == "ReviewOutput"
     assert not hasattr(answers, "_V2_REVIEW_PROMPT_VERSIONS")
 
@@ -151,6 +152,7 @@ def test_the_snapshot_contract_has_one_source() -> None:
         ("review.system", "v7", "github", True),
         ("review.system", "v8", "github", True),
         ("review.system", "v10", "github", True),
+        ("review.system", "v11", "github", True),
         # A legacy version is never refused, whatever the provider.
         ("review.system", "v3", "gitlab", False),
         ("review.system", "v3", None, False),
@@ -167,6 +169,7 @@ def test_the_snapshot_contract_has_one_source() -> None:
         "v7-github",
         "v8-github",
         "v10-github",
+        "v11-github",
         "v3-gitlab",
         "v3-no-origin",
         "conventions-key-v4",
@@ -291,8 +294,9 @@ def _stage(store: Store, trace: Trace, *, provider: str = "github") -> ReviewCon
         ("v7", True),
         ("v8", True),
         ("v10", True),
+        ("v11", True),
     ],
-    ids=["v2", "v3", "v4", "v5", "v7", "v8", "v10"],
+    ids=["v2", "v3", "v4", "v5", "v7", "v8", "v10", "v11"],
 )
 def test_stage_gives_the_snapshot_only_to_a_snapshot_path_run(
     version: str, gets_snapshot: bool

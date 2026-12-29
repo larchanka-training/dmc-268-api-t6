@@ -5,7 +5,7 @@ A review answer must pass ``review/schemas/review-output.schema.json`` and then
 is no second copy of the schema: the file is read once and sent to the provider as is,
 minus its ``$``-annotations and with a Python-only end anchor in a ``pattern`` written as
 ``$`` (``provider_schema``). A run whose snapshot binds review prompt ``v4``, ``v5``, ``v7``,
-``v8`` or ``v10`` is held to ``review-output.schema.v2.json`` instead
+``v8``, ``v10`` or ``v11`` is held to ``review-output.schema.v2.json`` instead
 (``review_answer_contract``).
 """
 
@@ -153,7 +153,7 @@ def _review_v2_validator() -> Draft202012Validator:
 def validate_review_answer_v2(content: str) -> dict[str, object]:
     """``validate_review_answer`` against the v2 schema, ending in ``parse_review_output_v2``.
 
-    Only a snapshot-path run (bound to v4, v5, v7, v8 or v10) is held to v2, so it decodes
+    Only a snapshot-path run (bound to v4, v5, v7, v8, v10 or v11) is held to v2, so it decodes
     fail-closed.
     """
     decoded = _decode_object_fail_closed(content)
@@ -186,7 +186,8 @@ def review_answer_contract(review_system_version: str | None) -> ReviewAnswerCon
     """Pick the review answer contract by the bound review prompt version.
 
     No snapshot (``None``) or ``v1``-``v3``: ReviewOutput v1, the live contract. ``v4``,
-    ``v5``, ``v7``, ``v8`` and ``v10``: ReviewOutput v2 with ``evidence_refs``. Any other version
+    ``v5``, ``v7``, ``v8``, ``v10`` and ``v11``: ReviewOutput v2 with ``evidence_refs``.
+    Any other version
     has no known answer shape, so the run fails before a provider call.
     """
     if review_system_version is None or review_system_version in _V1_REVIEW_PROMPT_VERSIONS:

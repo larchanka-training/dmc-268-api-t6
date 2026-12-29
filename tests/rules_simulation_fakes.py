@@ -275,7 +275,7 @@ class FakeSimulationJobs:
 
 
 PASTED_PATH = "app/service.py"
-# What a new run of the repository would pin: the pinned backend defaults and prompt v10.
+# What a new run of the repository would pin: the pinned backend defaults and prompt v11.
 SIMULATION_PINS = SimulationPins(
     workspace_id=UUID(int=0xA),
     provider="github",
@@ -284,7 +284,7 @@ SIMULATION_PINS = SimulationPins(
     service_defaults_rule_version_id=UUID(int=0xB),
     defaults_checksum=DEFAULT_BACKEND_V1_CHECKSUM,
     prompt_bindings=dataclasses.replace(
-        make_complete_prompt_bindings(), review_system_version="v10"
+        make_complete_prompt_bindings(), review_system_version="v11"
     ),
 )
 

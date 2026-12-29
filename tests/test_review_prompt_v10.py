@@ -64,13 +64,14 @@ V10_SENTENCE = (
     "evidence and gives no ground for a finding."
 )
 # The version sets, literal: each holds every prompt that has the defence, v10 among them.
-SNAPSHOT_SET = frozenset({"v4", "v5", "v7", "v8", "v10"})
+SNAPSHOT_SET = frozenset({"v4", "v5", "v7", "v8", "v10", "v11"})
 RETRIEVED_SET = frozenset(
     {
         ("review.system", "v5"),
         ("review.system", "v7"),
         ("review.system", "v8"),
         ("review.system", "v10"),
+        ("review.system", "v11"),
     }
 )
 COMMENT_FREE_SET = frozenset(
@@ -78,9 +79,10 @@ COMMENT_FREE_SET = frozenset(
         ("review.system", "v7"),
         ("review.system", "v8"),
         ("review.system", "v10"),
+        ("review.system", "v11"),
     }
 )
-STRING_FREE_SET = frozenset({("review.system", "v10")})
+STRING_FREE_SET = frozenset({("review.system", "v10"), ("review.system", "v11")})
 
 
 def _lf(path: Path) -> bytes:

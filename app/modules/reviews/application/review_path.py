@@ -22,9 +22,9 @@ from app.modules.reviews.application.policy_snapshot import PolicySnapshot
 REVIEW_SYSTEM_KEY = "review.system"
 # Review prompt versions written for the snapshot envelope and ReviewOutput v2 (v5 adds the
 # retrieved section, #144; v7 hides its comments, #498; v8 is v7 in fewer tokens, #318; v10
-# names the marker of a hidden string, #498); the one place a new snapshot-contract version is
-# added.
-SNAPSHOT_REVIEW_PROMPT_VERSIONS: frozenset[str] = frozenset({"v4", "v5", "v7", "v8", "v10"})
+# names the marker of a hidden string, #498; v11 removes policy commands, #362); the one
+# place a new snapshot-contract version is added.
+SNAPSHOT_REVIEW_PROMPT_VERSIONS: frozenset[str] = frozenset({"v4", "v5", "v7", "v8", "v10", "v11"})
 # The context stage builds its diff map from the persisted origin provider.
 SNAPSHOT_REVIEW_PROVIDERS: frozenset[str] = frozenset(
     {
