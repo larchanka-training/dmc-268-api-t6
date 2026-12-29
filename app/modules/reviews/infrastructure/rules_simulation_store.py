@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import TypeAdapter
-from sqlalchemy import Row, ScalarSelect, func, select, text, update
+from sqlalchemy import Row, ScalarSelect, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -27,6 +27,7 @@ from app.modules.reviews.application.rules_simulation import (
     SimulationContext,
     SimulationFinding,
     SimulationUsage,
+    SimulationWindow,
 )
 from app.modules.reviews.infrastructure.models import RulesSimulation as RulesSimulationRow
 from app.modules.workspaces.infrastructure.models import Workspace
@@ -93,6 +94,32 @@ class SqlAlchemyRulesSimulationStore:
             return None
         budget, spent = row
         return Decimal(budget), Decimal(spent)
+
+    async def created_since(
+        self, repository_id: UUID, since: datetime
+    ) -> tuple[SimulationWindow, SimulationWindow]:
+        # A statement of its own: the count must see what the lock waited for.
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('simulation_rate:' || :repository_id))"),
+            {"repository_id": str(repository_id)},
+        )
+        created = RulesSimulationRow.created_at
+        by_user = RulesSimulationRow.github_user_id == self._scope.user_id
+        in_repository = RulesSimulationRow.repository_id == repository_id
+        row = (
+            await self._session.execute(
+                select(
+                    func.count().filter(by_user).label("user_count"),
+                    func.min(created).filter(by_user).label("user_oldest"),
+                    func.count().filter(in_repository).label("repository_count"),
+                    func.min(created).filter(in_repository).label("repository_oldest"),
+                ).where(created > since, or_(by_user, in_repository))
+            )
+        ).one()
+        return (
+            SimulationWindow(row.user_count, row.user_oldest),
+            SimulationWindow(row.repository_count, row.repository_oldest),
+        )
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         await self._session.execute(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -50,12 +51,18 @@ from app.modules.reviews.application.rules_simulation import (
     SimulationFinding,
     SimulationRequirement,
     SimulationRules,
+    SimulationWindow,
 )
 from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_complete_prompt_bindings
 
 CALLER_ID = 42
 VISIBLE_REPOSITORY_ID = UUID("00000000-0000-4000-8000-0000000000a2")
+
+
+def _window(created: Iterable[datetime]) -> SimulationWindow:
+    times = list(created)
+    return SimulationWindow(len(times), min(times, default=None))
 
 
 class FakeRulesSimulations:
@@ -121,6 +128,15 @@ class FakeRulesSimulations:
     ) -> tuple[Decimal, Decimal] | None:
         return self.budget if repository_id in self.visible else None
 
+    async def created_since(
+        self, repository_id: UUID, since: datetime
+    ) -> tuple[SimulationWindow, SimulationWindow]:
+        recent = [(owner, item) for owner, item in self._rows.values() if item.created_at > since]
+        return (
+            _window(item.created_at for owner, item in recent if owner == self.user_id),
+            _window(item.created_at for _, item in recent if item.repository_id == repository_id),
+        )
+
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         for simulation_id, (owner, item) in list(self._rows.items()):
             if (
@@ -184,6 +200,22 @@ class FakeRulesSimulations:
         if row is None or row[0] != self.user_id or row[1].repository_id not in self.visible:
             return None
         return row[1]
+
+
+class RecordingQueue:
+    """The publisher of the API process; it must be called after the commit."""
+
+    def __init__(self, store: FakeRulesSimulations, error: Exception | None = None) -> None:
+        self._store = store
+        self._error = error
+        self.published: list[UUID] = []
+
+    async def publish_simulation(self, simulation_id: UUID) -> None:
+        assert not self._store.in_transaction, "a broker call inside a database transaction"
+        assert simulation_id in self._store.rows, "a worker would not find the simulation"
+        self.published.append(simulation_id)
+        if self._error is not None:
+            raise self._error
 
 
 @dataclass(frozen=True)

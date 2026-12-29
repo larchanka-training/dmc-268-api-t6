@@ -57,7 +57,13 @@ from tests.portal_postgres import (
     api,
 )
 from tests.review_run_worker_fakes import RetryQueue
-from tests.rules_simulation_postgres import SIMULATION, run_scenario, store_simulation
+from tests.rules_simulation_postgres import (
+    SIMULATION,
+    add_bob,
+    create_use_case,
+    run_scenario,
+    store_simulation,
+)
 
 pytest_plugins = ("tests.portal_postgres",)
 
@@ -92,14 +98,6 @@ def _request(repository_id: UUID = REPO_A, content: str = "print(1)\n") -> Rules
     )
 
 
-def _create(
-    factory: async_sessionmaker[Any], scope: AuthScope, at: datetime
-) -> CreateRulesSimulation:
-    return CreateRulesSimulation(
-        partial(SqlAlchemyRulesSimulationUnitOfWork, factory, scope), now=lambda: at
-    )
-
-
 def _get(factory: async_sessionmaker[Any], scope: AuthScope, at: datetime) -> GetRulesSimulation:
     return GetRulesSimulation(
         partial(SqlAlchemyRulesSimulationUnitOfWork, factory, scope), now=lambda: at
@@ -116,30 +114,6 @@ async def _rows(factory: async_sessionmaker[Any]) -> list[Any]:
             )
         )
         return list(result)
-
-
-async def _add_bob(factory: async_sessionmaker[Any]) -> None:
-    """User 43 sees repository A, as user 42 does."""
-    async with factory() as session:
-        await session.execute(
-            text("INSERT INTO github_user_profiles (id, login, name) VALUES (43, 'bob', 'bob')")
-        )
-        await session.execute(
-            text(
-                "INSERT INTO github_user_workspace_access (github_user_id, workspace_id) "
-                "VALUES (43, :ws)"
-            ),
-            {"ws": WS_A},
-        )
-        await session.execute(
-            text(
-                "INSERT INTO github_user_repository_access (github_user_id, "
-                "provider_installation_id, repository_external_id) "
-                "SELECT 43, provider_installation_id, external_id FROM repositories WHERE id = :id"
-            ),
-            {"id": REPO_A},
-        )
-        await session.commit()
 
 
 async def _set_status(
@@ -170,7 +144,7 @@ async def _set_status(
 
 def test_a_simulation_is_stored_queued_with_its_input_and_read_back(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        created = await _create(factory, _ALICE, _T0).execute(_request())
+        created = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert created is not None
         read = await _get(factory, _ALICE, _T0 + timedelta(minutes=1)).execute(created.id)
         [row] = await _rows(factory)
@@ -203,7 +177,7 @@ def test_a_repository_the_caller_cannot_see_stores_nothing(
     portal_env: Env, repository_id: UUID
 ) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        created = await _create(factory, _ALICE, _T0).execute(_request(repository_id))
+        created = await create_use_case(factory, _ALICE, _T0).execute(_request(repository_id))
 
         assert created is None
         assert await _rows(factory) == []
@@ -213,13 +187,13 @@ def test_a_repository_the_caller_cannot_see_stores_nothing(
 
 def test_one_active_simulation_per_user_and_the_refusal_names_it(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _add_bob(factory)
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        await add_bob(factory)
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
 
         with pytest.raises(ActiveRulesSimulationExists) as caught:
-            await _create(factory, _ALICE, _T0 + timedelta(seconds=599)).execute(_request())
-        bobs = await _create(factory, _BOB, _T0).execute(_request())
+            await create_use_case(factory, _ALICE, _T0 + timedelta(seconds=599)).execute(_request())
+        bobs = await create_use_case(factory, _BOB, _T0).execute(_request())
 
         assert caught.value.simulation_id == first.id
         assert bobs is not None
@@ -231,8 +205,8 @@ def test_one_active_simulation_per_user_and_the_refusal_names_it(portal_env: Env
 def test_two_simultaneous_creates_store_one_and_refuse_the_other(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         results = await asyncio.gather(
-            _create(factory, _ALICE, _T0).execute(_request()),
-            _create(factory, _ALICE, _T0).execute(_request()),
+            create_use_case(factory, _ALICE, _T0).execute(_request()),
+            create_use_case(factory, _ALICE, _T0).execute(_request()),
             return_exceptions=True,
         )
         [row] = await _rows(factory)
@@ -272,13 +246,13 @@ def test_a_refused_message_fails_the_simulation_no_worker_took(
 
 def test_an_overdue_simulation_reads_as_failed_and_frees_the_user(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
         deadline = _T0 + timedelta(minutes=10)
 
         before = await _get(factory, _ALICE, deadline - timedelta(seconds=1)).execute(first.id)
         at = await _get(factory, _ALICE, deadline).execute(first.id)
-        second = await _create(factory, _ALICE, deadline).execute(_request())
+        second = await create_use_case(factory, _ALICE, deadline).execute(_request())
 
         assert before is not None and before.status is RulesSimulationStatus.QUEUED
         assert at is not None
@@ -294,10 +268,12 @@ def test_an_overdue_simulation_reads_as_failed_and_frees_the_user(portal_env: En
 
 def test_a_create_after_the_deadline_fails_the_overdue_one_itself(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
 
-        second = await _create(factory, _ALICE, _T0 + timedelta(minutes=10)).execute(_request())
+        second = await create_use_case(factory, _ALICE, _T0 + timedelta(minutes=10)).execute(
+            _request()
+        )
         statuses = [(row.id, row.status, row.error_code) for row in await _rows(factory)]
 
         assert second is not None
@@ -311,16 +287,18 @@ def test_a_create_after_the_deadline_fails_the_overdue_one_itself(portal_env: En
 
 def test_a_running_simulation_is_active_until_its_deadline(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
         await _set_status(factory, first.id, "running")
         deadline = _T0 + timedelta(minutes=10)
 
         with pytest.raises(ActiveRulesSimulationExists) as caught:
-            await _create(factory, _ALICE, deadline - timedelta(seconds=1)).execute(_request())
+            await create_use_case(factory, _ALICE, deadline - timedelta(seconds=1)).execute(
+                _request()
+            )
         before = await _get(factory, _ALICE, deadline - timedelta(seconds=1)).execute(first.id)
         at = await _get(factory, _ALICE, deadline).execute(first.id)
-        second = await _create(factory, _ALICE, deadline).execute(_request())
+        second = await create_use_case(factory, _ALICE, deadline).execute(_request())
 
         assert caught.value.simulation_id == first.id
         assert before is not None and before.status is RulesSimulationStatus.RUNNING
@@ -337,11 +315,13 @@ def test_a_running_simulation_is_active_until_its_deadline(portal_env: Env) -> N
 
 def test_a_create_after_the_deadline_fails_an_overdue_running_one(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
         await _set_status(factory, first.id, "running")
 
-        second = await _create(factory, _ALICE, _T0 + timedelta(minutes=10)).execute(_request())
+        second = await create_use_case(factory, _ALICE, _T0 + timedelta(minutes=10)).execute(
+            _request()
+        )
         statuses = [(row.id, row.status, row.error_code) for row in await _rows(factory)]
 
         assert second is not None
@@ -355,12 +335,14 @@ def test_a_create_after_the_deadline_fails_an_overdue_running_one(portal_env: En
 
 def test_a_succeeded_simulation_is_neither_active_nor_failed_later(portal_env: Env) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
         finished = _T0 + timedelta(seconds=30)
         await _set_status(factory, first.id, "succeeded", finished_at=finished)
 
-        second = await _create(factory, _ALICE, _T0 + timedelta(minutes=1)).execute(_request())
+        second = await create_use_case(factory, _ALICE, _T0 + timedelta(minutes=1)).execute(
+            _request()
+        )
         read = await _get(factory, _ALICE, _T0 + timedelta(minutes=11)).execute(first.id)
 
         assert second is not None and second.status is RulesSimulationStatus.QUEUED
@@ -383,7 +365,7 @@ def test_a_simulation_reads_with_the_spend_of_its_own_calls(
     portal_env: Env, status: str, error_code: str | None
 ) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        created = await _create(factory, _ALICE, _T0).execute(_request())
+        created = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert created is not None and created.usage == SimulationUsage()
         finished = None if status == "running" else _T0 + timedelta(seconds=30)
         await _set_status(factory, created.id, status, finished, error_code)
@@ -444,7 +426,7 @@ def test_only_a_succeeded_simulation_holds_a_result(
     portal_env: Env, changes: str, constraint: str
 ) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _create(factory, _ALICE, _T0).execute(_request())
+        await create_use_case(factory, _ALICE, _T0).execute(_request())
         async with factory() as session:
             with pytest.raises(IntegrityError, match=constraint):
                 await session.execute(text(f"UPDATE rules_simulations SET {changes}"))
@@ -459,8 +441,8 @@ def test_a_simulation_is_read_only_by_its_user_while_the_repository_is_visible(
     portal_env: Env, reader: AuthScope
 ) -> None:
     async def scenario(factory: async_sessionmaker[Any]) -> None:
-        await _add_bob(factory)
-        first = await _create(factory, _ALICE, _T0).execute(_request())
+        await add_bob(factory)
+        first = await create_use_case(factory, _ALICE, _T0).execute(_request())
         assert first is not None
 
         assert await _get(factory, reader, _T0).execute(first.id) is None
@@ -588,7 +570,7 @@ def test_a_create_reads_the_spend_of_the_repositorys_workspace_today(
             RunCallContext(RUN_B, WS_B, 1, "fast", datetime.now(UTC)),
             LlmUsage("router", "model", "review", 1, 1, 0, Decimal("5")),
         )
-        create = _create(factory, _ALICE, datetime.now(UTC) + timedelta(days=day))
+        create = create_use_case(factory, _ALICE, datetime.now(UTC) + timedelta(days=day))
 
         if accepted:
             assert await create.execute(_request()) is not None
