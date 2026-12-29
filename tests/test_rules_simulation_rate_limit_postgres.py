@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any
 
 import pytest
@@ -13,7 +12,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.modules.auth.application.scope import AuthScope
 from app.modules.reviews.application.rules_simulation import (
-    CreateRulesSimulation,
     RulesSimulationMode,
     RulesSimulationRateLimited,
     RulesSimulationRequest,
@@ -25,6 +23,7 @@ from tests.portal_postgres import REPO_A, REPO_B, WS_A, Env
 from tests.rules_simulation_postgres import (
     SIMULATION,
     add_bob,
+    create_use_case,
     run_scenario,
     store_failed_simulations,
 )
@@ -43,12 +42,6 @@ _REQUEST = RulesSimulationRequest(
     content="print(1)\n",
     rules_md="",
 )
-
-
-def _create(factory: async_sessionmaker[Any], scope: AuthScope) -> CreateRulesSimulation:
-    return CreateRulesSimulation(
-        partial(SqlAlchemyRulesSimulationUnitOfWork, factory, scope), now=lambda: _NOW
-    )
 
 
 def _ago(*minutes: int) -> list[datetime]:
@@ -77,11 +70,11 @@ def test_the_window_of_a_user_spans_repositories_the_user_no_longer_sees(
         stored = await _count(factory)
 
         if retry_after is None:
-            assert await _create(factory, _ALICE).execute(_REQUEST) is not None
+            assert await create_use_case(factory, _ALICE, _NOW).execute(_REQUEST) is not None
             assert await _count(factory) == stored + 1
         else:
             with pytest.raises(RulesSimulationRateLimited) as caught:
-                await _create(factory, _ALICE).execute(_REQUEST)
+                await create_use_case(factory, _ALICE, _NOW).execute(_REQUEST)
             assert caught.value.retry_after == retry_after
             assert await _count(factory) == stored
 
@@ -104,10 +97,10 @@ def test_the_window_of_a_repository_counts_every_user_of_it(
         )
 
         if retry_after is None:
-            assert await _create(factory, _ALICE).execute(_REQUEST) is not None
+            assert await create_use_case(factory, _ALICE, _NOW).execute(_REQUEST) is not None
         else:
             with pytest.raises(RulesSimulationRateLimited) as caught:
-                await _create(factory, _ALICE).execute(_REQUEST)
+                await create_use_case(factory, _ALICE, _NOW).execute(_REQUEST)
             assert caught.value.retry_after == retry_after
 
     run_scenario(portal_env, scenario)
@@ -122,7 +115,7 @@ def test_two_users_never_take_the_same_last_place_of_a_repository(portal_env: En
         async with SqlAlchemyRulesSimulationUnitOfWork(factory, _ALICE) as alice:
             _, repository = await alice.simulations.created_since(REPO_A, hour_ago)
             await alice.simulations.create(SIMULATION, _REQUEST, created_at=_NOW)
-            bob = asyncio.create_task(_create(factory, _BOB).execute(_REQUEST))
+            bob = asyncio.create_task(create_use_case(factory, _BOB, _NOW).execute(_REQUEST))
             async with SqlAlchemyRulesSimulationUnitOfWork(factory, _BOB) as elsewhere:
                 await asyncio.wait_for(
                     elsewhere.simulations.created_since(REPO_B, hour_ago), timeout=5

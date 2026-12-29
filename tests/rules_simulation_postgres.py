@@ -8,15 +8,20 @@ import json
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.modules.auth.application.scope import AuthScope
 from app.modules.reviews.application.prompt_builder import DEFAULT_BACKEND_V1_CHECKSUM
-from app.modules.reviews.application.rules_simulation import RulesSimulation
+from app.modules.reviews.application.rules_simulation import CreateRulesSimulation, RulesSimulation
 from app.modules.reviews.infrastructure.llm.settings import LlmSettings, ModelPrice, ModelProfile
+from app.modules.reviews.infrastructure.rules_simulation_store import (
+    SqlAlchemyRulesSimulationUnitOfWork,
+)
 from tests.portal_postgres import REPO_A, WS_A, Env
 from tests.prompt_assets_fakes import _packaged, _seed
 from tests.review_prompt_fakes import REPO_ROOT
@@ -103,6 +108,15 @@ async def store_simulation(
             ),
             {"id": simulation_id, "repo": REPO_A, "user": user_id},
         )
+
+
+def create_use_case(
+    factory: async_sessionmaker[Any], scope: AuthScope, at: datetime
+) -> CreateRulesSimulation:
+    """``CreateRulesSimulation`` of the caller on the real store, at the time ``at``."""
+    return CreateRulesSimulation(
+        partial(SqlAlchemyRulesSimulationUnitOfWork, factory, scope), now=lambda: at
+    )
 
 
 async def add_bob(factory: async_sessionmaker[Any]) -> None:

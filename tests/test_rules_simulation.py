@@ -45,6 +45,7 @@ from tests.rules_simulation_fakes import (
     STORED_CONTEXT,
     VISIBLE_REPOSITORY_ID,
     FakeRulesSimulations,
+    RecordingQueue,
 )
 
 REPOSITORY_ID = VISIBLE_REPOSITORY_ID
@@ -260,22 +261,6 @@ def test_a_created_simulation_is_queued_and_read_back() -> None:
     )
     assert created == expected
     assert read == expected
-
-
-class RecordingQueue:
-    """The publisher of the API process; it must be called after the commit."""
-
-    def __init__(self, store: FakeRulesSimulations, error: Exception | None = None) -> None:
-        self._store = store
-        self._error = error
-        self.published: list[UUID] = []
-
-    async def publish_simulation(self, simulation_id: UUID) -> None:
-        assert not self._store.in_transaction, "a broker call inside a database transaction"
-        assert simulation_id in self._store.rows, "a worker would not find the simulation"
-        self.published.append(simulation_id)
-        if self._error is not None:
-            raise self._error
 
 
 def test_a_created_simulation_is_sent_to_the_worker_once_it_is_stored() -> None:

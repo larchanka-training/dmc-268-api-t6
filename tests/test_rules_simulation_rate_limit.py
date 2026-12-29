@@ -23,7 +23,12 @@ from app.modules.reviews.application.rules_simulation import (
 )
 from tests.openapi_contract import _validator_for
 from tests.portal_test_client import authenticated_test_client
-from tests.rules_simulation_fakes import CALLER_ID, VISIBLE_REPOSITORY_ID, FakeRulesSimulations
+from tests.rules_simulation_fakes import (
+    CALLER_ID,
+    VISIBLE_REPOSITORY_ID,
+    FakeRulesSimulations,
+    RecordingQueue,
+)
 
 NOW = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
 ANOTHER_USER = 43
@@ -35,14 +40,6 @@ REQUEST = RulesSimulationRequest(
     content="print(1)\n",
     rules_md="",
 )
-
-
-class RecordingQueue:
-    def __init__(self) -> None:
-        self.published: list[UUID] = []
-
-    async def publish_simulation(self, simulation_id: UUID) -> None:
-        self.published.append(simulation_id)
 
 
 def _add(
@@ -162,7 +159,8 @@ def test_a_finished_simulation_keeps_its_place_whatever_became_of_it(
 
 
 def test_a_refused_simulation_is_neither_stored_nor_sent_nor_counted() -> None:
-    store, queue = FakeRulesSimulations(), RecordingQueue()
+    store = FakeRulesSimulations()
+    queue = RecordingQueue(store)
     _add(store, *_minutes(*range(50, 41, -1)))
 
     tenth = _create(store, queue=queue)

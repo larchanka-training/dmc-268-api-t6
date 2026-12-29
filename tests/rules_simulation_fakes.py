@@ -202,6 +202,22 @@ class FakeRulesSimulations:
         return row[1]
 
 
+class RecordingQueue:
+    """The publisher of the API process; it must be called after the commit."""
+
+    def __init__(self, store: FakeRulesSimulations, error: Exception | None = None) -> None:
+        self._store = store
+        self._error = error
+        self.published: list[UUID] = []
+
+    async def publish_simulation(self, simulation_id: UUID) -> None:
+        assert not self._store.in_transaction, "a broker call inside a database transaction"
+        assert simulation_id in self._store.rows, "a worker would not find the simulation"
+        self.published.append(simulation_id)
+        if self._error is not None:
+            raise self._error
+
+
 @dataclass(frozen=True)
 class SimulationJob:
     simulation: RulesSimulation
