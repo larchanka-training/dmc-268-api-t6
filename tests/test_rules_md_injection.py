@@ -14,6 +14,7 @@ with a benign document of the same shape and require the parsed element trees to
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import uuid
 import xml.etree.ElementTree as ET
@@ -883,7 +884,6 @@ def test_a_rules_md_section_name_is_not_a_rule_name(rule_name: str) -> None:
             [_ref("policy-agents", 1, 2)],
             id="rules-supported-agents-ref",
         ),
-        pytest.param(".review/rules.md", "contradicted", [], id="rules-contradicted-without-ref"),
         pytest.param(
             "AGENTS.md", "supported", [_ref("policy-rules", 1, 2)], id="agents-supported-rules-ref"
         ),
@@ -911,6 +911,26 @@ def test_a_policy_attribution_without_a_matching_requirement_ref_is_rejected(
     ):
         asyncio.run(pipeline.execute(RUN_ID))
     assert publisher.outputs == []
+
+
+def test_a_contradicted_policy_attribution_without_ref_downgrades_to_insufficient_context(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """RFS §8.2 (#691): uncited ``contradicted`` is downgraded to ``insufficient_context``."""
+    publisher = _RecordingPublisher()
+    pipeline = _pipeline(
+        output=_review_output(rule_name=".review/rules.md"),
+        verifier=_Verifier("contradicted", []),
+        publisher=publisher,
+    )
+
+    with caplog.at_level(logging.INFO, logger="app.modules.reviews.application.reflection_pass"):
+        assert asyncio.run(pipeline.execute(RUN_ID)) is True
+    assert len(publisher.outputs) == 1
+    published = publisher.outputs[0]
+    assert isinstance(published, Mapping)
+    assert published["findings"] == []
+    assert any("insufficient_context" in rec.getMessage() for rec in caplog.records)
 
 
 @pytest.mark.parametrize(
