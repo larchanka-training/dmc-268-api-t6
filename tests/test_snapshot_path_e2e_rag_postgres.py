@@ -253,10 +253,10 @@ _NO_FALLBACK = LlmSettings(primary=PRIMARY, fallback=None)
     [
         # A range past the shown hunk (RIGHT 9-13) of the diff block.
         ("review-v2", "verifier-unshown", "verifier", ":22-24 is not shown in verifier manifest"),
-        # RULES_FORMAT_SPEC §8.2: a contradicted rule finding with no requirement of its rule.
+        # RULES_FORMAT_SPEC §8.2 (#691): a supported rule finding with no requirement of its rule.
         (
             "review-v2-rule",
-            "verifier-contradicted",
+            "verifier",
             "verifier-rule",
             "for candidate with rule_name '.review/rules.md' requires at least one matching "
             "requirement_ref for this rule",
