@@ -13,6 +13,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
@@ -35,7 +36,13 @@ from app.worker import WorkerSettings, run_worker
 from tests.llm_fakes import completion
 from tests.portal_postgres import REPO_A, WS_A, Env, api, portal_schema
 from tests.rules_simulation_fakes import PASTED_PATH, FakeSimulationModels, pasted_finding
-from tests.rules_simulation_postgres import run_rows, run_scenario, seed_stand
+from tests.rules_simulation_postgres import (
+    run_rows,
+    run_scenario,
+    seed_stand,
+    store_failed_simulations,
+    usage_rows,
+)
 from tests.worker_queue_postgres import LLM_ENV
 
 pytest_plugins = ("tests.telemetry_fakes",)
@@ -87,12 +94,12 @@ async def _waiting(env: Env, queue: str) -> int:
 
 
 def _work(env: Env, provider: Provider, until: Callable[[], Awaitable[bool]] | None = None) -> None:
-    """Run the worker until the simulation is finished, or until ``until``; then cancel it."""
+    """Run the worker until every simulation is finished, or until ``until``; then cancel it."""
 
     async def scenario(factory: async_sessionmaker[Any]) -> None:
         async def finished() -> bool:
-            [(status,)] = await _rows(factory, "status::text")
-            return status in _FINISHED
+            rows = await _rows(factory, "status::text")
+            return all(status in _FINISHED for (status,) in rows)
 
         settings = WorkerSettings.from_environment(
             {
@@ -147,6 +154,36 @@ def test_a_posted_simulation_reaches_succeeded_through_the_queue(env: Env) -> No
     assert before[0] == before[1], "a simulation created rows of a run"
     assert asyncio.run(_waiting(env, SIMULATION_QUEUE)) == 0
     assert asyncio.run(_waiting(env, DEAD_LETTER_QUEUE)) == 0
+
+
+def test_the_11th_simulation_within_an_hour_reaches_no_model_and_costs_nothing(env: Env) -> None:
+    models = FakeSimulationModels([pasted_finding(1)])
+    spent: list[list[tuple[Any, ...]]] = []
+
+    async def store_nine(factory: async_sessionmaker[Any]) -> None:
+        now = datetime.now(UTC)
+        await store_failed_simulations(factory, [now - timedelta(minutes=m) for m in range(1, 10)])
+
+    async def read_usage(factory: async_sessionmaker[Any]) -> None:
+        spent.append(await usage_rows(factory))
+        assert len(await _rows(factory, "id")) == 10
+
+    run_scenario(env, store_nine)
+    with api(env, _ALICE) as (client, _):
+        tenth = client.post(f"/api/repos/{REPO_A}/rules-simulations", json=_POSTED)
+        _work(env, models.handle)
+        run_scenario(env, read_usage)
+        refused = client.post(f"/api/repos/{REPO_A}/rules-simulations", json=_POSTED)
+
+    assert tenth.status_code == 202
+    assert (refused.status_code, refused.json()) == (429, {"detail": "simulation_rate_limited"})
+    # The oldest of the nine leaves the window about 51 minutes from now.
+    assert 50 * 60 < int(refused.headers["Retry-After"]) <= 51 * 60
+    assert asyncio.run(_waiting(env, SIMULATION_QUEUE)) == 0
+    run_scenario(env, read_usage)
+    # The review and the verification of the 10th, and nothing after them.
+    assert len(models.urls) == len(spent[0]) == 2
+    assert spent[0] == spent[1]
 
 
 def _refusing_verifier(models: FakeSimulationModels) -> Provider:
