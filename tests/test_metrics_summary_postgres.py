@@ -951,10 +951,10 @@ def test_metrics_summary_lists_only_granted_active_workspaces_regardless_of_repo
                 await session.execute(
                     text(
                         "INSERT INTO github_user_workspace_access "
-                        "(github_user_id, workspace_id) VALUES (42, :b), (42, :del) "
+                        "(github_user_id, workspace_id) VALUES (42, :b), (42, :del), (43, :ung) "
                         "ON CONFLICT DO NOTHING"
                     ),
-                    {"b": WS_B, "del": ws_deleted},
+                    {"b": WS_B, "del": ws_deleted, "ung": ungranted},
                 )
 
             scope = AuthScope(42, (WS_A, WS_B, ws_deleted, ungranted))

@@ -2048,11 +2048,12 @@ components:
           type: [string, "null"]
           description: >-
             Actor login that initiated the run: GitHub webhook sender (or latest matching
-            `pull_request.synchronize`/`push` receipt sender for CI/sweep-triggered GitHub runs
-            with the same `headSha`), or portal user login on manual `rerun` (`null` when the
-            profile is absent). For GitLab and Bitbucket webhook runs this is `null`, except
-            automatic re-entry (`rerun`) after a `title_keyword_matched` skip (#447), which
-            records the webhook actor login. Also `null` when receipts are purged or unattributed.
+            `pull_request.synchronize`/`push` receipt sender for CI, sweep, or mismatched-head
+            `pull_request` GitHub runs with the same `headSha`), or portal user login on manual
+            `rerun` (`null` when the profile is absent). For GitLab and Bitbucket webhook runs
+            this is `null`, except automatic re-entry (`rerun`) after a `title_keyword_matched`
+            skip (#447), which records the webhook actor login. Also `null` when receipts are
+            purged or unattributed.
         errorCode:
           type: [string, "null"]
           description: >-
@@ -2155,11 +2156,12 @@ components:
           type: [string, "null"]
           description: >-
             Actor login that initiated the run: GitHub webhook sender (or latest matching
-            `pull_request.synchronize`/`push` receipt sender for CI/sweep-triggered GitHub runs
-            with the same `headSha`), or portal user login on manual `rerun` (`null` when the
-            profile is absent). For GitLab and Bitbucket webhook runs this is `null`, except
-            automatic re-entry (`rerun`) after a `title_keyword_matched` skip (#447), which
-            records the webhook actor login. Also `null` when receipts are purged or unattributed.
+            `pull_request.synchronize`/`push` receipt sender for CI, sweep, or mismatched-head
+            `pull_request` GitHub runs with the same `headSha`), or portal user login on manual
+            `rerun` (`null` when the profile is absent). For GitLab and Bitbucket webhook runs
+            this is `null`, except automatic re-entry (`rerun`) after a `title_keyword_matched`
+            skip (#447), which records the webhook actor login. Also `null` when receipts are
+            purged or unattributed.
         errorCode:
           type: [string, "null"]
           description: >-
