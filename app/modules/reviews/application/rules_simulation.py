@@ -16,6 +16,7 @@ from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 from app.common.application.unit_of_work import UnitOfWork
+from app.modules.reviews.application.claim_verifier import VerificationStatus
 from app.modules.reviews.application.daily_budget import daily_budget_paused
 from app.modules.reviews.application.diff_map import is_supported_path
 from app.modules.reviews.application.llm import RunCallContext
@@ -70,8 +71,22 @@ SimulationStopReason = Literal["all_changes_ignored", "diff_too_large"]
 
 
 @dataclass(frozen=True)
+class SimulationRequirement:
+    """Lines a verdict rests on: of ``rules_md``, or, with a ``check_id``, of the defaults block
+    the verifier was given."""
+
+    start_line: int
+    end_line: int
+    check_id: str | None
+
+
+@dataclass(frozen=True)
 class SimulationFinding:
-    """A finding on the pasted file; a line of a diff is one of its right side."""
+    """A finding on the pasted file; a line of a diff is one of its right side.
+
+    ``verification`` and ``requirement_refs`` are what the verifier answered; both are ``None``
+    when it was not asked, and for a simulation stored before they were kept.
+    """
 
     path: str
     line: int
@@ -83,6 +98,32 @@ class SimulationFinding:
     suggestion: str | None
     confidence: float
     rule_name: str | None
+    verification: VerificationStatus | None = None
+    requirement_refs: tuple[SimulationRequirement, ...] | None = None
+
+
+@dataclass(frozen=True)
+class SimulationRules:
+    """Rules the review prompt held: ``.review/rules.md`` or ``service-defaults``."""
+
+    source: str
+    # Of the raw bytes for the file, as ``rules-status`` has it; of the rule set for defaults.
+    checksum: str
+
+
+@dataclass(frozen=True)
+class SimulationContext:
+    """What the review model was given of the paste.
+
+    ``tokens`` is the size of its prompt; the spend also has the verifier and repeated calls.
+    ``symbols`` and ``imports`` are of the shown lines, ``None`` when the paste was not parsed.
+    """
+
+    language: str | None
+    tokens: int
+    rules: tuple[SimulationRules, ...]
+    symbols: tuple[str, ...] | None
+    imports: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)
@@ -99,7 +140,8 @@ class RulesSimulation:
     """What the caller reads back; the pasted code and rules are not part of it.
 
     ``findings`` is ``None`` until the simulation has succeeded; empty with a ``stop_reason``
-    means that no model saw the code, not that the code is clean.
+    means that no model saw the code, not that the code is clean. ``context`` is ``None`` then,
+    and for a simulation stored before it was kept.
     """
 
     id: UUID
@@ -112,6 +154,7 @@ class RulesSimulation:
     finished_at: datetime | None
     findings: tuple[SimulationFinding, ...] | None = None
     stop_reason: SimulationStopReason | None = None
+    context: SimulationContext | None = None
     usage: SimulationUsage = SimulationUsage()
 
 

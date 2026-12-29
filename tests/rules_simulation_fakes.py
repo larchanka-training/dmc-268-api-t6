@@ -15,10 +15,17 @@ from uuid import UUID
 import httpx
 
 from app.modules.reviews.application.ast_symbols import (
+    AstFacts,
+    AstFailureReason,
+    ParseRequest,
     SuggestionValidationRequest,
     SuggestionValidationResult,
 )
-from app.modules.reviews.application.execute_review import PullRequestMetaSource, ReviewModel
+from app.modules.reviews.application.execute_review import (
+    PullRequestMetaSource,
+    ReviewModel,
+    ReviewReply,
+)
 from app.modules.reviews.application.llm import RunCallContext
 from app.modules.reviews.application.prompt_builder import (
     DEFAULT_BACKEND_V1_CHECKSUM,
@@ -28,7 +35,10 @@ from app.modules.reviews.application.prompt_builder import (
     file_block_id,
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass, VerifierReply
-from app.modules.reviews.application.review_rules_simulation import SimulationPins
+from app.modules.reviews.application.review_rules_simulation import (
+    SimulationPins,
+    SimulationReview,
+)
 from app.modules.reviews.application.rules_simulation import (
     ACTIVE_SIMULATION_STATUSES,
     DEADLINE_EXCEEDED,
@@ -36,8 +46,10 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationContext,
     SimulationFinding,
-    SimulationStopReason,
+    SimulationRequirement,
+    SimulationRules,
 )
 from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_complete_prompt_bindings
@@ -231,8 +243,7 @@ class FakeSimulationJobs:
     async def succeed(
         self,
         simulation_id: UUID,
-        findings: tuple[SimulationFinding, ...],
-        stop_reason: SimulationStopReason | None,
+        review: SimulationReview,
         *,
         now: datetime,
     ) -> bool:
@@ -243,8 +254,9 @@ class FakeSimulationJobs:
             simulation_id,
             RulesSimulationStatus.RUNNING,
             status=RulesSimulationStatus.SUCCEEDED,
-            findings=findings,
-            stop_reason=stop_reason,
+            findings=review.findings,
+            stop_reason=review.stop_reason,
+            context=review.context,
             finished_at=now,
         )
         return job is not None
@@ -300,6 +312,35 @@ def pasted(
     return RulesSimulationRequest(VISIBLE_REPOSITORY_ID, mode, path, content, rules_md)
 
 
+# What ``pasted_finding(4, start_line=2, ...)`` becomes once the verifier supported it.
+STORED_FINDING = SimulationFinding(
+    path=PASTED_PATH,
+    line=4,
+    start_line=2,
+    severity="high",
+    category="security",
+    title="Problem on line 4",
+    body="The environment is printed.",
+    suggestion="pass",
+    confidence=0.9,
+    rule_name=".review/rules.md",
+    verification="supported",
+    requirement_refs=(SimulationRequirement(3, 3, check_id=None),),
+)
+
+
+STORED_CONTEXT = SimulationContext(
+    language="Python",
+    tokens=1240,
+    symbols=("load_total",),
+    imports=("sqlite3", "app.db"),
+    rules=(
+        SimulationRules(".review/rules.md", "a" * 64),
+        SimulationRules("service-defaults", "b" * 64),
+    ),
+)
+
+
 def pasted_finding(line: int, **changes: Any) -> dict[str, Any]:
     """A review answer on the pasted file that cites the lines it is about."""
     finding: dict[str, Any] = {
@@ -344,7 +385,7 @@ class FakeSimulationModels:
     async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta | None:
         return await self._meta.get_pull_request_meta(run_id)
 
-    async def draft_review(self, *, context: ReviewContext) -> dict[str, Any]:
+    async def draft_review(self, *, context: ReviewContext) -> dict[str, Any] | ReviewReply:
         self.contexts.append(context)
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -372,18 +413,22 @@ class FakeSimulationModels:
             user_prompt,
             flags=re.DOTALL,
         )
-        return {"decisions": [self._decide(*item) for item in candidates]}
+        # The rule of a rules file is its last line with text, numbered as the prompt has it.
+        rules = re.findall(r"<repository_rules .*?</repository_rules>", user_prompt, re.DOTALL)
+        rule_lines = re.findall(r'<line n="(\d+)">.+</line>', "".join(rules))
+        rule_line = int(rule_lines[-1]) if rule_lines else 1
+        return {"decisions": [self._decide(rule_line, *item) for item in candidates]}
 
-    def _decide(self, candidate_id: str, anchor: str, text: str) -> dict[str, Any]:
+    def _decide(self, rule_line: int, candidate_id: str, anchor: str, text: str) -> dict[str, Any]:
         [line] = re.findall(r'\bline="(\d+)"', anchor)
         [title] = re.findall(r"<title>(.*)</title>", text)
         evidence = {"block_id": file_block_id(PASTED_PATH), "start_line": int(line)}
         evidence["end_line"] = evidence["start_line"]
         requirement = None
         if ".review/rules.md" in text:
-            requirement = {"block_id": "policy-rules", "check_id": None}
+            requirement = {"block_id": "policy-rules", "check_id": None, "start_line": rule_line}
         elif "service-defaults:E1" in text:
-            requirement = {"block_id": "service-defaults", "check_id": "E1"}
+            requirement = {"block_id": "service-defaults", "check_id": "E1", "start_line": 1}
         return {
             "candidate_id": candidate_id,
             "status": "contradicted" if title in self.contradicted else "supported",
@@ -391,15 +436,17 @@ class FakeSimulationModels:
             "evidence_refs": [evidence],
             "requirement_refs": []
             if requirement is None
-            else [{**requirement, "start_line": 1, "end_line": 1}],
+            else [{**requirement, "end_line": requirement["start_line"]}],
         }
 
 
 @dataclass
 class RecordingSuggestionParser:
-    """A suggestion parser that gives every request ``result`` and records what it was sent."""
+    """A parser that gives every suggestion ``result`` and every file ``facts``; it records what
+    it was sent."""
 
     result: SuggestionValidationResult = SuggestionValidationResult(is_valid=True)
+    facts: AstFacts | AstFailureReason | Exception = AstFailureReason.AST_FAILED
     requests: list[SuggestionValidationRequest] = field(default_factory=list)
     closed: bool = False
 
@@ -408,6 +455,13 @@ class RecordingSuggestionParser:
     ) -> dict[str, SuggestionValidationResult]:
         self.requests.extend(requests)
         return {request.key: self.result for request in requests}
+
+    async def parse_many(
+        self, requests: tuple[ParseRequest, ...]
+    ) -> dict[str, AstFacts | AstFailureReason]:
+        if isinstance(self.facts, Exception):
+            raise self.facts
+        return {request.key: self.facts for request in requests}
 
     async def aclose(self) -> None:
         self.closed = True

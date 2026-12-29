@@ -127,6 +127,7 @@ from app.modules.reviews.api.dtos import (
     RulesInputDiagnosticDto,
     RulesSimulationBudgetPausedDto,
     RulesSimulationConflictDto,
+    RulesSimulationContextDto,
     RulesSimulationCreateDto,
     RulesSimulationDto,
     RulesSimulationFindingDto,
@@ -784,6 +785,11 @@ def to_rules_simulation_dto(item: RulesSimulation) -> RulesSimulationDto:
             else [RulesSimulationFindingDto(**asdict(finding)) for finding in item.findings]
         ),
         stop_reason=item.stop_reason,
+        context=(
+            None
+            if item.context is None
+            else RulesSimulationContextDto(path=item.path, **asdict(item.context))
+        ),
         tokens_in=item.usage.tokens_in,
         tokens_out=item.usage.tokens_out,
         cost_usd=float(item.usage.cost_usd),

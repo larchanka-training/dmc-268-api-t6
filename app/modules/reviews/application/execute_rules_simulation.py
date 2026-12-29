@@ -18,7 +18,6 @@ from uuid import UUID
 
 from app.common.application.unit_of_work import UnitOfWork
 from app.modules.reviews.application.llm import LlmErrorCode
-from app.modules.reviews.application.review_output import ReviewFinding, ReviewFindingV2
 from app.modules.reviews.application.review_rules_simulation import SimulationReview
 from app.modules.reviews.application.rules_simulation import (
     DEADLINE_EXCEEDED,
@@ -26,8 +25,6 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationRequest,
     RulesSimulationStatus,
-    SimulationFinding,
-    SimulationStopReason,
 )
 from app.modules.reviews.application.run_failures import classify_failure
 
@@ -53,8 +50,7 @@ class SimulationJobStore(Protocol):
     async def succeed(
         self,
         simulation_id: UUID,
-        findings: tuple[SimulationFinding, ...],
-        stop_reason: SimulationStopReason | None,
+        review: SimulationReview,
         *,
         now: datetime,
     ) -> bool:
@@ -132,12 +128,7 @@ class ExecuteRulesSimulation:
         self, simulation_id: UUID, review: SimulationReview
     ) -> RulesSimulationStatus | None:
         async with self._uow_factory() as uow:
-            stored = await uow.simulations.succeed(
-                simulation_id,
-                tuple(_simulation_finding(finding) for finding in review.findings),
-                review.stop_reason,
-                now=self._now(),
-            )
+            stored = await uow.simulations.succeed(simulation_id, review, now=self._now())
             await uow.commit()
         return RulesSimulationStatus.SUCCEEDED if stored else None
 
@@ -158,18 +149,3 @@ def _failure_code(error: Exception) -> str:
     if code == LlmErrorCode.VERIFICATION_DEADLINE_EXCEEDED.value:
         return DEADLINE_EXCEEDED
     return code
-
-
-def _simulation_finding(finding: ReviewFinding | ReviewFindingV2) -> SimulationFinding:
-    return SimulationFinding(
-        path=finding.path,
-        line=finding.line,
-        start_line=finding.start_line,
-        severity=finding.severity,
-        category=finding.category,
-        title=finding.title,
-        body=finding.body,
-        suggestion=finding.suggestion,
-        confidence=finding.confidence,
-        rule_name=finding.rule_name,
-    )

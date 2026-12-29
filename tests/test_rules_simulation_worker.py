@@ -15,7 +15,6 @@ from app.modules.reviews.application.coverage_model import RunCoverage
 from app.modules.reviews.application.coverage_schema import CoverageStatus
 from app.modules.reviews.application.execute_rules_simulation import ExecuteRulesSimulation
 from app.modules.reviews.application.llm import LlmCallFailed, LlmErrorCode
-from app.modules.reviews.application.review_output import ReviewFinding, ReviewFindingV2
 from app.modules.reviews.application.review_rules_simulation import SimulationReview
 from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
@@ -26,11 +25,11 @@ from app.modules.reviews.application.rules_simulation import (
 )
 from app.modules.reviews.application.run_failures import RunFailure
 from tests.rules_simulation_fakes import (
-    PASTED_PATH,
+    STORED_CONTEXT,
+    STORED_FINDING,
     FakeSimulationJobs,
     SimulationJob,
     pasted,
-    pasted_finding,
     running_simulation,
 )
 
@@ -64,10 +63,15 @@ class Reviewer:
 
 
 def _answering(
-    *findings: ReviewFinding | ReviewFindingV2, stop_reason: SimulationStopReason | None = None
+    *findings: SimulationFinding, stop_reason: SimulationStopReason | None = None
 ) -> Review:
     async def review(*_: object) -> SimulationReview:
-        return SimulationReview(findings, RunCoverage(CoverageStatus.COMPLETE, 1), stop_reason)
+        return SimulationReview(
+            findings,
+            RunCoverage(CoverageStatus.COMPLETE, 1),
+            stop_reason,
+            None if stop_reason else STORED_CONTEXT,
+        )
 
     return review
 
@@ -94,43 +98,17 @@ def _run(
 
 def test_a_queued_simulation_is_reviewed_and_keeps_its_findings() -> None:
     jobs = _jobs()
-    first = ReviewFindingV2.model_validate(
-        pasted_finding(4, start_line=2, suggestion="pass", rule_name=".review/rules.md")
-    )
-    second = ReviewFinding.model_validate(
-        {key: value for key, value in pasted_finding(7).items() if key != "evidence_refs"}
-    )
+    second = dataclasses.replace(STORED_FINDING, line=7, start_line=None, rule_name=None)
 
-    outcome, reviewer = _run(jobs, _answering(first, second))
+    outcome, reviewer = _run(jobs, _answering(STORED_FINDING, second))
 
-    expected = SimulationFinding(
-        path=PASTED_PATH,
-        line=4,
-        start_line=2,
-        severity="high",
-        category="security",
-        title="Problem on line 4",
-        body="The environment is printed.",
-        suggestion="pass",
-        confidence=0.9,
-        rule_name=".review/rules.md",
-    )
     assert outcome is RulesSimulationStatus.SUCCEEDED
     assert jobs.job.simulation == dataclasses.replace(
         QUEUED,
         status=RulesSimulationStatus.SUCCEEDED,
         finished_at=NOW,
-        findings=(
-            expected,
-            dataclasses.replace(
-                expected,
-                line=7,
-                start_line=None,
-                title="Problem on line 7",
-                suggestion=None,
-                rule_name=None,
-            ),
-        ),
+        findings=(STORED_FINDING, second),
+        context=STORED_CONTEXT,
     )
     assert reviewer.requests == [jobs.job.request]
 

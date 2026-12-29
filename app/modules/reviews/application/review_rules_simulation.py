@@ -9,12 +9,20 @@ run would pin.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+import asyncio
+import logging
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from app.modules.reviews.application.ast_symbols import SuggestionParser
+from app.modules.reviews.application.ast_symbols import (
+    AstFacts,
+    ParseRequest,
+    SourceParser,
+    SuggestionParser,
+    language_for_path,
+)
 from app.modules.reviews.application.claim_verifier import ClaimSyntaxInspector
 from app.modules.reviews.application.conventions import CachedConventions, GeneratedConventions
 from app.modules.reviews.application.coverage_model import RunCoverage
@@ -23,6 +31,7 @@ from app.modules.reviews.application.execute_review import (
     PullRequestMetaSource,
     ReviewModel,
     ReviewPromptInput,
+    ReviewReply,
 )
 from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
 from app.modules.reviews.application.get_run_diff import (
@@ -50,9 +59,12 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     RunPolicyPins,
     build_policy_snapshot,
 )
+from app.modules.reviews.application.prompt_budget import prompt_tokens, token_counter_for
 from app.modules.reviews.application.prompt_builder import (
+    ChangedFile,
     PullRequestMeta,
     RepoConventions,
+    ReviewContext,
     ReviewRule,
 )
 from app.modules.reviews.application.reflection_pass import ReflectionPass
@@ -63,6 +75,7 @@ from app.modules.reviews.application.review_ignore import (
     parse_review_ignore,
 )
 from app.modules.reviews.application.review_output import (
+    FindingVerdict,
     NoModelAnswer,
     ReviewFinding,
     ReviewFindingV2,
@@ -75,6 +88,10 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationMode,
     RulesSimulationRequest,
+    SimulationContext,
+    SimulationFinding,
+    SimulationRequirement,
+    SimulationRules,
     SimulationStopReason,
     simulation_call_context,
 )
@@ -84,8 +101,11 @@ from app.modules.reviews.application.store_review_output import AcceptedReviewCh
 from app.modules.reviews.application.suggestion_validator import validate_review_suggestions
 from app.modules.reviews.application.vcs_diff import is_generated_path
 
+logger = logging.getLogger(__name__)
+
 # What the prompt says instead of the author, title and branches of a pull request.
 _PLAYGROUND = "rules playground"
+_SERVICE_DEFAULTS = "service-defaults"
 
 
 @dataclass(frozen=True)
@@ -132,9 +152,14 @@ class SimulationReview:
     ``stop_reason`` says why no model was asked.
     """
 
-    findings: tuple[ReviewFinding | ReviewFindingV2, ...]
+    findings: tuple[SimulationFinding, ...]
     coverage: RunCoverage
     stop_reason: SimulationStopReason | None = None
+    context: SimulationContext | None = None
+
+
+class SimulationParser(SourceParser, SuggestionParser, Protocol):
+    """Reads the pasted code in an isolated process, one of each instance."""
 
 
 class ReviewRulesSimulation:
@@ -146,13 +171,13 @@ class ReviewRulesSimulation:
         models: SimulationModels,
         *,
         execution_profile: ExecutionProfile,
-        suggestion_parser: Callable[[], SuggestionParser],
+        parser: Callable[[], SimulationParser],
         claim_syntax: ClaimSyntaxInspector | None = None,
     ) -> None:
         self._pins = pins
         self._models = models
         self._execution_profile = execution_profile
-        self._suggestion_parser = suggestion_parser
+        self._parser = parser
         self._claim_syntax = claim_syntax
 
     async def execute(
@@ -184,21 +209,25 @@ class ReviewRulesSimulation:
             return SimulationReview((), coverage, "diff_too_large")
 
         source = _PastedReviewInput(change, pins, snapshot)
-        result = _SimulationResult(change, request, pins, coverage, self._suggestion_parser)
+        result = _SimulationResult(change, request, pins, coverage, self._parser)
         model, reflection_pass = self._models(
             simulation_call_context(simulation, pins.workspace_id), source
         )
+        recorded = _RecordedModel(model)
         await ExecuteReviewRun(
             source,
             source,
-            model,
+            recorded,
             result,
             reflection_pass=reflection_pass,
             claim_syntax=self._claim_syntax,
         ).execute(simulation.id)
-        if result.review is None:
+        if result.review is None or recorded.sent is None:
             raise RunFailure("internal_error", "the review of the simulation has no result")
-        return result.review
+        return replace(
+            result.review,
+            context=await _simulation_context(recorded.sent, snapshot, request, self._parser),
+        )
 
     def _policy(
         self, simulation: RulesSimulation, request: RulesSimulationRequest, pins: SimulationPins
@@ -287,6 +316,91 @@ class _PastedReviewInput:
         )
 
 
+class _RecordedModel:
+    """The reviewer of a simulation, and the context its model was given."""
+
+    def __init__(self, model: ReviewModel) -> None:
+        self.sent: ReviewContext | None = None
+        self._model = model
+
+    async def get_pull_request_meta(self, run_id: UUID) -> PullRequestMeta | None:
+        return await self._model.get_pull_request_meta(run_id)
+
+    async def draft_review(
+        self, *, context: ReviewContext
+    ) -> Mapping[str, object] | str | bytes | ReviewReply:
+        reply = await self._model.draft_review(context=context)
+        # The adapter cuts the context to the input budget of its model and says so in its reply.
+        self.sent = reply.context if isinstance(reply, ReviewReply) else context
+        return reply
+
+
+async def _simulation_context(
+    sent: ReviewContext,
+    snapshot: PolicySnapshot,
+    request: RulesSimulationRequest,
+    parser: Callable[[], SimulationParser],
+) -> SimulationContext:
+    # Empty when not one line of the paste fitted the input budget.
+    shown = sent.changed_files
+    symbols, imports = _shown_names(await _pasted_facts(request, parser), shown)
+    counter = token_counter_for(snapshot.execution_profile.counter_version)
+    rules = [SimulationRules(_SERVICE_DEFAULTS, snapshot.defaults_checksum)]
+    if snapshot.rules.raw_sha256 is not None:
+        rules.insert(0, SimulationRules(RULES_DOCUMENT_PATH, snapshot.rules.raw_sha256))
+    return SimulationContext(
+        language=shown[0].language if shown else None,
+        # Renders the prompt again: off the event loop, as the adapter does it.
+        tokens=await asyncio.to_thread(prompt_tokens, sent, counter),
+        rules=tuple(rules),
+        symbols=symbols,
+        imports=imports,
+    )
+
+
+def _shown_names(
+    facts: AstFacts | None, shown: tuple[ChangedFile, ...]
+) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
+    """The top-level symbols and the imported modules of the lines the model was shown."""
+    if facts is None:
+        return None, None
+    # A line of the model's file is a line of the paste: only code pasted whole has facts.
+    last_line = max((line.number for file in shown for line in file.lines), default=0)
+    symbols = _unique(
+        symbol.name
+        for symbol in facts.symbols
+        if symbol.enclosing is None and symbol.declaration_range.start_line <= last_line
+    )
+    return symbols, _unique(item.module for item in facts.imports if item.line <= last_line)
+
+
+def _unique(names: Iterable[str | None]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
+async def _pasted_facts(
+    request: RulesSimulationRequest, open_parser: Callable[[], SimulationParser]
+) -> AstFacts | None:
+    """What the pasted file declares and imports; ``None`` for a diff, which is not a file."""
+    language = language_for_path(request.path)
+    if language is None or request.mode is not RulesSimulationMode.CODE:
+        return None
+    source = ParseRequest(request.path, language, request.content.encode("utf-8"))
+    try:
+        # Not the parser of the suggestions: an instance has one CPU budget for all it parses.
+        parser = open_parser()
+        try:
+            parsed = await parser.parse_many((source,))
+        finally:
+            await parser.aclose()
+    except Exception as error:
+        # The review is paid for: it is kept without the symbols. The message may quote the paste.
+        logger.warning("Pasted code was not parsed error_type=%s", type(error).__name__)
+        return None
+    facts = parsed[source.key]
+    return facts if isinstance(facts, AstFacts) else None
+
+
 class _SimulationResult:
     """The publisher of a simulation: post-processes the answer as a run does and keeps it."""
 
@@ -350,7 +464,36 @@ class _SimulationResult:
             incomplete_paths=raw_output.incomplete_paths,
         )
         self.review = SimulationReview(
-            tuple(item.finding for item in (*processed.inline, *processed.body_only)),
+            tuple(
+                # A position is the index in the verified output, as ``verdicts`` counts it.
+                _simulation_finding(item.finding, raw_output.verdicts.get(item.position))
+                for item in (*processed.inline, *processed.body_only)
+            ),
             processed.coverage or self._coverage,
         )
         return True
+
+
+def _simulation_finding(
+    finding: ReviewFinding | ReviewFindingV2, verdict: FindingVerdict | None
+) -> SimulationFinding:
+    return SimulationFinding(
+        path=finding.path,
+        line=finding.line,
+        start_line=finding.start_line,
+        severity=finding.severity,
+        category=finding.category,
+        title=finding.title,
+        body=finding.body,
+        suggestion=finding.suggestion,
+        confidence=finding.confidence,
+        rule_name=finding.rule_name,
+        verification=None if verdict is None else verdict.status,
+        requirement_refs=None
+        if verdict is None
+        else tuple(
+            # Without the block: the only document a simulation shows is ``rules_md``.
+            SimulationRequirement(ref.start_line, ref.end_line, ref.check_id)
+            for ref in verdict.requirement_refs
+        ),
+    )

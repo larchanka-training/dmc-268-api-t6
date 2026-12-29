@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -41,10 +42,12 @@ from app.modules.repositories.infrastructure.models import (
 )
 from app.modules.reviews.application.ast_resolution import ImportResolution
 from app.modules.reviews.application.ast_symbols import SymbolKind
+from app.modules.reviews.application.coverage_model import RunCoverage
+from app.modules.reviews.application.coverage_schema import CoverageStatus
+from app.modules.reviews.application.review_rules_simulation import SimulationReview
 from app.modules.reviews.application.rules_simulation import (
     RulesSimulationMode,
     RulesSimulationStatus,
-    SimulationFinding,
 )
 from app.modules.reviews.infrastructure.models import (
     CachedFileBlob,
@@ -96,6 +99,8 @@ from tests.portal_postgres import (
     WS_B,
     Env,
 )
+from tests.rules_simulation_fakes import STORED_CONTEXT, STORED_FINDING
+from tests.rules_simulation_postgres import SIMULATION, run_scenario, store_simulation
 
 _USER_ID = 42
 
@@ -825,21 +830,11 @@ def test_purge_stops_inflight_rules_simulation_before_late_succeed(portal_env: E
             async with SqlAlchemySimulationJobUnitOfWork(factory) as jobs:
                 written = await jobs.simulations.succeed(
                     sim_id,
-                    (
-                        SimulationFinding(
-                            path="secret/inflight.py",
-                            line=1,
-                            start_line=None,
-                            severity="high",
-                            category="security",
-                            title="Leaked quote",
-                            body="SECRET_INFLIGHT",
-                            suggestion="fix",
-                            confidence=0.9,
-                            rule_name=".review/rules.md",
-                        ),
+                    SimulationReview(
+                        (dataclasses.replace(STORED_FINDING, body="SECRET_INFLIGHT"),),
+                        RunCoverage(CoverageStatus.COMPLETE, 1),
+                        context=STORED_CONTEXT,
                     ),
-                    None,
                     now=_NOW,
                 )
                 await jobs.commit()
@@ -861,3 +856,38 @@ def test_purge_stops_inflight_rules_simulation_before_late_succeed(portal_env: E
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_purge_erases_the_names_of_client_code_in_a_finished_simulation(portal_env: Env) -> None:
+    async def scenario(factory: async_sessionmaker[Any]) -> None:
+        await store_simulation(factory, SIMULATION)
+        async with SqlAlchemySimulationJobUnitOfWork(factory) as jobs:
+            review = SimulationReview(
+                (STORED_FINDING,), RunCoverage(CoverageStatus.COMPLETE, 1), context=STORED_CONTEXT
+            )
+            assert await jobs.simulations.succeed(SIMULATION, review, now=_NOW)
+            await jobs.commit()
+        async with factory.begin() as session:
+            await session.execute(
+                update(Workspace)
+                .where(Workspace.id == WS_A)
+                .values(status=WorkspaceStatus.DELETED, deleted_at=_NOW - timedelta(minutes=5))
+            )
+            await session.execute(
+                update(Run)
+                .where(Run.id == RUN_ATTEMPTED)
+                .values(state=RunState.CANCELLED, finished_at=_NOW)
+            )
+
+        use_case = PurgeWorkspaceData(
+            lambda: SqlAlchemyPurgeWorkspaceDataUnitOfWork(factory), clock=lambda: _NOW
+        )
+        assert await use_case.execute(WS_A) is not None
+
+        async with factory() as session:
+            stored = await session.get(RulesSimulation, SIMULATION)
+        assert stored is not None
+        assert (stored.status, stored.findings) == (RulesSimulationStatus.SUCCEEDED, [])
+        assert stored.context is None
+
+    run_scenario(portal_env, scenario)

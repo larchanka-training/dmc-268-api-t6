@@ -67,6 +67,7 @@ _ALICE = AuthScope(42, (WS_A,))
 _BOB = AuthScope(43, (WS_A,))
 _T0 = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 _SECRET = "sk-sandbox-SECRET-4f1c"
+# Without the verdict and its requirements: stored before they were kept.
 _STORED_FINDING: dict[str, Any] = {
     "path": "src/app.py",
     "line": 3,
@@ -429,8 +430,15 @@ def test_a_simulation_reads_with_the_spend_of_its_own_calls(
             "status = 'succeeded', finished_at = now(), findings = '[]', stop_reason = 'other'",
             "ck_rules_simulations_stop_reason",
         ),
+        ("context = '{}'", "ck_rules_simulations_context"),
     ],
-    ids=["succeeded-without", "result-while-queued", "reason-while-queued", "unknown-reason"],
+    ids=[
+        "succeeded-without",
+        "result-while-queued",
+        "reason-while-queued",
+        "unknown-reason",
+        "context-while-queued",
+    ],
 )
 def test_only_a_succeeded_simulation_holds_a_result(
     portal_env: Env, changes: str, constraint: str

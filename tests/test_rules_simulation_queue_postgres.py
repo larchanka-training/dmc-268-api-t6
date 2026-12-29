@@ -13,6 +13,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 
 import httpx
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.common.infrastructure.telemetry import JsonFormatter
 from app.modules.auth.application.scope import AuthScope
+from app.modules.reviews.application.prompt_builder import DEFAULT_BACKEND_V1_CHECKSUM
 from app.modules.reviews.application.run_failures import RetryDelays
 from app.modules.reviews.infrastructure.amqp import (
     DEAD_LETTER_QUEUE,
@@ -267,7 +269,8 @@ def test_a_failed_simulation_keeps_its_cost_and_leaks_neither_code_nor_rules(
 ) -> None:
     body = playground.simulate(provider(FakeSimulationModels([pasted_finding(3)])))
 
-    assert (body["status"], body["errorCode"], body["findings"]) == ("failed", code, None)
+    assert (body["status"], body["errorCode"]) == ("failed", code)
+    assert (body["findings"], body["context"]) == (None, None)
     assert body["costUsd"] == cost
 
 
@@ -286,6 +289,36 @@ def test_a_review_that_quotes_the_paste_in_its_ids_leaks_nothing(playground: Pla
 
     assert body["status"] == "succeeded"
     assert [(item["path"], item["line"]) for item in body["findings"]] == [(PASTED_PATH, 1)]
+
+
+def test_the_answer_says_what_a_finding_rests_on_and_what_the_model_was_given(
+    playground: Playground,
+) -> None:
+    models = FakeSimulationModels(
+        [pasted_finding(3, rule_name=".review/rules.md"), pasted_finding(1)]
+    )
+
+    body = playground.simulate(models.handle)
+
+    assert [
+        (finding["verification"], finding["requirementRefs"]) for finding in body["findings"]
+    ] == [("supported", [{"startLine": 1, "endLine": 1, "checkId": None}]), ("supported", [])]
+    context = body["context"]
+    # Far more than the 10 tokens of the usage: the size of the prompt, by the service's count.
+    assert context.pop("tokens") > 1000
+    assert context == {
+        "path": PASTED_PATH,
+        "language": "Python",
+        "rules": [
+            {
+                "source": ".review/rules.md",
+                "checksum": sha256(_POSTED["rulesMd"].encode()).hexdigest(),
+            },
+            {"source": "service-defaults", "checksum": DEFAULT_BACKEND_V1_CHECKSUM},
+        ],
+        "symbols": ["key"],
+        "imports": ["os"],
+    }
 
 
 def test_a_stopped_worker_frees_the_user_and_the_message_pays_for_nothing_again(env: Env) -> None:

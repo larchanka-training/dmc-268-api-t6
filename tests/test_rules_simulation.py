@@ -30,6 +30,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulationRequest,
     RulesSimulationStatus,
     SimulationFinding,
+    SimulationRequirement,
     SimulationStopReason,
     SimulationUsage,
     check_simulation_input,
@@ -38,9 +39,13 @@ from app.modules.reviews.application.rules_simulation import (
 from app.modules.reviews.infrastructure.rules_simulation_store import (
     SqlAlchemyRulesSimulationUnitOfWork,
 )
-from tests.openapi_contract import _validator_for
+from tests.openapi_contract import _components, _validator_for
 from tests.portal_test_client import authenticated_test_client
-from tests.rules_simulation_fakes import VISIBLE_REPOSITORY_ID, FakeRulesSimulations
+from tests.rules_simulation_fakes import (
+    STORED_CONTEXT,
+    VISIBLE_REPOSITORY_ID,
+    FakeRulesSimulations,
+)
 
 REPOSITORY_ID = VISIBLE_REPOSITORY_ID
 SECRET = "sk-sandbox-SECRET-4f1c"
@@ -521,6 +526,7 @@ def test_a_simulation_is_accepted_with_202_and_read_by_id(client: TestClient) ->
         "finishedAt": None,
         "findings": None,
         "stopReason": None,
+        "context": None,
         "tokensIn": 0,
         "tokensOut": 0,
         "costUsd": 0.0,
@@ -548,21 +554,65 @@ _RULE_FINDING = SimulationFinding(
     suggestion="pass",
     confidence=0.9,
     rule_name=".review/rules.md",
+    verification="supported",
+    requirement_refs=(
+        SimulationRequirement(1, 2, check_id=None),
+        SimulationRequirement(4, 4, check_id="E1"),
+    ),
 )
+
+
+_RULE_FINDING_JSON: dict[str, Any] = {
+    "path": "src/app.py",
+    "line": 7,
+    "startLine": 5,
+    "severity": "high",
+    "category": "security",
+    "title": "Prints a secret",
+    "body": "The key is printed.",
+    "suggestion": "pass",
+    "confidence": 0.9,
+    "ruleName": ".review/rules.md",
+    "verification": "supported",
+    "requirementRefs": [
+        {"startLine": 1, "endLine": 2, "checkId": None},
+        {"startLine": 4, "endLine": 4, "checkId": "E1"},
+    ],
+}
+_NULLABLE = ("startLine", "suggestion", "ruleName", "verification", "requirementRefs")
+_CONTEXT_JSON = {
+    "path": "src/app.py",
+    "language": "Python",
+    "tokens": 1240,
+    "symbols": ["load_total"],
+    "imports": ["sqlite3", "app.db"],
+    "rules": [
+        {"source": ".review/rules.md", "checksum": "a" * 64},
+        {"source": "service-defaults", "checksum": "b" * 64},
+    ],
+}
 
 
 def test_a_succeeded_simulation_reads_with_its_findings_tokens_and_cost(
     client: TestClient, store: FakeRulesSimulations
 ) -> None:
     client.post(SIMULATIONS, json=VALID_BODY)
+    # As a finding is read that was stored without a verdict.
     bare = dataclasses.replace(
-        _RULE_FINDING, line=9, start_line=None, suggestion=None, rule_name=None
+        _RULE_FINDING,
+        line=9,
+        start_line=None,
+        suggestion=None,
+        rule_name=None,
+        verification=None,
+        requirement_refs=None,
     )
     _finish(
         store,
         status=RulesSimulationStatus.SUCCEEDED,
         finished_at=CREATED_AT + timedelta(minutes=1),
         findings=(_RULE_FINDING, bare),
+        context=STORED_CONTEXT,
         usage=SimulationUsage(tokens_in=1200, tokens_out=90, cost_usd=Decimal("0.012345")),
     )
 
@@ -570,18 +620,6 @@ def test_a_succeeded_simulation_reads_with_its_findings_tokens_and_cost(
 
     assert read.status_code == 200
     _validator_for("get", GET_SPEC, "200").validate(read.json())
-    finding = {
-        "path": "src/app.py",
-        "line": 7,
-        "startLine": 5,
-        "severity": "high",
-        "category": "security",
-        "title": "Prints a secret",
-        "body": "The key is printed.",
-        "suggestion": "pass",
-        "confidence": 0.9,
-        "ruleName": ".review/rules.md",
-    }
     # The page of the playground (ui#187) needs numbers, and the keys of null values too.
     assert read.json() == {
         "id": str(FIRST_ID),
@@ -593,14 +631,24 @@ def test_a_succeeded_simulation_reads_with_its_findings_tokens_and_cost(
         "createdAt": "2026-11-10T12:00:00Z",
         "finishedAt": "2026-11-10T12:01:00Z",
         "findings": [
-            finding,
-            {**finding, "line": 9, "startLine": None, "suggestion": None, "ruleName": None},
+            _RULE_FINDING_JSON,
+            {**_RULE_FINDING_JSON, "line": 9, **dict.fromkeys(_NULLABLE)},
         ],
         "stopReason": None,
+        "context": _CONTEXT_JSON,
         "tokensIn": 1200,
         "tokensOut": 90,
         "costUsd": 0.012345,
     }
+
+
+@pytest.mark.parametrize(
+    "schema", ["", "Finding", "Requirement", "Context", "Rules"], ids=lambda name: name or "itself"
+)
+def test_the_contract_promises_every_key_of_a_simulation(schema: str) -> None:
+    contract = _components()[f"RulesSimulation{schema}"]
+
+    assert set(contract["required"]) == set(contract["properties"])
 
 
 @pytest.mark.parametrize("reason", ["all_changes_ignored", "diff_too_large"])

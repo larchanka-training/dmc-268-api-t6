@@ -7,7 +7,8 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ScalarSelect, func, select, text, update
+from pydantic import TypeAdapter
+from sqlalchemy import Row, ScalarSelect, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,6 +24,7 @@ from app.modules.reviews.application.rules_simulation import (
     RulesSimulation,
     RulesSimulationRequest,
     RulesSimulationStatus,
+    SimulationContext,
     SimulationFinding,
     SimulationUsage,
 )
@@ -32,6 +34,9 @@ from app.modules.workspaces.infrastructure.repository_access import repository_a
 
 # The predicate of ``uq_rules_simulations_one_active_per_user``, as ON CONFLICT infers it.
 _ACTIVE_INDEX_WHERE = text("status IN ('queued', 'running')")
+# A field a stored finding does not have yet takes its default.
+_FINDINGS = TypeAdapter(tuple[SimulationFinding, ...])
+_CONTEXT = TypeAdapter(SimulationContext)
 
 
 def _spent(column: InstrumentedAttribute[Any]) -> ScalarSelect[Any]:
@@ -184,6 +189,7 @@ class SqlAlchemyRulesSimulationStore:
                     RulesSimulationRow.finished_at,
                     RulesSimulationRow.findings,
                     RulesSimulationRow.stop_reason,
+                    RulesSimulationRow.context,
                     _spent(UsageEvent.tokens_in).label("tokens_in"),
                     _spent(UsageEvent.tokens_out).label("tokens_out"),
                     _spent(UsageEvent.cost_usd).label("cost_usd"),
@@ -196,29 +202,28 @@ class SqlAlchemyRulesSimulationStore:
                 )
             )
         ).one_or_none()
-        if row is None:
-            return None
-        return RulesSimulation(
-            id=row.id,
-            repository_id=row.repository_id,
-            mode=row.mode,
-            path=row.path,
-            status=row.status,
-            error_code=row.error_code,
-            created_at=row.created_at,
-            finished_at=row.finished_at,
-            findings=(
-                None
-                if row.findings is None
-                else tuple(SimulationFinding(**finding) for finding in row.findings)
-            ),
-            stop_reason=row.stop_reason,
-            usage=SimulationUsage(
-                tokens_in=int(row.tokens_in),
-                tokens_out=int(row.tokens_out),
-                cost_usd=Decimal(row.cost_usd),
-            ),
-        )
+        return None if row is None else _simulation(row)
+
+
+def _simulation(row: Row[Any]) -> RulesSimulation:
+    return RulesSimulation(
+        id=row.id,
+        repository_id=row.repository_id,
+        mode=row.mode,
+        path=row.path,
+        status=row.status,
+        error_code=row.error_code,
+        created_at=row.created_at,
+        finished_at=row.finished_at,
+        findings=None if row.findings is None else _FINDINGS.validate_python(row.findings),
+        stop_reason=row.stop_reason,
+        context=None if row.context is None else _CONTEXT.validate_python(row.context),
+        usage=SimulationUsage(
+            tokens_in=int(row.tokens_in),
+            tokens_out=int(row.tokens_out),
+            cost_usd=Decimal(row.cost_usd),
+        ),
+    )
 
 
 class SqlAlchemyRulesSimulationUnitOfWork(SqlAlchemyUnitOfWork):
