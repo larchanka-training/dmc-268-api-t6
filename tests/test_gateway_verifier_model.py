@@ -588,9 +588,9 @@ def test_the_repair_turn_names_the_missing_and_unknown_candidate_ids() -> None:
 
 
 def test_a_rule_finding_without_its_requirement_earns_the_repair() -> None:
-    # RULES_FORMAT_SPEC §8.2: a supported or contradicted finding with rule_name cites its rule.
-    contradicted = dict(_decision("c-1", status="contradicted"), requirement_refs=[])
-    provider = _Provider([completion(_answer(contradicted)), completion(_answer(_decision("c-1")))])
+    # RULES_FORMAT_SPEC §8.2 (#691): a supported finding with rule_name cites its rule.
+    uncited = dict(_decision("c-1", status="supported"), requirement_refs=[])
+    provider = _Provider([completion(_answer(uncited)), completion(_answer(_decision("c-1")))])
 
     record = provider.run(_verify_one())
 

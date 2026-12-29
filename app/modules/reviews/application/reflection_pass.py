@@ -11,7 +11,7 @@ import json
 import logging
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cached_property
@@ -865,7 +865,8 @@ def verification_answer_errors(
 
     Empty when the answer is acceptable: one decision per candidate ID, every ref shown in
     ``manifest`` with its source role and revision, and a requirement of its rule for each
-    supported or contradicted rule finding (RULES_FORMAT_SPEC §8.2). The gateway validator
+    supported rule finding (RULES_FORMAT_SPEC §8.2). An uncited contradicted rule finding is
+    downgraded to ``insufficient_context`` after validation (#691). The gateway validator
     sends them to the bounded repair and the fallback; ``ReflectionPass`` raises the first as
     its final guard. At most ``_MAX_ANSWER_ERRORS``, carrying only counts, line numbers, our
     candidate ids, the candidate's ``rule_name`` (or its service-defaults rule id) with the
@@ -897,8 +898,8 @@ def verification_answer_errors(
             error = _requirement_ref_error(req_ref, cand, cand_id_clean, manifest, check_lines)
             if error is not None:
                 errors.append(error)
-        # 3. For supported/contradicted with rule_name, require at least one matching
-        # requirement_ref (RULES_FORMAT_SPEC §8.2)
+        # 3. For supported with rule_name, require at least one matching requirement_ref
+        # (RULES_FORMAT_SPEC §8.2); uncited contradicted is downgraded after validation (#691).
         error = _rule_requirement_error(decision, cand, manifest)
         if error is not None:
             errors.append(error)
@@ -1042,7 +1043,7 @@ def _rule_requirement_error(
     decision: VerificationDecision, cand: CandidateFindingItem, manifest: CallManifest
 ) -> str | None:
     rname = cand.finding.rule_name
-    if rname is None or decision.status not in {"supported", "contradicted"}:
+    if rname is None or decision.status != "supported":
         return None
     refs = decision.requirement_refs
     if any(_cites_attributed_requirement(ref, rname, manifest) for ref in refs):
@@ -1059,6 +1060,62 @@ def _rule_requirement_error(
     return (
         f"Decision {decision.candidate_id} for candidate with rule_name '{rname}' "
         f"requires at least one matching requirement_ref for this rule{remedy}"
+    )
+
+
+def _downgrade_uncited_contradictions(
+    *,
+    decisions: Sequence[VerificationDecision],
+    candidates: tuple[CandidateFindingItem, ...],
+    manifest: CallManifest,
+) -> tuple[VerificationDecision, ...]:
+    """Downgrade contradicted rule findings lacking a matching requirement_ref (#691)."""
+    cand_by_id = {c.candidate_id: c for c in candidates}
+    updated: list[VerificationDecision] = []
+    for decision in decisions:
+        cand = cand_by_id.get(decision.candidate_id)
+        rname = cand.finding.rule_name if cand is not None else None
+        if (
+            decision.status == "contradicted"
+            and rname is not None
+            and not any(
+                _cites_attributed_requirement(ref, rname, manifest)
+                for ref in decision.requirement_refs
+            )
+        ):
+            _LOGGER.info(
+                "Verifier downgraded uncited contradicted decision %s to insufficient_context",
+                decision.candidate_id[:64],
+                extra={"candidate_id": decision.candidate_id[:64], "rule_name": rname},
+            )
+            decision = decision.model_copy(update={"status": "insufficient_context"})
+        updated.append(decision)
+    return tuple(updated)
+
+
+def _build_verification_record(
+    *,
+    parsed: VerificationOutput,
+    candidates: tuple[CandidateFindingItem, ...],
+    answered_manifest: CallManifest,
+    accepted_call_id: uuid.UUID | None,
+    manifest_id: uuid.UUID | None,
+) -> VerificationRecord:
+    decisions = _downgrade_uncited_contradictions(
+        decisions=parsed.decisions,
+        candidates=candidates,
+        manifest=answered_manifest,
+    )
+    return VerificationRecord(
+        decisions=decisions,
+        candidate_ids=tuple(c.candidate_id for c in candidates),
+        accepted_call_id=accepted_call_id,
+        manifest_id=manifest_id,
+        rule_line_refs={
+            decision.candidate_id: ref
+            for decision in decisions
+            if (ref := _rule_line_ref(decision, answered_manifest)) is not None
+        },
     )
 
 
@@ -1248,16 +1305,12 @@ class ReflectionPass:
         if errors:
             raise VerificationInvalidOutputError(errors[0])
 
-        return VerificationRecord(
-            decisions=tuple(parsed.decisions),
-            candidate_ids=tuple(c.candidate_id for c in candidates),
+        return _build_verification_record(
+            parsed=parsed,
+            candidates=candidates,
+            answered_manifest=answered_manifest,
             accepted_call_id=accepted_call_id,
             manifest_id=manifest_id,
-            rule_line_refs={
-                decision.candidate_id: ref
-                for decision in parsed.decisions
-                if (ref := _rule_line_ref(decision, answered_manifest)) is not None
-            },
         )
 
 

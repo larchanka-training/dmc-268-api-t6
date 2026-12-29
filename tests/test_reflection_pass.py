@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import replace
@@ -3249,15 +3250,45 @@ def test_only_another_default_does_not_prove_the_attributed_one() -> None:
     [(_DEFAULT_E2_REF, _DEFAULT_E3_REF), (_DEFAULT_E2_REF,)],
     ids=["recorded-primary", "recorded-repair"],
 )
-def test_a_contradicted_rule_finding_without_a_requirement_is_still_rejected(
+def test_a_contradicted_rule_finding_without_a_requirement_becomes_insufficient_context(
     broad_except_refs: tuple[dict[str, object], ...],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with pytest.raises(VerificationInvalidOutputError) as exc_info:
-        _verify_run_6251e7a0(broad_except_refs, ())
+    # Run 6264b309 shape (#691): two supported with refs, one contradicted without its ref.
+    with caplog.at_level(logging.INFO, logger="app.modules.reviews.application.reflection_pass"):
+        decisions = _verify_run_6251e7a0(broad_except_refs, ())
 
-    error = str(exc_info.value)
-    assert error.startswith("Decision c-division for candidate with rule_name 'AGENTS.md'")
-    assert "cite block_id 'policy-agents'" in error
+    assert [d.status for d in decisions] == ["supported", "supported", "insufficient_context"]
+    assert any("c-division" in rec.getMessage() for rec in caplog.records)
+    candidates = (
+        make_candidate("c-sql", rule_name=".review/rules.md"),
+        make_candidate("c-except", rule_name="service-defaults:E2"),
+        make_candidate("c-division", rule_name="AGENTS.md"),
+    )
+    supported, rejected = filter_verified_candidates(candidates=candidates, decisions=decisions)
+    assert [c.candidate_id for c in supported] == ["c-sql", "c-except"]
+    assert [(c.candidate_id, status) for c, status, _ in rejected] == [
+        ("c-division", "insufficient_context")
+    ]
+
+
+def test_a_contradicted_rule_finding_citing_only_another_source_becomes_insufficient_context(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.INFO, logger="app.modules.reviews.application.reflection_pass"):
+        decisions = _verify_run_6251e7a0((_DEFAULT_E2_REF,), (_SQL_RULE_REF,))
+
+    assert [d.status for d in decisions] == ["supported", "supported", "insufficient_context"]
+    assert any("c-division" in rec.getMessage() for rec in caplog.records)
+
+
+def test_a_contradicted_rule_finding_with_an_invalid_ref_is_still_rejected() -> None:
+    unknown = {**_DEFAULT_E3_REF, "check_id": "E99"}
+    with pytest.raises(
+        VerificationInvalidOutputError,
+        match="check_id 'E99' does not match",
+    ):
+        _verify_run_6251e7a0((_DEFAULT_E2_REF,), (unknown,))
 
 
 def test_an_unknown_default_beside_the_attributed_one_is_rejected() -> None:
