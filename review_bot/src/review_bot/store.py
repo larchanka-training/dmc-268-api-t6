@@ -51,7 +51,10 @@ Key = tuple[str, int, str]
 
 class Store:
     def __init__(self, path: str) -> None:
-        self._db = sqlite3.connect(path, isolation_level=None)
+        # Long-lived connection closed via Store.close(); sqlite3's context manager only commits.
+        self._db = sqlite3.connect(  # skylos: ignore[SKY-L008] closed via Store.close()
+            path, isolation_level=None
+        )
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
