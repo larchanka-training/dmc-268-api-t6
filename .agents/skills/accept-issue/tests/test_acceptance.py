@@ -1237,3 +1237,19 @@ def test_hidden_checkbox_lines_warn_even_when_ac_remain(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stderr
     warnings = json.loads(r.stdout)["warnings"]
     assert any(f"{start_line}, {start_line + 1}" in w for w in warnings)
+
+
+def test_table_keeps_the_hidden_checkbox_warning_on_success(tmp_path: Path) -> None:
+    fx = fixtures_of(STEP_AUTHOR, tmp_path / "table")
+    issue_doc = read(fx / "issue-p1.json")
+    base_body = issue_doc["data"]["repository"]["issue"]["body"]
+    updated = base_body + "\n<!--\n- [ ] hidden a\n- [ ] hidden b\n-->\n"
+    start_line = len(base_body.splitlines()) + 3
+    for name in ("issue-p1", "acceptance-p1"):
+        doc = read(fx / f"{name}.json")
+        doc["data"]["repository"]["issue"]["body"] = updated
+        put(fx, name, doc)
+    r = table(tmp_path / "table", good_rows(), fixtures=fx)
+    assert r.returncode == 0, r.stderr
+    warnings = json.loads(r.stdout)["warnings"]
+    assert any(f"{start_line}, {start_line + 1}" in w for w in warnings)

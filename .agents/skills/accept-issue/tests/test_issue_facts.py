@@ -379,7 +379,7 @@ def test_html_comments_are_skipped() -> None:
     assert ac_texts("<!-- - [ ] one line -->\n- [ ] a\n") == ["a"]
     assert ac_texts("<!--\n- [ ] hidden\n## Other\n-->\n- [ ] a\n") == ["a"]
     assert ac_texts("- [ ] a <!-- hint --> b\n") == ["a  b"]
-    assert ac_texts("before <!-- one\n- [ ] hidden\n--> after\n- [ ] a\n") == ["a"]
+    assert ac_texts("before <!-- one\n- [ ] hidden\n--> after\n- [ ] a\n") == ["hidden", "a"]
     # Comment markers inside a fence are code, not comments.
     assert ac_texts("```\n<!--\n```\n- [ ] a\n") == ["a"]
     # A comment that never closes hides the rest (line-start opener, 0-3 spaces).
@@ -448,6 +448,36 @@ _UI_342_ORIGINAL_BODY = (
     "## References\n"
     "\n"
     "- #337 — PR, на котором воспроизведён ложный stop `pr-review` (22.11)\n"
+    "\n"
+    "## Kickoff — с чего начать\n"
+    "\n"
+    "**Репозиторий:** larchanka-training/dmc-268-ui-t6 "
+    "(и SYNC-пара в larchanka-training/dmc-268-api-t6)\n"
+    "\n"
+    "**Ветка:** fix/<n>-preflight-inline-comment — `main` защищён, через PR\n"
+    "\n"
+    "**Форма проблемы:** `visible_lines` ищет `<!--` по сырому тексту строки и не учитывает "
+    "code span; GitHub рендерит `` `<!--` `` как код, а скрипт — как незакрытый комментарий "
+    "до конца тела.\n"
+    "\n"
+    "**Что прочитать первым:**\n"
+    "\n"
+    "- .agents/skills/implement-issue/scripts/preflight.py — `visible_lines`, `refs_of`\n"
+    "- .agents/skills/pr-review/scripts/pr_context.py — как он загружает preflight\n"
+    "- CommonMark, раздел Code spans\n"
+    "\n"
+    "**Перед тем как писать код:**\n"
+    "\n"
+    "- Сначала красный тест на теле как у #337\n"
+    "- Проверить, какие ещё сканы (части, Kickoff, closing keywords) идут через "
+    "`visible_lines`\n"
+    "\n"
+    "**Мины:**\n"
+    "\n"
+    "- Code span может переносить строку: минимум — в пределах строки, как сейчас считаются "
+    "однострочные комментарии\n"
+    "- Golden examples сравниваются байт-в-байт: их выходы не должны измениться\n"
+    "- SYNC: одна правка в обоих репозиториях\n"
 )
 
 
@@ -476,9 +506,44 @@ def test_original_ui_342_body_keeps_all_ac_and_dod_with_raw_indices() -> None:
 
 
 def test_mid_line_comment_closing_in_same_paragraph_still_hides_lines() -> None:
-    body = "## Acceptance Criteria\n\nintro <!--\n- [ ] hidden\n-->\n- [ ] visible\n"
+    body = "## Acceptance Criteria\n\nintro <!--\nplain continuation\n-->\n- [ ] visible\n"
     assert ac_texts(body.split("\n", 2)[2]) == ["visible"]
-    assert facts.hidden_checkbox_lines(body) == [4]
+    assert list(facts.visible_lines(body, skip_quotes=True)) == [
+        "## Acceptance Criteria",
+        "",
+        "intro ",
+        "- [ ] visible",
+    ]
+    assert facts.hidden_checkbox_lines(body) == []
+    # Abrupt CommonMark closure `<!-->` closes on the same line (does not hide following lines).
+    assert ac_texts("intro <!-->\n- [ ] visible\n") == ["visible"]
+    assert ac_texts("<!-->\n- [ ] visible\n") == ["visible"]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "- [ ] b -->",
+        "* x -->",
+        "1. x -->",
+        "## Other -->",
+        "> q -->",
+        "***\n-->",
+        "```\n-->\n```",
+    ],
+)
+def test_mid_line_opener_ends_with_its_block(tail: str) -> None:
+    body = f"## Acceptance Criteria\n\nintro <!--\n{tail}\n\n- [ ] after\n"
+    visible = list(facts.visible_lines(body, skip_quotes=False))
+    assert "intro <!--" in visible
+    assert "- [ ] after" in visible
+
+
+def test_mid_line_opener_before_list_or_heading_keeps_all_ac() -> None:
+    list_body = "## Acceptance Criteria\n\n- [ ] a <!-- x\n- [ ] b -->\n- [ ] c\n"
+    assert facts.build_checkboxes(list_body)["ac"]["total"] == 3
+    heading_body = "Текст <!--\n## Acceptance Criteria\n- [ ] a\n- [ ] b -->\n"
+    assert facts.build_checkboxes(heading_body)["ac"]["total"] == 2
 
 
 def test_hidden_checkbox_lines_skips_fences_and_trailing_inline_comments() -> None:

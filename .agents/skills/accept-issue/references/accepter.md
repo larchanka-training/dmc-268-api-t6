@@ -9,12 +9,12 @@ may accept is decided by the human, not by the script.
 
 ## Conditions the script checks
 
-Stop: the issue is CLOSED; the body has no AC or DoD; a PR with `Refs` is OPEN; no table (no marker
+Stop: the issue is CLOSED; the body has no AC or DoD, or has DoD but no AC; a PR with `Refs` is OPEN; no table (no marker
 comment and no `--table-comment`); `--followup` with an unmet table or whose native parent is not
 this issue; a box that cannot be ticked safely; (for `accept`) a returned comment newer than the table — the executor has not posted a new one (a table posted
 by hand after the return is passed with `--table-comment ID`). Warnings (shown to the user, never a stop): the card
 is not in AC Check; the viewer wrote the table / is an assignee; a merged PR has open threads or CI
-other than SUCCESS; the table author is not an assignee; (for `return`) the table is older than an earlier return.
+other than SUCCESS; the table author is not an assignee; (for `return`) the table is older than an earlier return; an HTML comment hid checkbox lines (their line numbers are named).
 
 What stays with you: which of the referencing PRs belong to the task (the PRs list shows each
 `refs`), and whether the comments after the table (`after_table`) leave a remark without an answer.

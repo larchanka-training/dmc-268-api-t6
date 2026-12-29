@@ -163,6 +163,13 @@ HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 # has no backtick; a closer is the same character, at least as long, and bare.
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+# Lines that end a paragraph for mid-line HTML comments (matching GitHub's CommonMark
+# renderer): ATX headings, blockquotes, another comment opener, thematic breaks /
+# setext underlines, or list items.
+PARAGRAPH_END = re.compile(
+    r" {0,3}(?:#{1,6}(?:[ \t]|$)|>|<!--|([-*_])(?:[ \t]*\1){2,}[ \t]*$|=+[ \t]*$)"
+    r"|[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)"
+)
 
 # A `Refs` line: the keyword, then a list of references (`#12`, `owner/repo#12`)
 # separated by commas / `and` / `&` / blanks; text after the list is ignored. The separator is
@@ -579,15 +586,19 @@ def _inline_code_interiors(line: str) -> list[tuple[int, int]]:
     return interiors
 
 
+def _is_fence_open(line: str) -> str | None:
+    opener = FENCE_OPEN.match(line)
+    if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+        return opener.group(1)
+    return None
+
+
 def _closes_in_paragraph(rest: str, raw_lines: list[str], next_row: int) -> bool:
-    """True when `-->` appears in `rest` or a later line before a blank line or fence."""
+    """True when `-->` appears in `rest` or a later line before a blank line or block start."""
     if "-->" in rest:
         return True
     for line in raw_lines[next_row:]:
-        if not line.strip():
-            return False
-        opener = FENCE_OPEN.match(line)
-        if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+        if not line.strip() or PARAGRAPH_END.match(line) or _is_fence_open(line) is not None:
             return False
         if "-->" in line:
             return True
@@ -613,7 +624,7 @@ def _html_comment_open(
             start = found + 4
             continue
         is_block_start = at_line_start and found <= 3 and line[:found] == " " * found
-        if is_block_start or _closes_in_paragraph(line[found + 4 :], raw_lines, next_row):
+        if is_block_start or _closes_in_paragraph(line[found + 2 :], raw_lines, next_row):
             return found
         return -1
 
@@ -638,7 +649,7 @@ def _strip_comments_from_line(
                 line = ""
             else:
                 kept.append(line[:start])
-                in_comment, line, at_line_start = True, line[start + 4 :], False
+                in_comment, line, at_line_start = True, line[start + 2 :], False
     return "".join(kept), in_comment
 
 
@@ -662,9 +673,9 @@ def visible_lines(text: str, *, skip_quotes: bool) -> Iterator[str]:
         line, in_comment = _strip_comments_from_line(raw, raw_lines, index + 1, in_comment)
         if line != raw and not line.strip():
             continue  # nothing but comment on this line
-        opener = FENCE_OPEN.match(line)
-        if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
-            fence = opener.group(1)
+        opened = _is_fence_open(line)
+        if opened is not None:
+            fence = opened
             continue
         if skip_quotes and line.lstrip().startswith(">"):
             continue

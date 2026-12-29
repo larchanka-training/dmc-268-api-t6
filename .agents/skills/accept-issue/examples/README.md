@@ -111,7 +111,8 @@ order and the first stop returns at once; fields of later steps stay at their de
 (`rows: []`, `table: null`, `tick: []`, `board: {none, null, null, null}`):
 
 - `accept` / `return`: (1) the issue is CLOSED (only this stop is reported); (1b) the body has
-  no AC or DoD checkbox (`… there is nothing to accept` / `… to return`: an empty body is never
+  no AC or DoD checkbox, or has DoD checkboxes but no Acceptance Criteria (`… there is nothing to
+  accept` / `… to return`, or `DoD checkboxes but no Acceptance Criteria`: an empty body is never
   accepted, whatever table is given); (2) an OPEN PR whose `Refs` names the issue; (3) no table: no marker comment and no `--table-comment ID`; (4) the
   table is read; (4b) a returned comment is newer than that table (`таблица старше возврата #id: …`: a stop for `accept`, a warning for `return`) and the verdict is computed; (5) `--followup` with verdict `return` (a follow-up for
   an unmet AC or DoD is not filed), then each follow-up's native parent is not this issue, then a
@@ -121,7 +122,8 @@ order and the first stop returns at once; fields of later steps stay at their de
   stops; `accept --apply` on a table whose verdict is `return` is a stop («the verdict is return,
   not accept … run return»), while the dry run reports `return` with exit 0. Every validation
   runs before the first write.
-- `table`: (1) the issue is CLOSED; (1b) the body has no AC or DoD checkbox; (2) the rows do not
+- `table`: (1) the issue is CLOSED; (1b) the body has no AC or DoD checkbox, or has DoD checkboxes
+  but no Acceptance Criteria; (2) the rows do not
   match the body (a missing or extra id, a `done` without evidence or whose evidence reads as
   «не выполнено» / «перенесён в #M» in the table, `moved` without «перенесён в #M» in the body
   item); (3) the board is read, and AC Check requested with the card in Todo, Done or no Status is
@@ -130,11 +132,13 @@ order and the first stop returns at once; fields of later steps stay at their de
 Warnings (never stops; D3: the script does not decide who the tech lead is):
 
 - `table`: viewer is not an assignee; an OPEN PR whose `Refs` names the issue (the self-check
-  follows the last PR of the task).
+  follows the last PR of the task); an HTML comment hid checkbox lines (their line numbers are
+  named).
 - `accept` / `return`: the card is not in AC Check (names the Status); the viewer wrote the table
   or is an assignee; a PR with unresolved threads or a CI state other than SUCCESS; the table
   author is not an assignee; every row accepted as `moved`, which rests on the note in the body
-  (the executor can edit the body too: check that the tech lead wrote it).
+  (the executor can edit the body too: check that the tech lead wrote it); an HTML comment hid
+  checkbox lines (their line numbers are named).
 
 ### How a table comment is read
 

@@ -97,6 +97,13 @@ HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 # has no backtick; a closer is the same character, at least as long, and bare.
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+# Lines that end a paragraph for mid-line HTML comments (matching GitHub's CommonMark
+# renderer): ATX headings, blockquotes, another comment opener, thematic breaks /
+# setext underlines, or list items.
+PARAGRAPH_END = re.compile(
+    r" {0,3}(?:#{1,6}(?:[ \t]|$)|>|<!--|([-*_])(?:[ \t]*\1){2,}[ \t]*$|=+[ \t]*$)"
+    r"|[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)"
+)
 CHECKBOX = re.compile(r"^\s*[-*+] \[([ xX])\](.*)$")
 SECTIONS = {"acceptance criteria": "ac", "dod checklist": "dod"}
 
@@ -404,14 +411,11 @@ def _inline_code_interiors(line: str) -> list[tuple[int, int]]:
 
 
 def _closes_in_paragraph(rest: str, raw_lines: list[str], next_row: int) -> bool:
-    """True when `-->` appears in `rest` or a later line before a blank line or fence."""
+    """True when `-->` appears in `rest` or a later line before a blank line or block start."""
     if "-->" in rest:
         return True
     for line in raw_lines[next_row:]:
-        if not line.strip():
-            return False
-        opener = FENCE_OPEN.match(line)
-        if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+        if not line.strip() or PARAGRAPH_END.match(line) or _is_fence_open(line) is not None:
             return False
         if "-->" in line:
             return True
@@ -437,7 +441,7 @@ def _html_comment_open(
             start = found + 4
             continue
         is_block_start = at_line_start and found <= 3 and line[:found] == " " * found
-        if is_block_start or _closes_in_paragraph(line[found + 4 :], raw_lines, next_row):
+        if is_block_start or _closes_in_paragraph(line[found + 2 :], raw_lines, next_row):
             return found
         return -1
 
@@ -462,7 +466,7 @@ def _strip_comments_from_line(
                 line = ""
             else:
                 kept.append(line[:start])
-                in_comment, line, at_line_start = True, line[start + 4 :], False
+                in_comment, line, at_line_start = True, line[start + 2 :], False
     return "".join(kept), in_comment
 
 
@@ -490,8 +494,11 @@ def _line_has_hidden_checkbox(raw: str, visible: str) -> bool:
 def visible_lines(text: str, *, skip_quotes: bool) -> Iterator[str]:
     """The lines of `text` that render as prose: outside fenced code and HTML
     comments (single- and multi-line; the text around a comment stays) and, when
-    `skip_quotes`, outside blockquotes. Shared by the checkbox scan and the
-    `Refs` search so that both see the same text."""
+    `skip_quotes`, outside blockquotes. A `<!--` inside a CommonMark inline code
+    span that opens and closes on the same line does not start a comment; a
+    line-start `<!--` (up to 3 spaces) runs until `-->` or EOF, while a mid-line
+    `<!--` opens a comment only when `-->` closes it within the same paragraph.
+    Shared by the checkbox scan and the `Refs` search so that both see the same text."""
     for _, line in visible_indexed(text, skip_quotes=skip_quotes):
         yield line
 
