@@ -208,6 +208,15 @@ class GitLabPublicationGateway(GitLabDiscussionGateway, Protocol):
 
     async def checkpoint(self) -> None: ...
 
+    async def post_skip_note(
+        self,
+        *,
+        project_id: int,
+        pr_number: int,
+        head_sha: str,
+        keyword: str,
+    ) -> int | None: ...
+
 
 class GitLabPublicationResources(Protocol):
     def open(

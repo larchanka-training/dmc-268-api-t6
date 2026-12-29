@@ -25,6 +25,8 @@ class BitbucketStatusSnapshot:
     run_order: int | None = None
     coverage_status: str | None = None
     target_branch: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
 
 
 class BitbucketStatusGateway(Protocol):
@@ -43,6 +45,72 @@ async def update_bitbucket_status(
         _LOGGER.exception("Bitbucket status update failed for run %s", run_id)
 
 
+_VALID_STATES = frozenset(
+    {"queued", "running", "publishing", "succeeded", "failed", "cancelled", "skipped"}
+)
+_HEX_CHARS = frozenset("0123456789abcdef")
+_STOPPED_DESCRIPTIONS = {
+    "failed": "AI review did not complete",
+    "cancelled": "AI review cancelled",
+    "skipped": "AI review skipped",
+}
+
+
+def _is_sha40(value: str) -> bool:
+    return len(value) == 40 and all(char in _HEX_CHARS for char in value)
+
+
+def _validate_status_inputs(
+    *,
+    workspace_id: UUID,
+    repository_uuid: UUID,
+    pr_number: int,
+    head_sha: str,
+    source_branch: str,
+    run_url: str,
+    state: str,
+) -> None:
+    checks = (
+        type(workspace_id) is UUID,
+        type(repository_uuid) is UUID,
+        type(pr_number) is int and pr_number > 0,
+        _is_sha40(head_sha),
+        bool(source_branch) and len(source_branch) <= 255,
+        run_url.startswith("https://"),
+        state in _VALID_STATES,
+    )
+    if not all(checks):
+        raise ValueError("invalid Bitbucket build status")
+
+
+def _stopped_description(
+    state: str,
+    error_code: str | None,
+    error_message: str | None,
+) -> str:
+    if state == "skipped" and error_code == "title_keyword_matched" and error_message:
+        return f"AI review skipped: title keyword {error_message}"
+    return _STOPPED_DESCRIPTIONS[state]
+
+
+def _status_presentation(
+    state: str,
+    coverage_status: str | None,
+    error_code: str | None,
+    error_message: str | None,
+) -> tuple[BitbucketBuildState, str]:
+    if state in {"queued", "running", "publishing"}:
+        return "INPROGRESS", "AI review running"
+    if state == "succeeded":
+        if coverage_status == "none":
+            return "SUCCESSFUL", "AI review: nothing reviewable"
+        if coverage_status == "partial":
+            return "SUCCESSFUL", "AI review incomplete"
+        return "SUCCESSFUL", "AI review complete"
+    # The review reports failures without failing the repository's merge check.
+    return "STOPPED", _stopped_description(state, error_code, error_message)
+
+
 def bitbucket_status_payload(
     *,
     workspace_id: UUID,
@@ -53,45 +121,25 @@ def bitbucket_status_payload(
     run_url: str,
     state: str,
     coverage_status: str | None = None,
+    error_code: str | None = None,
+    error_message: str | None = None,
 ) -> dict[str, str]:
     """A rerun on the same PR/head overwrites the previous status key."""
-    if (
-        type(workspace_id) is not UUID
-        or type(repository_uuid) is not UUID
-        or type(pr_number) is not int
-        or pr_number <= 0
-        or len(head_sha) != 40
-        or any(char not in "0123456789abcdef" for char in head_sha)
-        or not source_branch
-        or len(source_branch) > 255
-        or not run_url.startswith("https://")
-        or state
-        not in {"queued", "running", "publishing", "succeeded", "failed", "cancelled", "skipped"}
-    ):
-        raise ValueError("invalid Bitbucket build status")
+    _validate_status_inputs(
+        workspace_id=workspace_id,
+        repository_uuid=repository_uuid,
+        pr_number=pr_number,
+        head_sha=head_sha,
+        source_branch=source_branch,
+        run_url=run_url,
+        state=state,
+    )
     digest = hashlib.sha256(
         f"{workspace_id}:{repository_uuid}:{pr_number}:{head_sha}".encode()
     ).hexdigest()
-    remote_state: BitbucketBuildState
-    if state in {"queued", "running", "publishing"}:
-        remote_state = "INPROGRESS"
-        description = "AI review running"
-    elif state == "succeeded":
-        remote_state = "SUCCESSFUL"
-        if coverage_status == "none":
-            description = "AI review: nothing reviewable"
-        elif coverage_status == "partial":
-            description = "AI review incomplete"
-        else:
-            description = "AI review complete"
-    else:
-        # The review reports failures without failing the repository's merge check.
-        remote_state = "STOPPED"
-        description = {
-            "failed": "AI review did not complete",
-            "cancelled": "AI review cancelled",
-            "skipped": "AI review skipped",
-        }[state]
+    remote_state, description = _status_presentation(
+        state, coverage_status, error_code, error_message
+    )
     return {
         "key": f"AI-REVIEW-{digest[:30]}",
         "state": remote_state,

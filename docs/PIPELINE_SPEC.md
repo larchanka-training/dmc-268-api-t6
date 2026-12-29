@@ -953,7 +953,7 @@ Check-run Run, завершённого без воркера (T6 после п�
 
 ### 7.1 Статус Bitbucket Cloud
 
-Для одного PR и полного `head_sha` бот обновляет один ключ `AI-REVIEW-<30 hex>` на коммите исходной ветки. `queued`/`running`/`publishing` дают `INPROGRESS`, `succeeded` — `SUCCESSFUL`. `failed`, `cancelled` и `skipped` дают `STOPPED` с различными описаниями: соответственно `AI review did not complete`, `AI review cancelled`, `AI review skipped`. Это явное решение для `failed`: сообщить о невыполненном ревью и не выставлять блокирующий красный `FAILED`, по смыслу GitHub `neutral`. Политики Bitbucket, требующие именно успешный build, могут иначе трактовать `STOPPED`; это проверяется при живой приёмке #333.
+Для одного PR и полного `head_sha` бот обновляет один ключ `AI-REVIEW-<30 hex>` на коммите исходной ветки. `queued`/`running`/`publishing` дают `INPROGRESS`, `succeeded` — `SUCCESSFUL`. `failed`, `cancelled` и `skipped` дают `STOPPED` с различными описаниями: соответственно `AI review did not complete`, `AI review cancelled`, `AI review skipped` (для пропуска `title_keyword_matched` (#447 Ч.3) — `AI review skipped: title keyword <keyword>`, где `<keyword>` — только слово из настроек репозитория, никогда не заголовок PR; сбой публикации статуса не меняет Run). Это явное решение для `failed`: сообщить о невыполненном ревью и не выставлять блокирующий красный `FAILED`, по смыслу GitHub `neutral`. Политики Bitbucket, требующие именно успешный build, могут иначе трактовать `STOPPED`; это проверяется при живой приёмке #333.
 
 Для fork-PR статус пишется на исходный коммит токеном подключения репозитория назначения. Если этот токен не может писать в fork, `403` сохраняется как `author_forbidden` и не повторяется до смены credential generation. Локальный mock проверяет адрес, токен и этот отказ; доступность записи для конкретного fork проверяется при живой приёмке #333. Старый Run с тем же PR/head не получает права заменить статус нового Run: порядок определяется `bitbucket_run_origins.run_order`, а состояние сохраняется в `bitbucket_status_publications`.
 
@@ -1031,6 +1031,11 @@ version/diff/tree/blob readers проверяют полноту и fork/route i
 overflow/несовпадение/недоступность не превращаются в complete scope. Mandatory policy,
 ignore и context stage выполняются и с provider hook, sources изолированы по attempt.
 Shared LLM, usage/cost, postprocess и installed publisher сохраняют общий lifecycle.
+При пропуске `title_keyword_matched` (#447 Ч.3) воркер публикует в MR одну заметку
+(`POST /projects/:id/merge_requests/:iid/discussions` с маркером `ai-review-skip:title_keyword_matched:<hash>`
+по `keyword.casefold()`): текст берётся только из настроенного стоп-слова (через общий
+`failure_reason`), никогда не из заголовка MR; повторный пропуск с тем же словом новую заметку
+не создаёт, а сбой публикации не меняет Run.
 Неподдержанный GitLab/deep завершается через существующий ограниченный retry
 `diff_fetch_failed`, без Graph capability. Rotate/revoke retire активные Runs с
 `credential_rotated`/`installation_revoked`; новые calls старого credential запрещены.

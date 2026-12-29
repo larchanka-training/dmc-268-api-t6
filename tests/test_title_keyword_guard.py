@@ -36,6 +36,7 @@ from app.modules.reviews.application.handle_review_run import (
     ClaimedAttempt,
     DeliveryOutcome,
     HandleReviewRun,
+    ProviderStatusNotifiers,
     RunGuardSnapshot,
 )
 from app.modules.reviews.application.project_bitbucket_pull_request import (
@@ -509,3 +510,51 @@ def test_title_keyword_gitlab_and_bitbucket_actor_login_extraction() -> None:
     )
     assert res_bb_display.status == InstallationDeliveryDispatchStatus.PROJECTED_PR
     assert recorded_bb[0].actor_login is None
+
+
+def test_title_keyword_skips_before_reading_rate_limit_counters() -> None:
+    from app.modules.reviews.application.pr_limits import RateLimitWindowCounts
+
+    note_calls: list[UUID] = []
+
+    class _TitleKeywordStore(FakeStore):
+        async def lock_for_claim(self, run_id: UUID) -> RunGuardSnapshot | None:
+            base = await super().lock_for_claim(run_id)
+            assert base is not None
+            return RunGuardSnapshot(
+                **{
+                    **base.__dict__,
+                    "provider": "gitlab",
+                    "pr_title": "[WIP] huge burst",
+                    "skip_title_keywords": ("WIP",),
+                }
+            )
+
+    class _SkipNotes:
+        async def notify_title_keyword_skip(self, run_id: UUID) -> None:
+            note_calls.append(run_id)
+            raise RuntimeError("provider temporarily down")
+
+    store = _TitleKeywordStore(
+        run=FakeRun(
+            state="queued",
+            rate_limit_counts=RateLimitWindowCounts(pr_1h=999, repo_1h=999, ws_1h=999),
+        )
+    )
+    handler = HandleReviewRun(
+        uow_factory=lambda: FakeUow(store),
+        pipeline=lambda claimed: asyncio.sleep(0, result=True),
+        retry_queue=_UnusedRetryQueue(),
+        check_runs=_TitleKeywordCheckRuns(),
+        provider_notifiers=ProviderStatusNotifiers(gitlab_skip_notes=_SkipNotes()),
+        worker_id="w1",
+        selection=_StaticSelection(True),
+        now=lambda: NOW,
+    )
+    outcome = asyncio.run(handler.execute(RUN))
+    assert outcome is DeliveryOutcome.ACK
+    assert store.run.rate_limit_checks == 0
+    assert note_calls == [RUN]
+    assert store.run.state == "skipped"
+    assert store.run.error_code == "title_keyword_matched"
+    assert store.run.error_message == "WIP"
