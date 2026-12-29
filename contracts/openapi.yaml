@@ -1071,7 +1071,11 @@ paths:
           creation is `failed` with `deadline_exceeded` and no longer counts as active;
         - `409` `budget_paused`, without an `id`: less than $0.50 is left of the daily budget of
           the repository's Workspace, the rule that skips a run with the same code. A budget of 0
-          is no limit. An active simulation is named first.
+          is no limit. An active simulation is named first;
+        - `429` `simulation_rate_limited`, checked last: within the past hour the caller created 10
+          simulations in any repositories, or all users together 20 in this one. Every stored
+          simulation counts, a failed one too; a refused request does not. `Retry-After` names the
+          seconds until the oldest one leaves the window, the longer wait when both are full.
 
         A simulation spends the daily budget of the repository's Workspace, as a review of a pull
         request does, and at most $0.50. Simulations can therefore pause the reviews of that
@@ -1122,6 +1126,17 @@ paths:
                 anyOf:
                   - $ref: "#/components/schemas/RulesSimulationRejection"
                   - $ref: "#/components/schemas/RedactedHTTPValidationError"
+        "429":
+          description: >-
+            `simulation_rate_limited`: too many simulations of the caller or in the repository
+            within the past hour.
+          headers:
+            Retry-After:
+              description: Whole seconds to wait before the next simulation.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
         "503":
           description: Authentication is not configured.
   /api/rules-simulations/{simulation_id}:

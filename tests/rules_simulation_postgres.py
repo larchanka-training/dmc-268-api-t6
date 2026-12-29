@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.modules.reviews.application.prompt_builder import DEFAULT_BACKEND_V1_CHECKSUM
 from app.modules.reviews.application.rules_simulation import RulesSimulation
 from app.modules.reviews.infrastructure.llm.settings import LlmSettings, ModelPrice, ModelProfile
-from tests.portal_postgres import REPO_A, Env
+from tests.portal_postgres import REPO_A, WS_A, Env
 from tests.prompt_assets_fakes import _packaged, _seed
 from tests.review_prompt_fakes import REPO_ROOT
 from tests.rules_simulation_fakes import running_simulation
@@ -102,6 +102,57 @@ async def store_simulation(
                 "'src/app.py', 'print(1)', '', 'running', now())"
             ),
             {"id": simulation_id, "repo": REPO_A, "user": user_id},
+        )
+
+
+async def add_bob(factory: async_sessionmaker[Any]) -> None:
+    """User 43 sees repository A, as user 42 does."""
+    async with factory() as session:
+        await session.execute(
+            text("INSERT INTO github_user_profiles (id, login, name) VALUES (43, 'bob', 'bob')")
+        )
+        await session.execute(
+            text(
+                "INSERT INTO github_user_workspace_access (github_user_id, workspace_id) "
+                "VALUES (43, :ws)"
+            ),
+            {"ws": WS_A},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO github_user_repository_access (github_user_id, "
+                "provider_installation_id, repository_external_id) "
+                "SELECT 43, provider_installation_id, external_id FROM repositories WHERE id = :id"
+            ),
+            {"id": REPO_A},
+        )
+        await session.commit()
+
+
+async def store_failed_simulations(
+    factory: async_sessionmaker[Any],
+    created: Iterable[datetime],
+    *,
+    user_id: int = 42,
+    repository_id: UUID = REPO_A,
+) -> None:
+    """A ``failed`` simulation of ``user_id`` for each time of ``created``."""
+    async with factory.begin() as session:
+        await session.execute(
+            text(
+                "INSERT INTO github_user_profiles (id, login, name) VALUES (:id, 'u', 'u') "
+                "ON CONFLICT (id) DO NOTHING"
+            ),
+            {"id": user_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO rules_simulations (id, repository_id, github_user_id, mode, path, "
+                "content, rules_md, status, error_code, created_at, finished_at) VALUES "
+                "(gen_random_uuid(), :repo, :user, 'code', 'src/app.py', 'print(1)', '', "
+                "'failed', 'internal_error', :at, :at)"
+            ),
+            [{"repo": repository_id, "user": user_id, "at": at} for at in created],
         )
 
 

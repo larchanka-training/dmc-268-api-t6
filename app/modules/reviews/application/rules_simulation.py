@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from math import ceil
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
@@ -45,6 +46,10 @@ SIMULATION_COUNTER_VERSION = "counter/v2"
 # A simulation not finished this long after its creation has failed and is no longer active.
 SIMULATION_DEADLINE = timedelta(minutes=10)
 DEADLINE_EXCEEDED = "deadline_exceeded"
+# How many simulations start within the window (INCREMENTAL_REVIEW_AND_LIMITS_SPEC §7.4.2).
+SIMULATION_RATE_WINDOW = timedelta(hours=1)
+MAX_SIMULATIONS_PER_USER = 10
+MAX_SIMULATIONS_PER_REPOSITORY = 20
 # Bounds the retries when a concurrent create wins the insert; the next round names its id.
 _CREATE_ATTEMPTS = 3
 
@@ -247,6 +252,22 @@ class RulesSimulationBudgetPaused(Exception):
         super().__init__("budget_paused")
 
 
+class RulesSimulationRateLimited(Exception):
+    """Too many simulations of the caller, or in the repository, within the last hour."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("simulation_rate_limited")
+        self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class SimulationWindow:
+    """How many simulations a window holds, and when the oldest of them was created."""
+
+    count: int
+    oldest: datetime | None
+
+
 class RulesSimulationStore(Protocol):
     """The caller's simulations in repositories the caller can see; flushes, never commits."""
 
@@ -258,6 +279,17 @@ class RulesSimulationStore(Protocol):
         """The daily budget of the repository's Workspace and its spend of the UTC day, in USD.
 
         ``None`` when the caller does not see the repository, or no longer does.
+        """
+        ...
+
+    async def created_since(
+        self, repository_id: UUID, since: datetime
+    ) -> tuple[SimulationWindow, SimulationWindow]:
+        """The simulations created after ``since``, whatever became of them: the caller's own in
+        any repository, and those of any user in this repository.
+
+        Other creates in the repository wait here until this transaction ends, so that two of
+        them never take the same last place.
         """
         ...
 
@@ -297,7 +329,8 @@ class CreateRulesSimulation:
 
     An overdue simulation of the caller is failed first, so it never blocks a new one. An
     active one is named before the budget is checked (INCREMENTAL_REVIEW_AND_LIMITS_SPEC
-    §7.4.2): it may itself have spent the budget, and the caller waits for it.
+    §7.4.2): it may itself have spent the budget, and the caller waits for it. The rate comes
+    last: only a simulation that nothing else refuses waits for other creates in the repository.
 
     Nothing sends a lost message again. A simulation the broker did not take is failed at once,
     or it would block its user until the deadline; without a ``queue`` (no RabbitMQ) it waits
@@ -345,11 +378,32 @@ class CreateRulesSimulation:
                     return None
                 if daily_budget_paused(*budget):
                     raise RulesSimulationBudgetPaused
+                windows = await uow.simulations.created_since(
+                    request.repository_id, now - SIMULATION_RATE_WINDOW
+                )
+                retry_after = _retry_after(*windows, now=now)
+                if retry_after is not None:
+                    raise RulesSimulationRateLimited(retry_after)
                 created = await uow.simulations.create(self._new_id(), request, created_at=now)
                 if created is not None:
                     await uow.commit()
                     return created
         raise RuntimeError("the active rules simulation kept changing")
+
+
+def _retry_after(
+    by_user: SimulationWindow, by_repository: SimulationWindow, *, now: datetime
+) -> int | None:
+    """Seconds until the oldest simulation leaves each full window; ``None`` when neither is."""
+    waits = [
+        ceil((window.oldest + SIMULATION_RATE_WINDOW - now).total_seconds())
+        for window, limit in (
+            (by_user, MAX_SIMULATIONS_PER_USER),
+            (by_repository, MAX_SIMULATIONS_PER_REPOSITORY),
+        )
+        if window.oldest is not None and window.count >= limit
+    ]
+    return max(waits, default=None)
 
 
 class GetRulesSimulation:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -50,12 +51,18 @@ from app.modules.reviews.application.rules_simulation import (
     SimulationFinding,
     SimulationRequirement,
     SimulationRules,
+    SimulationWindow,
 )
 from tests.llm_fakes import completion
 from tests.policy_snapshot_fakes import make_complete_prompt_bindings
 
 CALLER_ID = 42
 VISIBLE_REPOSITORY_ID = UUID("00000000-0000-4000-8000-0000000000a2")
+
+
+def _window(created: Iterable[datetime]) -> SimulationWindow:
+    times = list(created)
+    return SimulationWindow(len(times), min(times, default=None))
 
 
 class FakeRulesSimulations:
@@ -120,6 +127,15 @@ class FakeRulesSimulations:
         self, repository_id: UUID, *, now: datetime
     ) -> tuple[Decimal, Decimal] | None:
         return self.budget if repository_id in self.visible else None
+
+    async def created_since(
+        self, repository_id: UUID, since: datetime
+    ) -> tuple[SimulationWindow, SimulationWindow]:
+        recent = [(owner, item) for owner, item in self._rows.values() if item.created_at > since]
+        return (
+            _window(item.created_at for owner, item in recent if owner == self.user_id),
+            _window(item.created_at for _, item in recent if item.repository_id == repository_id),
+        )
 
     async def expire_overdue(self, *, cutoff: datetime, now: datetime) -> None:
         for simulation_id, (owner, item) in list(self._rows.items()):

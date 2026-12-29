@@ -202,6 +202,7 @@ from app.modules.reviews.application.rules_simulation import (
     GetRulesSimulation,
     RulesSimulation,
     RulesSimulationBudgetPaused,
+    RulesSimulationRateLimited,
     RulesSimulationRejected,
     RulesSimulationRequest,
 )
@@ -1390,6 +1391,7 @@ async def get_repository_rules_status(
             "description": "A simulation is active, or the daily budget is paused",
         },
         422: {"model": RulesSimulationRejectionDto, "description": "Input refused"},
+        429: {"description": "Too many simulations within an hour"},
     },
 )
 @allow_request_body(RULES_SIMULATION_BODY_BYTES)
@@ -1417,6 +1419,12 @@ async def create_rules_simulation(
     except RulesSimulationBudgetPaused:
         paused = RulesSimulationBudgetPausedDto(detail="budget_paused")
         return JSONResponse(paused.model_dump(mode="json", by_alias=True), status_code=409)
+    except RulesSimulationRateLimited as error:
+        raise HTTPException(
+            status_code=429,
+            detail="simulation_rate_limited",
+            headers={"Retry-After": str(error.retry_after)},
+        ) from error
     if item is None:
         raise HTTPException(status_code=404, detail="repository not found")
     return to_rules_simulation_dto(item)
