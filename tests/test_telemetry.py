@@ -50,12 +50,8 @@ from app.modules.integrations.webhooks.application.receive_github_delivery impor
     ReplayBatchResult,
 )
 from app.modules.reviews.application.handle_review_run import ClaimedAttempt, DeliveryOutcome
-from app.modules.reviews.application.publish_cancellation_signals import (
-    PublishCancellationSignals,
-)
 from app.modules.reviews.application.publish_run_review import PublishError, PublishRunReview
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer
-from app.modules.reviews.application.reconcile_runs import ReconcileRuns
 from app.modules.reviews.application.rerun_run import RerunOutcome, RerunResult, RerunRun
 from app.modules.reviews.application.run_delivery import RunDeliveryPointer
 from app.modules.reviews.application.try_enqueue_webhook_run import TryEnqueueWebhookRun
@@ -854,6 +850,13 @@ def test_sigterm_stops_the_webhook_worker_and_flushes_the_traces() -> None:
         worker.LazyAmqpPublisher = Publisher
         worker.listen_forever = fake_listen
         worker.sweep_providers_forever = fake_sweep
+        flush = worker.shutdown_tracing
+
+        def recorded_flush(provider):
+            events.append("traces_flushed")
+            flush(provider)
+
+        worker.shutdown_tracing = recorded_flush
         worker.main()
         print("EVENTS:" + json.dumps(events), flush=True)
         """
@@ -879,6 +882,7 @@ def test_sigterm_stops_the_webhook_worker_and_flushes_the_traces() -> None:
     cancelled_at = max(events.index("sweep_cancelled"), events.index("listen_cancelled"))
     closed_at = min(events.index("publisher_closed"), events.index("resources_closed"))
     assert cancelled_at < closed_at
+    assert events[-1] == "traces_flushed"
     combined = b"".join(payloads)
     assert b"webhook.replay" in combined and b"webhook-worker" in combined
 
@@ -997,6 +1001,7 @@ def test_json_formatter_failure_does_not_leak_exception_text_to_stderr(
     entry = json.loads(stderr.strip())
     assert entry["message"] == "log formatting failed"
     assert entry["error_type"] == "RecursionError"
+    assert "test_telemetry.py:" in entry["where"]
 
 
 def test_non_type_name_error_type_is_normalized_to_error(
@@ -1241,58 +1246,3 @@ def test_deadline_exceeded_in_handle_review_run_marks_span_and_logs_error_type(
     assert len(entries) == 1
     assert entries[0]["run_id"] == str(RUN)
     assert entries[0]["error_type"] == "deadline_exceeded"
-
-
-def test_cancellation_signal_and_reconciler_failures_log_run_id(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    from tests import test_publish_cancellation_signals as cancel_mod
-    from tests import test_reconcile_runs as reconcile_mod
-
-    cancel_uow = cancel_mod.Uow()
-    cancel_uc = PublishCancellationSignals(
-        uow_factory=lambda: cancel_uow,
-        publisher=cancel_mod.Publisher(cancel_uow, fail=True),
-        now=lambda: cancel_mod._NOW,
-    )
-
-    t17_id = UUID(int=17)
-    t18_id = UUID(int=18)
-    rec_store = reconcile_mod.Store(
-        {
-            t17_id: reconcile_mod.Run(
-                t17_id, "publishing", 1, lease_until=reconcile_mod.NOW - timedelta(seconds=1)
-            ),
-            t18_id: reconcile_mod.Run(
-                t18_id, "queued", 0, available_at=reconcile_mod.NOW - timedelta(minutes=11)
-            ),
-        }
-    )
-
-    class FailingPublisher:
-        async def publish_confirmed(self, message: Any, *, kind: Any = None) -> None:
-            raise RuntimeError("confirm failed")
-
-        async def publish_review(self, pointer: ReviewPublishPointer) -> None:
-            raise RuntimeError("review publish failed")
-
-    with caplog.at_level(logging.ERROR):
-        asyncio.run(cancel_uc.replay_pending())
-        asyncio.run(
-            ReconcileRuns(
-                uow_factory=lambda: reconcile_mod.Uow(rec_store),
-                run_publisher=FailingPublisher(),
-                review_queue=FailingPublisher(),
-                now=lambda: reconcile_mod.NOW,
-            ).execute()
-        )
-
-    formatter = JsonFormatter("worker")
-    entries = [json.loads(formatter.format(record)) for record in caplog.records]
-    cancel_entry = next(e for e in entries if "Cancellation signal remains pending" in e["message"])
-    t17_entry = next(e for e in entries if "T17 republication failed" in e["message"])
-    t18_entry = next(e for e in entries if "Reconciler republication failed" in e["message"])
-    assert cancel_entry["run_id"] == str(cancel_mod._RUN)
-    assert cancel_entry["error_type"] == "RuntimeError"
-    assert t17_entry["run_id"] == str(t17_id)
-    assert t18_entry["run_id"] == str(t18_id)

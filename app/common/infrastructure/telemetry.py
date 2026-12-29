@@ -266,6 +266,7 @@ class JsonFormatter(logging.Formatter):
                     "logger": str(record.name),
                     "message": "log formatting failed",
                     "error_type": _safe_error_type(type(exc).__name__),
+                    "where": f"{record.pathname}:{record.lineno}",
                 },
                 ensure_ascii=False,
             )
