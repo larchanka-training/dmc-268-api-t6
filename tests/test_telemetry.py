@@ -7,14 +7,19 @@ The data boundary is the one the monitoring roles keep (#186 AC4): request and r
 from __future__ import annotations
 
 import asyncio
+import gzip
+import io
 import json
 import logging
 import os
-import signal
+import subprocess
 import sys
+import textwrap
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from uuid import UUID
 
@@ -45,6 +50,7 @@ from app.modules.integrations.webhooks.application.receive_github_delivery impor
     ReplayBatchResult,
 )
 from app.modules.reviews.application.handle_review_run import ClaimedAttempt, DeliveryOutcome
+from app.modules.reviews.application.publish_run_review import PublishError, PublishRunReview
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer
 from app.modules.reviews.application.rerun_run import RerunOutcome, RerunResult, RerunRun
 from app.modules.reviews.application.run_delivery import RunDeliveryPointer
@@ -573,6 +579,19 @@ def test_the_production_exporter_drops_attributes_outside_the_allowlist(
     assert dict(span.attributes or {}) == {}
 
 
+def _assert_stack_complete(raise_it: Callable[[], None], stack: str) -> None:
+    if raise_it is _pydantic_cause:
+        assert "ValidationError" in stack
+        assert "The above exception was the direct cause of:" in stack
+    elif raise_it is _implicit_context:
+        assert "KeyError" in stack
+        assert "During handling of the above exception, another occurred:" in stack
+    elif raise_it is _task_group:
+        assert "ExceptionGroup" in stack
+        assert "+-- 1" in stack
+        assert "ValueError" in stack
+
+
 @ERRORS
 def test_an_error_on_a_span_leaves_only_its_types_and_frames(
     wired: Callable[[], list[ReadableSpan]], raise_it: Callable[[], None]
@@ -587,6 +606,7 @@ def test_an_error_on_a_span_leaves_only_its_types_and_frames(
     [event] = exported.events
     stack = str((event.attributes or {})["exception.stacktrace"])
     assert 'File "' in stack and type(error).__qualname__ in stack
+    _assert_stack_complete(raise_it, stack)
 
 
 @ERRORS
@@ -602,6 +622,7 @@ def test_an_error_in_a_json_log_line_leaves_only_its_types_and_frames(
     entry = json.loads(line)
     assert entry["error_type"] == type(error).__name__
     assert 'File "' in entry["exc_info"]
+    _assert_stack_complete(raise_it, entry["exc_info"])
 
 
 def test_a_status_description_leaves_only_as_a_type_name(
@@ -752,23 +773,118 @@ def test_a_failed_webhook_pass_is_an_error_span_without_its_message(
     assert (replay.name, purge.name) == ("webhook.replay", "webhook.purge")
 
 
-def test_sigterm_stops_the_webhook_worker_and_flushes_the_traces(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[str] = []
+def test_sigterm_stops_the_webhook_worker_and_flushes_the_traces() -> None:
+    payloads: list[bytes] = []
 
-    async def forever() -> None:
-        os.kill(os.getpid(), signal.SIGTERM)
-        await asyncio.Event().wait()
+    class Collector(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            if self.path == "/v1/traces":
+                payloads.append(raw)
+            self.send_response(200)
+            self.end_headers()
 
-    monkeypatch.setattr(webhook_worker, "configure_logging", lambda _: None)
-    monkeypatch.setattr(webhook_worker, "configure_tracing", lambda _: "provider")
-    monkeypatch.setattr(webhook_worker, "shutdown_tracing", calls.append)
-    monkeypatch.setattr(webhook_worker, "run_forever", forever)
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
 
-    webhook_worker.main()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GITHUB_", "GITLAB_", "BITBUCKET_"))
+        and key not in ("REDIS_URL", "WORKER_HEARTBEAT_FILE")
+    }
+    env.update(
+        {
+            "DATABASE_URL": "postgresql+psycopg://app:app@127.0.0.1:5432/app",
+            "RABBITMQ_URL": "amqp://app:app@127.0.0.1:5672/",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{port}",
+        }
+    )
+    program = textwrap.dedent(
+        """
+        import asyncio
+        import json
+        import os
+        import signal
+        import app.webhook_worker as worker
+        from app.common.infrastructure.telemetry import PROVIDER, job_span
 
-    assert calls == ["provider"]
+        events = []
+
+        class Resources:
+            async def aclose(self):
+                events.append("resources_closed")
+
+        class Publisher:
+            def __init__(self, url):
+                pass
+            async def aclose(self):
+                events.append("publisher_closed")
+
+        async def fake_listen(database_url, wake):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                events.append("listen_cancelled")
+                raise
+
+        async def fake_sweep(providers, wake, **kwargs):
+            with job_span("webhook.replay", {PROVIDER: "github"}):
+                pass
+            await asyncio.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                events.append("sweep_cancelled")
+                raise
+
+        worker.ReviewsApiResources.from_database_url = classmethod(lambda cls, url: Resources())
+        worker.LazyAmqpPublisher = Publisher
+        worker.listen_forever = fake_listen
+        worker.sweep_providers_forever = fake_sweep
+        flush = worker.shutdown_tracing
+
+        def recorded_flush(provider):
+            events.append("traces_flushed")
+            flush(provider)
+
+        worker.shutdown_tracing = recorded_flush
+        worker.main()
+        print("EVENTS:" + json.dumps(events), flush=True)
+        """
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", program],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    event_line = next(line for line in result.stdout.splitlines() if line.startswith("EVENTS:"))
+    events = json.loads(event_line.removeprefix("EVENTS:"))
+    assert "sweep_cancelled" in events and "listen_cancelled" in events
+    assert "publisher_closed" in events and "resources_closed" in events
+    cancelled_at = max(events.index("sweep_cancelled"), events.index("listen_cancelled"))
+    closed_at = min(events.index("publisher_closed"), events.index("resources_closed"))
+    assert cancelled_at < closed_at
+    assert events[-1] == "traces_flushed"
+    combined = b"".join(payloads)
+    assert b"webhook.replay" in combined and b"webhook-worker" in combined
 
 
 # --- run_id of the real call sites outside a delivery ------------------------------------------
@@ -820,19 +936,313 @@ def test_a_webhook_run_whose_publication_failed_logs_its_run_id(
     assert entry["run_id"] == str(trigger._RUN)
 
 
-def test_a_failing_span_error_handler_never_breaks_the_logging_call(
+def _capture_configured_logging(monkeypatch: pytest.MonkeyPatch) -> Iterator[io.StringIO]:
+    root = logging.getLogger()
+    before = list(root.handlers)
+    buffer = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", buffer)
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+    configure_logging("worker")
+    try:
+        yield buffer
+    finally:
+        for handler in list(root.handlers):
+            if handler not in before:
+                root.removeHandler(handler)
+
+
+def test_span_error_handler_failure_does_not_leak_exception_text_to_stderr(
     spans: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(span: object, error: BaseException) -> None:
-        raise RecursionError("too deep")
+        raise RuntimeError(f"tracker broke on {SECRET}")
 
     monkeypatch.setattr(telemetry, "mark_error", broken)
-    monkeypatch.setattr(logging, "raiseExceptions", False)
-    handler = telemetry.SpanErrorHandler()
-    with telemetry.tracer().start_as_current_span("review.run"):
+    buffer_cm = _capture_configured_logging(monkeypatch)
+    buffer = next(buffer_cm)
+    try:
+        with telemetry.tracer().start_as_current_span("review.run"):
+            try:
+                _pydantic_cause()
+            except ValueError:
+                logging.getLogger("app.test").exception("Run failed")
+    finally:
+        next(buffer_cm, None)
+
+    stderr = buffer.getvalue()
+    assert SECRET not in stderr
+    assert "input_value" not in stderr
+    assert "--- Logging error ---" not in stderr
+    entries = [json.loads(line) for line in stderr.splitlines() if line.strip()]
+    assert any(entry["message"] == "Run failed" for entry in entries)
+
+
+def test_json_formatter_failure_does_not_leak_exception_text_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(error: BaseException) -> str:
+        raise RecursionError(f"too deep on {SECRET}")
+
+    monkeypatch.setattr(telemetry, "safe_stack", broken)
+    buffer_cm = _capture_configured_logging(monkeypatch)
+    buffer = next(buffer_cm)
+    try:
         try:
-            raise ValueError("boom")
+            _pydantic_cause()
         except ValueError:
-            record = _record("failed")
-            record.exc_info = sys.exc_info()
-            handler.handle(record)
+            logging.getLogger("app.test").exception("Run failed")
+    finally:
+        next(buffer_cm, None)
+
+    stderr = buffer.getvalue()
+    assert SECRET not in stderr
+    assert "input_value" not in stderr
+    assert "--- Logging error ---" not in stderr
+    entry = json.loads(stderr.strip())
+    assert entry["message"] == "log formatting failed"
+    assert entry["error_type"] == "RecursionError"
+    assert "test_telemetry.py:" in entry["where"]
+
+
+def test_non_type_name_error_type_is_normalized_to_error(
+    wired: Callable[[], list[ReadableSpan]], span_errors: None
+) -> None:
+    bad = f"bad: {SECRET}"
+    log = logging.getLogger("app.test")
+    with telemetry.tracer().start_as_current_span("direct") as span:
+        span.set_attribute("error.type", bad)
+    record_step_span(
+        run_id=RUN,
+        tool="llm.call",
+        index=0,
+        attempt=1,
+        error_type=bad,
+        started_at=STARTED,
+        duration_ms=10,
+    )
+    record_step_span(
+        run_id=RUN,
+        tool="github.publish_review",
+        index=1,
+        attempt=1,
+        error_type="http_502",
+        started_at=STARTED,
+        duration_ms=10,
+    )
+    with telemetry.tracer().start_as_current_span("from_log"):
+        log.error("failed", extra={"error_type": bad})
+    with telemetry.tracer().start_as_current_span("from_log_ok"):
+        log.error("deadline", extra={"error_type": "deadline_exceeded"})
+
+    direct, step_bad, step_ok, log_bad, log_ok = wired()
+    assert (direct.attributes or {})["error.type"] == "error"
+    assert (step_bad.attributes or {})["error.type"] == "error"
+    assert step_bad.status.description == "error"
+    assert (step_ok.attributes or {})["error.type"] == "http_502"
+    assert (log_bad.attributes or {})["error.type"] == "error"
+    assert log_bad.status.description == "error"
+    assert (log_ok.attributes or {})["error.type"] == "deadline_exceeded"
+    for exported in (direct, step_bad, log_bad):
+        assert SECRET not in _texts(exported)
+
+    formatter = JsonFormatter("worker")
+    bad_line = formatter.format(_record("failed", error_type=bad))
+    assert json.loads(bad_line)["error_type"] == "error"
+    assert SECRET not in bad_line
+    ok_line = formatter.format(_record("failed", error_type="http_502"))
+    assert json.loads(ok_line)["error_type"] == "http_502"
+
+
+@pytest.mark.parametrize(
+    ("http_status", "expected_error_type"),
+    [(403, "http_403"), (None, "error")],
+)
+def test_failed_publication_records_http_status_as_step_error_type(
+    spans: InMemorySpanExporter, http_status: int | None, expected_error_type: str
+) -> None:
+    from tests import publish_run_review_fakes as pub
+
+    class RecordingTrace:
+        async def record(
+            self,
+            run_id: UUID,
+            tool: str,
+            request: dict[str, Any],
+            response: Any,
+            started_at: datetime,
+            duration_ms: int,
+        ) -> None:
+            await insert_run_action(
+                cast(Any, FakeSession()),
+                run_id=run_id,
+                tool=tool,
+                request=request,
+                response=response,
+                started_at=started_at,
+                duration_ms=duration_ms,
+            )
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    store = pub.Store(pub.context())
+    reviews = pub.Reviews([PublishError("forbidden", f"denied: {SECRET}", http_status=http_status)])
+    asyncio.run(
+        PublishRunReview(
+            uow_factory=lambda: pub.Uow(store),
+            reviews=reviews,
+            check_runs=pub.CheckRuns(),
+            trace=RecordingTrace(),
+            sleep=no_sleep,
+            now=lambda: pub.NOW,
+        ).execute(pub.POINTER)
+    )
+
+    [exported] = spans.get_finished_spans()
+    assert exported.name == "github.publish_review"
+    assert exported.status.status_code is StatusCode.ERROR
+    assert (exported.attributes or {})["error.type"] == expected_error_type
+    assert SECRET not in _texts(exported)
+
+
+def test_consume_span_filters_non_string_carrier_entries(spans: InMemorySpanExporter) -> None:
+    with telemetry.consume_span("review.run", {"traceparent": 123, "x-bytes": b"raw"}, RUN):
+        pass
+
+    exchange = Exchange()
+    publisher = amqp.AmqpQueuePublisher(
+        cast(AbstractExchange, exchange), cast(AbstractExchange, exchange)
+    )
+    asyncio.run(publisher.publish_confirmed(pending()))
+    valid_tp = str((exchange.published[0].headers or {})["traceparent"])
+    with telemetry.consume_span(
+        "review.run", {"traceparent": valid_tp, "x-int": 42, "x-bytes": b"raw"}, RUN
+    ):
+        pass
+
+    _, produced, continued = spans.get_finished_spans()
+    assert continued.context.trace_id == produced.context.trace_id
+    assert continued.parent is not None and continued.parent.span_id == produced.context.span_id
+
+
+def test_redact_strips_span_links(wired: Callable[[], list[ReadableSpan]]) -> None:
+    with telemetry.tracer().start_as_current_span("parent") as parent:
+        parent_ctx = parent.get_span_context()
+    link = trace.Link(parent_ctx, attributes={"request": SECRET})
+    with telemetry.tracer().start_as_current_span("child", links=[link]):
+        pass
+
+    _, child = wired()
+    assert child.links == ()
+    assert SECRET not in _texts(child)
+
+
+def test_publish_retry_creates_producer_span_with_traceparent(
+    spans: InMemorySpanExporter,
+) -> None:
+    exchange = Exchange()
+    publisher = amqp.AmqpQueuePublisher(
+        cast(AbstractExchange, exchange), cast(AbstractExchange, exchange)
+    )
+    asyncio.run(publisher.publish_retry(pending(), "30s"))
+
+    expected_queue = amqp.retry_queue("30s", "fast")
+    [message] = exchange.published
+    assert message.headers is not None
+    assert str(message.headers["traceparent"]).startswith("00-")
+    [exported] = spans.get_finished_spans()
+    assert exported.name == f"{expected_queue} publish"
+    assert exported.kind is SpanKind.PRODUCER
+    assert (exported.attributes or {})["run_id"] == str(RUN)
+    assert (exported.attributes or {})["messaging.destination.name"] == expected_queue
+
+
+def test_revive_and_refresh_rules_passes_record_spans(spans: InMemorySpanExporter) -> None:
+    class OkReviver:
+        async def execute(self) -> int:
+            return 2
+
+    class FailReviver:
+        async def execute(self) -> int:
+            raise RuntimeError(SECRET)
+
+    class OkRefresher:
+        async def execute(self) -> int:
+            return 1
+
+    class FailRefresher:
+        async def execute(self) -> int:
+            raise RuntimeError(SECRET)
+
+    assert asyncio.run(webhook_worker.revive_once(cast(Any, OkReviver()))) == 2
+    assert asyncio.run(webhook_worker.revive_once(cast(Any, FailReviver()))) == 0
+    assert asyncio.run(webhook_worker.refresh_rules_once(cast(Any, OkRefresher()))) == 1
+    assert asyncio.run(webhook_worker.refresh_rules_once(cast(Any, FailRefresher()))) == 0
+
+    revive_ok, revive_err, rules_ok, rules_err = spans.get_finished_spans()
+    assert revive_ok.name == "webhook.revive"
+    assert (revive_ok.attributes or {})["dmc.provider"] == "github"
+    assert revive_ok.status.status_code is StatusCode.UNSET
+    assert revive_err.name == "webhook.revive"
+    assert (revive_err.attributes or {})["dmc.provider"] == "github"
+    assert revive_err.status.status_code is StatusCode.ERROR
+    assert (revive_err.attributes or {})["error.type"] == "RuntimeError"
+    assert rules_ok.name == "rules.refresh"
+    assert "dmc.provider" not in (rules_ok.attributes or {})
+    assert rules_ok.status.status_code is StatusCode.UNSET
+    assert rules_err.name == "rules.refresh"
+    assert "dmc.provider" not in (rules_err.attributes or {})
+    assert rules_err.status.status_code is StatusCode.ERROR
+    assert (rules_err.attributes or {})["error.type"] == "RuntimeError"
+    assert SECRET not in _texts(revive_err) + _texts(rules_err)
+
+
+def test_job_span_marks_an_escaping_error(spans: InMemorySpanExporter) -> None:
+    with (
+        pytest.raises(RuntimeError),
+        telemetry.job_span("webhook.replay", {"dmc.provider": "github"}),
+    ):
+        raise RuntimeError(SECRET)
+
+    [exported] = spans.get_finished_spans()
+    assert exported.status.status_code is StatusCode.ERROR
+    assert (exported.attributes or {})["error.type"] == "RuntimeError"
+    assert [event.name for event in exported.events] == ["exception"]
+    assert (exported.events[0].attributes or {})["exception.type"] == "RuntimeError"
+    assert SECRET not in _texts(exported)
+
+
+def test_deadline_exceeded_in_handle_review_run_marks_span_and_logs_error_type(
+    spans: InMemorySpanExporter, span_errors: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tests.review_run_worker_fakes import Clock
+
+    async def hanging(claimed: ClaimedAttempt) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    async def deliver() -> None:
+        with telemetry.consume_span("review.run", {}, RUN):
+            await handler(
+                FakeRun(),
+                hanging,
+                clock=Clock(step=timedelta(seconds=90)),
+                heartbeat=timedelta(milliseconds=5),
+            ).execute(RUN)
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(deliver())
+
+    [exported] = spans.get_finished_spans()
+    assert exported.status.status_code is StatusCode.ERROR
+    assert (exported.attributes or {})["error.type"] == "deadline_exceeded"
+    assert exported.status.description == "deadline_exceeded"
+    formatter = JsonFormatter("worker")
+    entries = [
+        json.loads(formatter.format(record))
+        for record in caplog.records
+        if "attempt failed" in record.getMessage()
+    ]
+    assert len(entries) == 1
+    assert entries[0]["run_id"] == str(RUN)
+    assert entries[0]["error_type"] == "deadline_exceeded"

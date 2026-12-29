@@ -290,6 +290,15 @@ def test_worker_stop_grace_exceeds_the_application_shutdown_deadline(compose_pat
     assert '    command: ["python", "-m", "app.worker"]' in worker
 
 
+def test_webhook_worker_staging_stop_grace_allows_span_flush() -> None:
+    compose = _read("deploy/compose/staging.yml")
+    match = re.search(r"(?ms)^  webhook-worker:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", compose)
+    assert match is not None
+    webhook_worker = match.group(1)
+    assert re.search(r"^    stop_grace_period: 20s$", webhook_worker, re.MULTILINE)
+    assert '    command: ["python", "-m", "app.webhook_worker"]' in webhook_worker
+
+
 # The probe runs as root with HOME=/var/lib/rabbitmq. On a fresh volume a bare ping can create a
 # root-only .erlang.cookie before the server reads it; the server (uid 100) then exits 1 (eacces).
 RABBITMQ_PROBE = "test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q ping"

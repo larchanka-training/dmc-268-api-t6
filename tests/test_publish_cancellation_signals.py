@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Self, cast
 from uuid import UUID
+
+import pytest
 
 from app.modules.reviews.application.publish_cancellation_signals import (
     PublishCancellationSignals,
@@ -190,3 +193,15 @@ def test_cancellation_replay_failure_does_not_block_ordinary_publication() -> No
 
     assert asyncio.run(trigger.replay_pending_publications()) == 1
     assert publisher.calls == [(_message(), RunPublicationKind.QUEUED)]
+
+
+def test_failed_cancellation_replay_logs_the_run_id(caplog: pytest.LogCaptureFixture) -> None:
+    uow = Uow()
+    use_case = PublishCancellationSignals(
+        uow_factory=lambda: uow, publisher=Publisher(uow), now=lambda: _NOW
+    )
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(use_case.replay_pending())
+
+    assert [record.__dict__["run_id"] for record in caplog.records] == [str(_RUN)]

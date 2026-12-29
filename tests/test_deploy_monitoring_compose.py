@@ -273,6 +273,13 @@ def test_push_image_waits_for_the_monitoring_validation() -> None:
     assert "- monitoring-validate" in _job("push-image")
 
 
+def test_validate_monitoring_checks_tempo_config() -> None:
+    script = _read(REPO_ROOT / "scripts/validate_monitoring.sh")
+
+    assert 'tempo_image="$(image_of compose.yml grafana/tempo)"' in script
+    assert "-config.file=/etc/tempo/tempo.yml -config.verify=true" in script
+
+
 def test_monitoring_deploys_after_the_application_and_never_gates_it() -> None:
     job = _job("deploy-monitoring")
 

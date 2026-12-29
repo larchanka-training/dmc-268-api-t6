@@ -21,6 +21,7 @@ image_of() {
 prometheus_image="$(image_of compose.yml prom/prometheus)"
 alertmanager_image="$(image_of compose.yml prom/alertmanager)"
 blackbox_image="$(image_of compose.yml prom/blackbox-exporter)"
+tempo_image="$(image_of compose.yml grafana/tempo)"
 relay_image="$(image_of compose.prod.yml nginx)"
 
 tmp="$(mktemp -d)"
@@ -60,6 +61,10 @@ docker run --rm --entrypoint amtool -v "${PWD}/${MONITORING}/alertmanager/templa
 echo "== blackbox config check"
 docker run --rm -v "${PWD}/${MONITORING}/blackbox:/etc/blackbox_exporter:ro" "${blackbox_image}" \
   --config.file=/etc/blackbox_exporter/blackbox.yml --config.check
+
+echo "== tempo config check"
+docker run --rm -v "${PWD}/${MONITORING}/tempo:/etc/tempo:ro" "${tempo_image}" \
+  -config.file=/etc/tempo/tempo.yml -config.verify=true
 
 echo "== docker compose config (edge and ports, with the off-host copy)"
 for mode in edge ports; do

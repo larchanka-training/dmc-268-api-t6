@@ -86,6 +86,15 @@ ALLOWED_EVENT_ATTRIBUTES = frozenset({"exception.type", "exception.stacktrace"})
 _SAFE_STACK = "dmc.stack.safe"
 # A status description leaves only as a type name (``ValueError``, ``dead_letter``).
 _TYPE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,99}")
+_FALLBACK_ERROR_TYPE = "error"
+
+
+def _safe_error_type(value: Any) -> str:
+    """Return ``value`` if it matches ``_TYPE_NAME``, else ``"error"``."""
+    if isinstance(value, str) and _TYPE_NAME.fullmatch(value):
+        return value
+    return _FALLBACK_ERROR_TYPE
+
 
 _run_id: ContextVar[str | None] = ContextVar("run_id", default=None)
 
@@ -246,6 +255,23 @@ class JsonFormatter(logging.Formatter):
             _LOGGER.warning("Skipping malformed JSON while collecting secret env var %s", env_name)
 
     def format(self, record: logging.LogRecord) -> str:
+        try:
+            return self._format_entry(record)
+        except Exception as exc:
+            return json.dumps(
+                {
+                    "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                    "level": str(record.levelname),
+                    "service": self._service,
+                    "logger": str(record.name),
+                    "message": "log formatting failed",
+                    "error_type": _safe_error_type(type(exc).__name__),
+                    "where": f"{record.pathname}:{record.lineno}",
+                },
+                ensure_ascii=False,
+            )
+
+    def _format_entry(self, record: logging.LogRecord) -> str:
         message = _scrub_text(record.getMessage(), self._secrets)
         entry: dict[str, Any] = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
@@ -264,10 +290,10 @@ class JsonFormatter(logging.Formatter):
             entry["trace_id"] = format(context.trace_id, "032x")
             entry["span_id"] = format(context.span_id, "016x")
         if record.exc_info and record.exc_info[1] is not None:
-            entry["error_type"] = type(record.exc_info[1]).__name__
+            entry["error_type"] = _safe_error_type(type(record.exc_info[1]).__name__)
             entry["exc_info"] = safe_stack(record.exc_info[1])
         elif isinstance(record.__dict__.get("error_type"), str):
-            entry["error_type"] = record.__dict__["error_type"]
+            entry["error_type"] = _safe_error_type(record.__dict__["error_type"])
         return json.dumps(entry, ensure_ascii=False, default=str)
 
 
@@ -293,10 +319,13 @@ class SpanErrorHandler(logging.Handler):
                 return
             error_type = record.__dict__.get("error_type")
             if isinstance(error_type, str):
-                span.set_attribute(ERROR_TYPE, error_type)
-                span.set_status(Status(StatusCode.ERROR, error_type))
+                safe_type = _safe_error_type(error_type)
+                span.set_attribute(ERROR_TYPE, safe_type)
+                span.set_status(Status(StatusCode.ERROR, safe_type))
         except Exception:
-            self.handleError(record)
+            # Never call handleError: with logging.raiseExceptions=True it dumps the full
+            # traceback (including __context__ of the logged exception) to stderr.
+            return
 
 
 _HANDLER_NAME = "dmc-json"
@@ -382,6 +411,9 @@ def _allowed(
         if key not in allowed:
             continue
         if key == "exception.stacktrace" and attributes.get(_SAFE_STACK) is not True:
+            continue
+        if key == ERROR_TYPE:
+            kept[key] = _safe_error_type(value)
             continue
         kept[key] = value
     return kept
@@ -478,8 +510,9 @@ def mark_error(span: Span, error: BaseException) -> None:
             _SAFE_STACK: True,
         },
     )
-    span.set_attribute(ERROR_TYPE, type(error).__name__)
-    span.set_status(Status(StatusCode.ERROR, type(error).__name__))
+    error_name = _safe_error_type(type(error).__name__)
+    span.set_attribute(ERROR_TYPE, error_name)
+    span.set_status(Status(StatusCode.ERROR, error_name))
 
 
 def _ns(moment: datetime) -> int:
@@ -513,8 +546,9 @@ def record_step_span(
         },
     )
     if error_type is not None:
-        span.set_attribute(ERROR_TYPE, error_type)
-        span.set_status(Status(StatusCode.ERROR, error_type))
+        safe_type = _safe_error_type(error_type)
+        span.set_attribute(ERROR_TYPE, safe_type)
+        span.set_status(Status(StatusCode.ERROR, safe_type))
     span.end(end_time=_ns(started_at + timedelta(milliseconds=duration_ms)))
 
 

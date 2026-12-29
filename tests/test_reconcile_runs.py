@@ -272,3 +272,38 @@ def test_long_retry_after_wait_is_republished_after_available_at_and_the_grace(
     )
 
     assert publisher.runs == republished
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        Run(UUID(int=17), "publishing", 1, lease_until=NOW - timedelta(seconds=1)),
+        Run(UUID(int=18), "queued", 0, available_at=NOW - timedelta(minutes=11)),
+    ],
+    ids=["T17", "T18"],
+)
+def test_failed_republication_logs_the_run_id(run: Run, caplog: pytest.LogCaptureFixture) -> None:
+    class FailingPublisher(Publisher):
+        async def publish_confirmed(
+            self,
+            message: PendingRunMessage,
+            *,
+            kind: RunPublicationKind = RunPublicationKind.QUEUED,
+        ) -> None:
+            raise RuntimeError("broker down")
+
+        async def publish_review(self, pointer: ReviewPublishPointer) -> None:
+            raise RuntimeError("broker down")
+
+    publisher = FailingPublisher()
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(
+            ReconcileRuns(
+                uow_factory=lambda: Uow(Store({run.id: run})),
+                run_publisher=publisher,
+                review_queue=publisher,
+                now=lambda: NOW,
+            ).execute()
+        )
+
+    assert [record.__dict__["run_id"] for record in caplog.records] == [str(run.id)]
