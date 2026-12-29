@@ -97,6 +97,13 @@ HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 # has no backtick; a closer is the same character, at least as long, and bare.
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+# Lines that end a paragraph for mid-line HTML comments (matching GitHub's CommonMark
+# renderer): ATX headings, blockquotes, another comment opener, thematic breaks /
+# setext underlines, or list items.
+PARAGRAPH_END = re.compile(
+    r" {0,3}(?:#{1,6}(?:[ \t]|$)|>|<!--|([-*_])(?:[ \t]*\1){2,}[ \t]*$|=+[ \t]*$)"
+    r"|[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)"
+)
 CHECKBOX = re.compile(r"^\s*[-*+] \[([ xX])\](.*)$")
 SECTIONS = {"acceptance criteria": "ac", "dod checklist": "dod"}
 
@@ -375,11 +382,123 @@ def build_closing(timeline: list[dict[str, Any]], state: str) -> dict[str, Any]:
 
 
 # ─── markdown scanning ──────────────────────────────────────────────────────
+def _inline_code_interiors(line: str) -> list[tuple[int, int]]:
+    """Half-open interiors of CommonMark code spans that close on `line`."""
+    interiors: list[tuple[int, int]] = []
+    index = 0
+    limit = len(line)
+    while index < limit:
+        if line[index] != "`":
+            index += 1
+            continue
+        opener = index
+        while index < limit and line[index] == "`":
+            index += 1
+        size = index - opener
+        scan = index
+        while scan < limit:
+            if line[scan] != "`":
+                scan += 1
+                continue
+            closer = scan
+            while scan < limit and line[scan] == "`":
+                scan += 1
+            if scan - closer == size:
+                interiors.append((index, closer))
+                index = scan
+                break
+    return interiors
+
+
+def _closes_in_paragraph(rest: str, raw_lines: list[str], next_row: int) -> bool:
+    """True when `-->` appears in `rest` or a later line before a blank line or block start."""
+    if "-->" in rest:
+        return True
+    for line in raw_lines[next_row:]:
+        if not line.strip() or PARAGRAPH_END.match(line) or _is_fence_open(line) is not None:
+            return False
+        if "-->" in line:
+            return True
+    return False
+
+
+def _html_comment_open(
+    line: str, raw_lines: list[str], next_row: int, *, at_line_start: bool
+) -> int:
+    """Index of the first `<!--` on `line` that opens a GitHub HTML comment, or -1.
+
+    Matches GitHub (CommonMark): never inside a same-line inline code span; at the start
+    of a line (up to 3 spaces) opens until `-->` or EOF; in the middle of a line opens
+    only if `-->` appears within the same paragraph.
+    """
+    interiors = _inline_code_interiors(line)
+    start = 0
+    while True:
+        found = line.find("<!--", start)
+        if found < 0:
+            return -1
+        if any(left <= found < right for left, right in interiors):
+            start = found + 4
+            continue
+        is_block_start = at_line_start and found <= 3 and line[:found] == " " * found
+        if is_block_start or _closes_in_paragraph(line[found + 2 :], raw_lines, next_row):
+            return found
+        return -1
+
+
+def _strip_comments_from_line(
+    raw: str, raw_lines: list[str], next_row: int, in_comment: bool
+) -> tuple[str, bool]:
+    line = raw
+    kept: list[str] = []
+    at_line_start = not in_comment
+    while line:
+        if in_comment:
+            end = line.find("-->")
+            if end < 0:
+                line = ""
+            else:
+                in_comment, line, at_line_start = False, line[end + 3 :], False
+        else:
+            start = _html_comment_open(line, raw_lines, next_row, at_line_start=at_line_start)
+            if start < 0:
+                kept.append(line)
+                line = ""
+            else:
+                kept.append(line[:start])
+                in_comment, line, at_line_start = True, line[start + 2 :], False
+    return "".join(kept), in_comment
+
+
+def _is_fence_open(line: str) -> str | None:
+    opener = FENCE_OPEN.match(line)
+    if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+        return opener.group(1)
+    return None
+
+
+def _is_fence_close(raw: str, fence: str) -> bool:
+    closer = FENCE_CLOSE.match(raw)
+    return bool(closer and closer.group(1)[0] == fence[0] and len(closer.group(1)) >= len(fence))
+
+
+def _line_has_hidden_checkbox(raw: str, visible: str) -> bool:
+    if visible == raw or CHECKBOX.match(visible):
+        return False
+    if CHECKBOX.match(raw):
+        return True
+    stripped = raw.lstrip()
+    return stripped.startswith("<!--") and bool(CHECKBOX.match(stripped[4:]))
+
+
 def visible_lines(text: str, *, skip_quotes: bool) -> Iterator[str]:
     """The lines of `text` that render as prose: outside fenced code and HTML
     comments (single- and multi-line; the text around a comment stays) and, when
-    `skip_quotes`, outside blockquotes. Shared by the checkbox scan and the
-    `Refs` search so that both see the same text."""
+    `skip_quotes`, outside blockquotes. A `<!--` inside a CommonMark inline code
+    span that opens and closes on the same line does not start a comment; a
+    line-start `<!--` (up to 3 spaces) runs until `-->` or EOF, while a mid-line
+    `<!--` opens a comment only when `-->` closes it within the same paragraph.
+    Shared by the checkbox scan and the `Refs` search so that both see the same text."""
     for _, line in visible_indexed(text, skip_quotes=skip_quotes):
         yield line
 
@@ -387,41 +506,46 @@ def visible_lines(text: str, *, skip_quotes: bool) -> Iterator[str]:
 def visible_indexed(text: str, *, skip_quotes: bool) -> Iterator[tuple[int, str]]:
     """`visible_lines` with the index of each line's raw line in `text.splitlines()`,
     for a caller that rewrites the raw line."""
+    raw_lines = text.splitlines()
     fence: str | None = None  # the opening run of the open fenced block
     in_comment = False
-    for index, raw in enumerate(text.splitlines()):
+    for index, raw in enumerate(raw_lines):
         if fence is not None:
-            closer = FENCE_CLOSE.match(raw)
-            if closer and closer.group(1)[0] == fence[0] and len(closer.group(1)) >= len(fence):
+            if _is_fence_close(raw, fence):
                 fence = None
             continue
-        line = raw
-        kept: list[str] = []
-        while line:
-            if in_comment:
-                end = line.find("-->")
-                if end < 0:
-                    line = ""
-                else:
-                    in_comment, line = False, line[end + 3 :]
-            else:
-                start = line.find("<!--")
-                if start < 0:
-                    kept.append(line)
-                    line = ""
-                else:
-                    kept.append(line[:start])
-                    in_comment, line = True, line[start + 4 :]
-        line = "".join(kept)
+        line, in_comment = _strip_comments_from_line(raw, raw_lines, index + 1, in_comment)
         if line != raw and not line.strip():
             continue  # nothing but comment on this line
-        opener = FENCE_OPEN.match(line)
-        if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
-            fence = opener.group(1)
+        opened = _is_fence_open(line)
+        if opened is not None:
+            fence = opened
             continue
         if skip_quotes and line.lstrip().startswith(">"):
             continue
         yield index, line
+
+
+def hidden_checkbox_lines(body: str) -> list[int]:
+    """1-based raw line numbers of checkbox lines outside fenced code hidden by HTML comments."""
+    raw_lines = body.splitlines()
+    fence: str | None = None
+    in_comment = False
+    hidden: list[int] = []
+    for index, raw in enumerate(raw_lines):
+        if fence is not None:
+            if _is_fence_close(raw, fence):
+                fence = None
+            continue
+        line, in_comment = _strip_comments_from_line(raw, raw_lines, index + 1, in_comment)
+        if _line_has_hidden_checkbox(raw, line):
+            hidden.append(index + 1)
+        if line != raw and not line.strip():
+            continue
+        opened = _is_fence_open(line)
+        if opened is not None:
+            fence = opened
+    return hidden
 
 
 def scan_checkboxes(body: str) -> Iterator[tuple[int, str | None, bool, str]]:

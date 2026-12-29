@@ -525,10 +525,141 @@ def test_inline_code_comment_opener_does_not_hide_the_rest_of_the_body() -> None
     hidden = "<!--\nRefs #4\n-->\nRefs #5\n"
     assert pf.refs_of("", hidden, "o/r") == {("o/r", 5)}
     assert pf.refs_of("", "<!-- Refs #6 -->\n", "o/r") == set()
-    # No closer on this line: the backtick run is text, so the comment still opens.
-    unclosed = "a `<!--\nRefs #7\n"
-    assert list(pf.visible_lines(unclosed, skip_quotes=False)) == ["a `"]
-    assert pf.refs_of("", unclosed, "o/r") == set()
+    # Mid-line opener without a closer in the same paragraph is ordinary text (ui#384).
+    mid_unclosed = "a `<!--\nRefs #7\n"
+    assert list(pf.visible_lines(mid_unclosed, skip_quotes=False)) == ["a `<!--", "Refs #7"]
+    assert pf.refs_of("", mid_unclosed, "o/r") == {("o/r", 7)}
+    # Mid-line opener closing in the same paragraph still hides lines.
+    mid_closed = "a `<!--\nRefs #7\n-->\nRefs #8\n"
+    assert pf.refs_of("", mid_closed, "o/r") == {("o/r", 8)}
+    # Mid-line opener separated from closer by a blank line does not hide lines.
+    cross_para = "a <!--\n\nRefs #9\n-->\n"
+    assert pf.refs_of("", cross_para, "o/r") == {("o/r", 9)}
+    # Line-start opener (0-3 leading spaces) hides until close or EOF.
+    unclosed_block = "<!--\nRefs #10\n"
+    assert pf.refs_of("", unclosed_block, "o/r") == set()
+    indented_block = "   <!--\n\nRefs #11\n"
+    assert pf.refs_of("", indented_block, "o/r") == set()
+
+
+def test_original_ui_342_body_keeps_acceptance_criteria_section() -> None:
+    body = (
+        "**Environment:** `.agents/skills/implement-issue/scripts/preflight.py` "
+        "(`visible_lines`, SYNC с `dmc-268-api-t6`) на `main` `1027f205`; через него тело PR "
+        "читают `implement-issue` и `pr-review` (`pr_context.py`).\n"
+        "\n"
+        "## Steps to reproduce\n"
+        "\n"
+        "1. Взять тело PR, где в прозе есть inline-код `` `<!--` ``, а ниже строка `Refs #N` "
+        "(так в #337: строка 7 тела, `Refs #336` в `## Why` и `## Refs`).\n"
+        "2. Запустить `python3 .agents/skills/pr-review/scripts/pr_context.py ui#337`.\n"
+        '3. Короче: `python3 -c "import sys; sys.path.insert(0, '
+        "'.agents/skills/implement-issue/scripts'); import preflight as p; "
+        "print(p.refs_of('', 'a \\`<!--\\` b\\nRefs #1', 'o/r'))\"`.\n"
+        "\n"
+        "**Expected:** `<!--` внутри code span не открывает HTML-комментарий, как и в рендере "
+        "GitHub: `refs_of` возвращает `{('o/r', 1)}`, а `pr_context.py ui#337` даёт `go` с "
+        "Part 1 of #336.\n"
+        "\n"
+        "**Actual:** `refs_of` возвращает `set()`, `pr_context.py ui#337` останавливается с "
+        "«has no `Refs` line naming an issue», хотя на GitHub `Refs #336` виден. Остаток тела "
+        "после `` `<!--` `` пропадает для всех сканов поверх `visible_lines`: Refs, части, "
+        "Kickoff.\n"
+        "\n"
+        "**Severity:** Medium\n"
+        "\n"
+        "## Acceptance Criteria\n"
+        "\n"
+        "- [ ] `visible_lines` не считает `<!--` внутри inline code span (обратные кавычки любой "
+        "длины, CommonMark) началом HTML-комментария: `` `<!--` `` в теле больше не прячет "
+        "следующие строки.\n"
+        "- [ ] Регрессионный тест: тело с `` `<!--` `` и `Refs #N` ниже → `refs_of` находит `#N`; "
+        "тело с настоящим `<!-- … -->` вокруг `Refs` по-прежнему его не находит. Golden examples "
+        "`pr-review` и `implement-issue` проходят байт-в-байт.\n"
+        "- [ ] SYNC-копия в `dmc-268-api-t6` получила ту же правку, `diff -r` скиллов между "
+        "репозиториями чистый.\n"
+        "\n"
+        "## Dependencies\n"
+        "\n"
+        "**Связано, не блокирует:**\n"
+        "\n"
+        "- #337 — тот же класс бага в `.github/scripts/check_pr_hygiene.py:88` (ревью r5 22.11): "
+        "решать там отдельно\n"
+        "\n"
+        "## DoD Checklist\n"
+        "\n"
+        "- [ ] Gates green (AGENTS.md → Commands)\n"
+        "- [ ] Docs updated\n"
+        "- [ ] PR approved, all review threads resolved\n"
+        "- [ ] Issue status updated on board 12\n"
+        "\n"
+        "## References\n"
+        "\n"
+        "- #337 — PR, на котором воспроизведён ложный stop `pr-review` (22.11)\n"
+        "\n"
+        "## Kickoff — с чего начать\n"
+        "\n"
+        "**Репозиторий:** larchanka-training/dmc-268-ui-t6 "
+        "(и SYNC-пара в larchanka-training/dmc-268-api-t6)\n"
+        "\n"
+        "**Ветка:** fix/<n>-preflight-inline-comment — `main` защищён, через PR\n"
+        "\n"
+        "**Форма проблемы:** `visible_lines` ищет `<!--` по сырому тексту строки и не учитывает "
+        "code span; GitHub рендерит `` `<!--` `` как код, а скрипт — как незакрытый комментарий "
+        "до конца тела.\n"
+        "\n"
+        "**Что прочитать первым:**\n"
+        "\n"
+        "- .agents/skills/implement-issue/scripts/preflight.py — `visible_lines`, `refs_of`\n"
+        "- .agents/skills/pr-review/scripts/pr_context.py — как он загружает preflight\n"
+        "- CommonMark, раздел Code spans\n"
+        "\n"
+        "**Перед тем как писать код:**\n"
+        "\n"
+        "- Сначала красный тест на теле как у #337\n"
+        "- Проверить, какие ещё сканы (части, Kickoff, closing keywords) идут через "
+        "`visible_lines`\n"
+        "\n"
+        "**Мины:**\n"
+        "\n"
+        "- Code span может переносить строку: минимум — в пределах строки, как сейчас считаются "
+        "однострочные комментарии\n"
+        "- Golden examples сравниваются байт-в-байт: их выходы не должны измениться\n"
+        "- SYNC: одна правка в обоих репозиториях\n"
+    )
+    ac_lines = pf.section_lines(
+        body, lambda h: h.lower() == "acceptance criteria", skip_quotes=True
+    )
+    assert ac_lines is not None
+    assert len([line for line in ac_lines if line.lstrip().startswith("- [ ]")]) == 3
+    kickoff_lines = pf.section_lines(body, pf.is_kickoff, skip_quotes=True)
+    assert kickoff_lines is not None
+    assert any("larchanka-training/dmc-268-ui-t6" in line for line in kickoff_lines)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "- [ ] b -->",
+        "* x -->",
+        "1. x -->",
+        "## Other -->",
+        "> q -->",
+        "***\n-->",
+        "```\n-->\n```",
+    ],
+)
+def test_mid_line_opener_ends_with_its_block(tail: str) -> None:
+    body = f"intro <!--\n{tail}\n\nRefs #12\n"
+    visible = list(pf.visible_lines(body, skip_quotes=False))
+    assert "intro <!--" in visible
+    assert pf.refs_of("", body, "o/r") == {("o/r", 12)}
+
+
+def test_abrupt_html_comment_closes_on_same_line() -> None:
+    assert pf.refs_of("", "intro <!-->\nRefs #13\n", "o/r") == {("o/r", 13)}
+    assert pf.refs_of("", "<!-->\nRefs #14\n", "o/r") == {("o/r", 14)}
+    assert list(pf.visible_lines("before <!--> after", skip_quotes=False)) == ["before  after"]
 
 
 # ─── how a pull request names a part ────────────────────────────────────────
