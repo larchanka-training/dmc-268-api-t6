@@ -100,7 +100,6 @@ _SENSITIVE_FILES = (
     ),
 )
 
-_ATTRIBUTION_PREFIX = "According to custom instructions in '"
 _ATTRIBUTION_RE = re.compile(r"^According to custom instructions in '(?P<name>[^']+)' \([^)]*\): ")
 
 

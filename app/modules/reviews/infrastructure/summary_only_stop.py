@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, literal_column
 
-# Used by ContextPayload's partial index; mirrored (not imported) by migration 20261214_0073 (#627).
+# Used by ContextPayload's partial index; mirrored (not imported) by migration 20261214_0074 (#627).
 SUMMARY_ONLY_STOP_INDEX_WHERE = (
     "(summary ->> 'status') = 'summary_only' AND (summary -> 'summary_only_stop') = 'true'::jsonb"
 )
