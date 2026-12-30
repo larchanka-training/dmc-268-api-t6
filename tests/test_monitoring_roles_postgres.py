@@ -79,6 +79,27 @@ def _role_engine_url(clone_url: str, role: str, password: str) -> str:
     )
 
 
+def _readable_columns(url: str) -> dict[tuple[str, str], set[str]]:
+    """Every column of ``public`` the monitoring roles may SELECT, by (table, role)."""
+    query = text(
+        "SELECT c.relname, a.attname, r.rolname FROM pg_class c"
+        " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped"
+        " CROSS JOIN pg_roles r"
+        " WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm')"
+        " AND r.rolname IN ('grafana_reader', 'metrics_exporter')"
+        " AND has_column_privilege(r.oid, c.oid, a.attnum, 'SELECT')"
+    )
+    engine = create_engine(url, poolclass=NullPool)
+    readable: dict[tuple[str, str], set[str]] = {}
+    try:
+        with engine.connect() as conn:
+            for table, column, role in conn.execute(query):
+                readable.setdefault((table, role), set()).add(column)
+    finally:
+        engine.dispose()
+    return readable
+
+
 def _assert_denied(url: str, query: str) -> None:
     engine = create_engine(url, poolclass=NullPool)
     try:
@@ -97,6 +118,21 @@ def test_monitoring_roles_read_only_allowlisted_columns_and_reject_content_and_n
     grant_sql = _monitoring_roles_sql(clone_name)
     grafana_pw = f"gr_{uuid4().hex}"
     exporter_pw = f"me_{uuid4().hex}"
+
+    # Guard cluster-wide roles so running locally never clobbers an existing server setup.
+    engine = create_engine(clone_url, poolclass=NullPool)
+    try:
+        with engine.connect() as conn:
+            existing_roles = conn.execute(
+                text(
+                    "SELECT rolname FROM pg_roles"
+                    " WHERE rolname IN ('grafana_reader', 'metrics_exporter')"
+                )
+            ).scalars()
+            found = sorted(existing_roles)
+    finally:
+        engine.dispose()
+    assert not found, f"monitoring roles already exist on server: {found}"
 
     # Create a table simulating one added by a later migration before reapplying grants.
     _exec_admin(clone_url, "CREATE TABLE future_secret_table (id integer PRIMARY KEY, token text)")
@@ -119,6 +155,7 @@ def test_monitoring_roles_read_only_allowlisted_columns_and_reject_content_and_n
             "grafana_reader": _role_engine_url(clone_url, "grafana_reader", grafana_pw),
             "metrics_exporter": _role_engine_url(clone_url, "metrics_exporter", exporter_pw),
         }
+        assert _readable_columns(clone_url) == METADATA_GRANTS
         # Every allow-listed column set is readable.
         for (table, role), columns in METADATA_GRANTS.items():
             cols = ", ".join(sorted(columns))
