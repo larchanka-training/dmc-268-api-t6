@@ -525,161 +525,150 @@ class BuildReviewContext:
         selector = None if rag is None else self._selector
         if rag is not None and selector is None:
             raise ValueError("a RAG plan needs the graph retriever and the RAG blob source")
-        omissions: list[ContextOmission] = []
-
-        def denied(path: str) -> bool:
-            return (
-                not is_supported_path(path)
-                or path in ignore.denied_paths
-                or self._builtin_excluded(path)
-                or matcher.match(path) is not None
-            )
-
-        allowed: list[tuple[DiffFile, str]] = []
-        ignored = 0
-        for file in diff_map.files:
-            path = file.new_path or file.old_path or ""
-            if file.omission_reason is not None:
-                omissions.append(
-                    ContextOmission(
-                        file.omission_reason.value,
-                        diagnostic_path=file.provider_new_path or file.provider_old_path,
-                    )
-                )
-            elif ignore.decision_for(file.file_id) is not None or any(
-                # The deny-set of the run already holds both names of a file that a
-                # built-in exclusion withholds.
-                item in ignore.denied_paths or self._builtin_excluded(item)
-                for item in (file.old_path, file.new_path)
-                if item
-            ):
-                ignored += 1
-            elif not has_reviewable_hunks(file):
-                omissions.append(ContextOmission(f"patch_{file.patch_state.value}", path))
-            else:
-                if file.patch_state is PatchState.TRUNCATED:
-                    omissions.append(ContextOmission(f"patch_{file.patch_state.value}", path))
-                allowed.append((file, path))
-        if ignored:
-            omissions.append(ContextOmission("ignored", count=ignored))
-        reviewable = sum(file.additions + file.deletions for file, _ in allowed)
-        retrieved: list[RetrievedBlock] = []
-        degraded_error_codes: list[str] = []
-
-        def record_degraded(exc_or_code: BaseException | str | None) -> None:
-            code = (
-                degraded_budget_error_code(exc_or_code)
-                if isinstance(exc_or_code, BaseException)
-                else exc_or_code
-            )
-            if code is not None and code not in degraded_error_codes:
-                degraded_error_codes.append(code)
-
-        def payload(
-            status: ContextStatus,
-            reason: str | None,
-            blocks: tuple[ContextBlock, ...] = (),
-            imports: tuple[ImportRef, ...] = (),
-            stats: RagStats | None = None,
-        ) -> ReviewContextPayload:
-            every_block: tuple[ContextBlock | RetrievedBlock, ...] = (*blocks, *retrieved)
-            return ReviewContextPayload(
-                status=status,
-                reason=reason,
-                policy_snapshot_id=snapshot.snapshot_id,
-                policy_digest=snapshot.policy_digest,
-                diff_digest=diff_map.digest,
-                blocks=blocks,
-                omissions=tuple(omissions),
-                imports=imports,
-                levels_present=tuple(
-                    level for level in ContextLevel if any(b.level is level for b in every_block)
-                ),
-                reviewable_lines=reviewable,
-                ignored_files=ignored,
-                tokens_used=sum(block.tokens for block in every_block),
-                retrieved=tuple(retrieved),
-                # A build that returns before the RAG slot still reports it (M8): no
-                # counter, and the reason of the return.
-                rag=None if rag is None else stats or RagStats(reason=reason),
-                degraded_error_codes=tuple(degraded_error_codes),
-            )
-
-        # Completeness first: an empty list the provider does not confirm is not "no changes".
-        if not diff_map.file_list_complete:
-            return payload(ContextStatus.SUMMARY_ONLY, "diff_inventory_incomplete")
-        if not diff_map.files:
-            return payload(ContextStatus.NO_CHANGES, "no_changes")
-        if not allowed:
-            if ignored and len(omissions) == 1:
-                return payload(ContextStatus.ALL_CHANGES_IGNORED, "all_changes_ignored")
-            # Nothing can be reviewed line by line, and it is not because of ignore.
-            return payload(ContextStatus.SUMMARY_ONLY, "no_reviewable_files")
-        # Direct-caller guard (#313): ReviewContextStage stops before the build via
-        # _summary_only_reason, so worker runs never reach this branch.
-        if reviewable > MAX_DIFF_LINES:
-            return payload(ContextStatus.SUMMARY_ONLY, "diff_too_large")
-
+        state = _BuildState(
+            diff_map=diff_map,
+            snapshot=snapshot,
+            matcher=matcher,
+            ignore=ignore,
+            rules=rules,
+            rag=rag,
+            builtin_excluded=self._builtin_excluded,
+            remaining=token_budget,
+        )
+        allowed = self._classify_diff_files(state)
+        early = _early_stop_payload(state, allowed)
+        if early is not None:
+            return early
         allowed.sort(key=lambda item: (-_file_priority(item[0], item[1], rules), item[1]))
-        blocks: list[ContextBlock] = []
-        remaining = token_budget
+        if self._build_l1_blocks(state, allowed):
+            return state.payload(ContextStatus.REVIEW, "budget", stats=RagStats(reason="budget"))
+        tree = await self._load_tree(state)
+        if tree is None:
+            return state.payload(
+                ContextStatus.REVIEW,
+                "tree_unavailable",
+                stats=RagStats(reason="tree_unavailable"),
+            )
+        imports, windows, texts, stats = await self._populate_context(state, tree, allowed)
+        self._add_l2_l3_blocks(state, allowed, texts, windows)
+        return state.payload(ContextStatus.REVIEW, None, tuple(imports), stats)
 
-        def take(block: ContextBlock) -> bool:
-            nonlocal remaining
-            if block.tokens > remaining:
-                return False
-            remaining -= block.tokens
-            blocks.append(block)
+    async def _populate_context(
+        self, state: _BuildState, tree: RevisionTree, allowed: list[tuple[DiffFile, str]]
+    ) -> tuple[list[ImportRef], dict[str, list[LineRange]], dict[str, list[str]], RagStats | None]:
+        files, go_module, resolver = await self._setup_files(tree, state, allowed)
+        try:
+            imports, windows, texts, changed = await self._collect_l4_and_changed(
+                allowed, files, resolver, state.omissions
+            )
+            displayed = await self._add_l4_blocks(state, files, imports)
+            rag_ctx = _RagSlotInput(tree, go_module, changed, files, displayed)
+            selector = None if state.rag is None else self._selector
+            stats = await self._run_rag_slot(selector, state, rag_ctx)
+        finally:
+            for code in files.degraded_error_codes:
+                state.record_degraded(code)
+            await self._parser.aclose()
+        return imports, windows, texts, stats
+
+    def _classify_diff_files(self, state: _BuildState) -> list[tuple[DiffFile, str]]:
+        allowed: list[tuple[DiffFile, str]] = []
+        for file in state.diff_map.files:
+            path = self._classify_one_file(state, file)
+            if path is not None:
+                allowed.append((file, path))
+        if state.ignored:
+            state.omissions.append(ContextOmission("ignored", count=state.ignored))
+        state.reviewable = sum(file.additions + file.deletions for file, _ in allowed)
+        return allowed
+
+    def _classify_one_file(self, state: _BuildState, file: DiffFile) -> str | None:
+        path = file.new_path or file.old_path or ""
+        if file.omission_reason is not None:
+            state.omissions.append(
+                ContextOmission(
+                    file.omission_reason.value,
+                    diagnostic_path=file.provider_new_path or file.provider_old_path,
+                )
+            )
+            return None
+        if self._is_ignored_file(file, state.ignore):
+            state.ignored += 1
+            return None
+        if not has_reviewable_hunks(file):
+            state.omissions.append(ContextOmission(f"patch_{file.patch_state.value}", path))
+            return None
+        if file.patch_state is PatchState.TRUNCATED:
+            state.omissions.append(ContextOmission(f"patch_{file.patch_state.value}", path))
+        return path
+
+    def _is_ignored_file(self, file: DiffFile, ignore: IgnoreResult) -> bool:
+        if ignore.decision_for(file.file_id) is not None:
             return True
+        # The deny-set of the run already holds both names of a file that a
+        # built-in exclusion withholds.
+        return any(
+            item in ignore.denied_paths or self._builtin_excluded(item)
+            for item in (file.old_path, file.new_path)
+            if item
+        )
 
+    def _build_l1_blocks(self, state: _BuildState, allowed: list[tuple[DiffFile, str]]) -> bool:
         # L1: the diff itself; whole hunks first, then an explicit prefix of the last one.
         truncated = False
         for file, path in allowed:
             for hunk in file.hunks:
                 if truncated:
-                    omissions.append(ContextOmission("budget", path))
+                    state.omissions.append(ContextOmission("budget", path))
                     break
-                block = self._hunk_block(diff_map, file, hunk, _hunk_text(hunk), cut=False)
+                block = self._hunk_block(state.diff_map, file, hunk, _hunk_text(hunk), cut=False)
                 if block is None:
                     # Removed text of an unknown old revision has no confirmed source.
-                    omissions.append(ContextOmission("old_revision_unknown", path))
+                    state.omissions.append(ContextOmission("old_revision_unknown", path))
                     continue
-                if take(block):
+                if state.take(block):
                     continue
                 truncated = True
-                rows = self._fitting_rows(hunk, remaining)
-                cut = (
-                    self._hunk_block(diff_map, file, hunk, _hunk_text(hunk, rows), cut=True)
-                    if rows
-                    else None
-                )
-                if cut is None or not take(cut):
-                    omissions.append(ContextOmission("budget", path))
-        if truncated:
-            return payload(
-                ContextStatus.REVIEW, "budget", tuple(blocks), stats=RagStats(reason="budget")
-            )
+                self._take_cut_hunk(state, file, path, hunk)
+        return truncated
 
+    def _take_cut_hunk(self, state: _BuildState, file: DiffFile, path: str, hunk: DiffHunk) -> None:
+        rows = self._fitting_rows(hunk, state.remaining)
+        cut = (
+            self._hunk_block(state.diff_map, file, hunk, _hunk_text(hunk, rows), cut=True)
+            if rows
+            else None
+        )
+        if cut is None or not state.take(cut):
+            state.omissions.append(ContextOmission("budget", path))
+
+    async def _load_tree(self, state: _BuildState) -> RevisionTree | None:
         try:
-            tree = await self._source.tree(diff_map.head_sha)
+            return await self._source.tree(state.diff_map.head_sha)
         except Exception as exc:
             if isinstance(exc, (RunCancelled, PolicyError, RequiredSourceUnavailable)) or (
                 isinstance(exc, RunFailure) and exc.error_code == "deadline_exceeded"
             ):
                 raise
             _LOGGER.warning(
-                "Context tree read failed head_sha=%s", diff_map.head_sha, exc_info=True
+                "Context tree read failed head_sha=%s", state.diff_map.head_sha, exc_info=True
             )
-            record_degraded(exc)
-            omissions.append(ContextOmission("tree_unavailable"))
-            return payload(
-                ContextStatus.REVIEW,
-                "tree_unavailable",
-                tuple(blocks),
-                stats=RagStats(reason="tree_unavailable"),
-            )
+            state.record_degraded(exc)
+            state.omissions.append(ContextOmission("tree_unavailable"))
+            return None
+
+    async def _setup_files(
+        self,
+        tree: RevisionTree,
+        state: _BuildState,
+        allowed: list[tuple[DiffFile, str]],
+    ) -> tuple[_Files, str | None, ImportResolver]:
         files = _Files(
-            tree=tree, source=self._source, parser=self._parser, cache=self._cache, denied=denied
+            tree=tree,
+            source=self._source,
+            parser=self._parser,
+            cache=self._cache,
+            denied=state.denied,
         )
         files.changed = {path for file, path in allowed if file.new_path is not None}
         files.over_limit = {
@@ -691,177 +680,198 @@ class BuildReviewContext:
         if "go.mod" in tree.blob_shas and any(path.endswith(".go") for _, path in allowed):
             go_mod = await files.service_text("go.mod")
             go_module = None if isinstance(go_mod, FileUnavailable) else go_module_path(go_mod)
-        resolver = ImportResolver(tree=tree, provider=files, go_module=go_module)
+        return files, go_module, ImportResolver(tree=tree, provider=files, go_module=go_module)
 
+    async def _collect_l4_and_changed(
+        self,
+        allowed: list[tuple[DiffFile, str]],
+        files: _Files,
+        resolver: ImportResolver,
+        omissions: list[ContextOmission],
+    ) -> tuple[
+        list[ImportRef],
+        dict[str, list[LineRange]],
+        dict[str, list[str]],
+        list[tuple[DiffFile, AstFacts]],
+    ]:
         imports: list[ImportRef] = []
         windows: dict[str, list[LineRange]] = {}
         texts: dict[str, list[str]] = {}
         # The PR files with head facts, in their L4 order: the targets of RAG.
         changed: list[tuple[DiffFile, AstFacts]] = []
+        for position, (file, path) in enumerate(allowed):
+            if file.new_path is None:
+                continue
+            loaded = await self._inspect_changed_file(position, file, path, files, omissions)
+            if loaded is None:
+                continue
+            lines, facts = loaded
+            texts[path] = lines
+            size = len(lines) - (1 if lines[-1] == "" else 0)
+            radius = WIDE_WINDOW_LINES if size > FULL_FILE_MAX_LINES else WINDOW_LINES
+            windows[path] = self._windows(file, lines, facts, radius)
+            if isinstance(facts, AstFacts):
+                touched = affected_symbols(facts, file).symbols
+                imports.extend(
+                    await resolver.resolve(importer_path=path, facts=facts, symbols=touched)
+                )
+                changed.append((file, facts))
+        return imports, windows, texts, changed
+
+    async def _inspect_changed_file(
+        self,
+        position: int,
+        file: DiffFile,
+        path: str,
+        files: _Files,
+        omissions: list[ContextOmission],
+    ) -> tuple[list[str], AstFacts | FileUnavailable] | None:
+        content = await files.text(path, file.blob_sha)
+        if isinstance(content, FileUnavailable):
+            omissions.append(ContextOmission(content.reason, path))
+            return None
+        facts: AstFacts | FileUnavailable = FileUnavailable("unsupported_language")
+        if language_for_path(path) is not None:
+            if position >= MAX_AST_FILES:
+                facts = FileUnavailable(AstFailureReason.AST_LIMIT.value)
+            else:
+                facts = await files.facts(path, file.blob_sha)
+            if isinstance(facts, FileUnavailable):
+                omissions.append(ContextOmission(facts.reason, path))
+        return content.split("\n"), facts
+
+    async def _add_l4_blocks(
+        self, state: _BuildState, files: _Files, imports: list[ImportRef]
+    ) -> set[str]:
+        # L4: signatures and doc ranges of the definitions the changed code imports.
+        ast_budget = AST_CONTEXT_MAX_TOKENS
+        shown: set[str] = set()
+        # Only a definition L4 displays hides its RAG place; an omitted one does not.
+        displayed: set[str] = set()
+        for ref in imports:
+            if ref.resolution is not ImportResolution.RESOLVED:
+                continue
+            for symbol in ref.resolved_symbols:
+                if symbol.symbol_id in shown:
+                    continue
+                shown.add(symbol.symbol_id)
+                ast_budget = await self._take_l4_symbol(state, files, symbol, ast_budget, displayed)
+        return displayed
+
+    async def _take_l4_symbol(
+        self,
+        state: _BuildState,
+        files: _Files,
+        symbol: SymbolRef,
+        ast_budget: int,
+        displayed: set[str],
+    ) -> int:
+        excerpt = await self._symbol_block(state.diff_map, files, symbol)
+        if isinstance(excerpt, str):
+            state.omissions.append(ContextOmission(excerpt, symbol.path))
+        elif excerpt.tokens > ast_budget or not state.take(excerpt):
+            state.omissions.append(ContextOmission("ast_limit", symbol.path))
+        else:
+            ast_budget -= excerpt.tokens
+            displayed.add(symbol.symbol_id)
+        return ast_budget
+
+    async def _run_rag_slot(
+        self,
+        selector: ReverseEdgeSelector | None,
+        state: _BuildState,
+        rag_ctx: _RagSlotInput,
+    ) -> RagStats | None:
+        # RAG: graph candidates in what L1 and L4 left; it displaces only L2 and L3,
+        # which come after it (ADR 0001 §9).
+        candidates: RagCandidates | None = None
         stats: RagStats | None = None
+        if selector is not None:
+            candidates, stats = await self._select_rag_candidates(selector, state, rag_ctx)
+        if candidates is not None:
+            for code in candidates.degraded_error_codes:
+                state.record_degraded(code)
+        if self._rag_blobs is not None:
+            for code in self._rag_blobs.degraded_error_codes:
+                state.record_degraded(code)
+        if candidates is not None:
+            stats = _apply_rag_candidates(state, candidates)
+        return stats
+
+    async def _select_rag_candidates(
+        self,
+        selector: ReverseEdgeSelector,
+        state: _BuildState,
+        rag_ctx: _RagSlotInput,
+    ) -> tuple[RagCandidates | None, RagStats | None]:
         try:
-            for position, (file, path) in enumerate(allowed):
-                if file.new_path is None:
-                    continue
-                content = await files.text(path, file.blob_sha)
-                if isinstance(content, FileUnavailable):
-                    omissions.append(ContextOmission(content.reason, path))
-                    continue
-                lines = content.split("\n")
-                texts[path] = lines
-                facts: AstFacts | FileUnavailable = FileUnavailable("unsupported_language")
-                if language_for_path(path) is not None:
-                    if position >= MAX_AST_FILES:
-                        facts = FileUnavailable(AstFailureReason.AST_LIMIT.value)
-                    else:
-                        facts = await files.facts(path, file.blob_sha)
-                    if isinstance(facts, FileUnavailable):
-                        omissions.append(ContextOmission(facts.reason, path))
-                # A file too large to show whole gets wider windows where no symbol fits.
-                size = len(lines) - (1 if lines[-1] == "" else 0)
-                radius = WIDE_WINDOW_LINES if size > FULL_FILE_MAX_LINES else WINDOW_LINES
-                windows[path] = self._windows(file, lines, facts, radius)
-                if isinstance(facts, AstFacts):
-                    touched = affected_symbols(facts, file).symbols
-                    imports.extend(
-                        await resolver.resolve(importer_path=path, facts=facts, symbols=touched)
-                    )
-                    changed.append((file, facts))
+            candidates = await selector.select(
+                diff_map=state.diff_map,
+                tree=rag_ctx.tree,
+                go_module=rag_ctx.go_module,
+                changed=rag_ctx.changed,
+                loaded_texts=rag_ctx.files.loaded_texts,
+                loaded_facts=rag_ctx.files.loaded_facts,
+                shown=rag_ctx.displayed,
+                denied=state.denied,
+                hide_comments=state.rag is not None and state.rag.hide_comments,
+                hide_strings=state.rag is not None and state.rag.hide_strings,
+            )
+        except Exception as exc:
+            if ends_the_run(exc):
+                raise
+            # Optional like the other levels: the slot stays empty, L2 and L3 go on.
+            _LOGGER.warning("RAG slot failed head_sha=%s", state.diff_map.head_sha, exc_info=True)
+            state.record_degraded(exc)
+            return None, RagStats(error_type=type(exc).__name__, error_message=str(exc)[:1000])
+        return candidates, None
 
-            # L4: signatures and doc ranges of the definitions the changed code imports.
-            ast_budget = AST_CONTEXT_MAX_TOKENS
-            shown: set[str] = set()
-            # Only a definition L4 displays hides its RAG place; an omitted one does not.
-            displayed: set[str] = set()
-            for ref in imports:
-                if ref.resolution is not ImportResolution.RESOLVED:
-                    continue
-                for symbol in ref.resolved_symbols:
-                    if symbol.symbol_id in shown:
-                        continue
-                    shown.add(symbol.symbol_id)
-                    excerpt = await self._symbol_block(diff_map, files, symbol)
-                    if isinstance(excerpt, str):
-                        omissions.append(ContextOmission(excerpt, symbol.path))
-                    elif excerpt.tokens > ast_budget or not take(excerpt):
-                        omissions.append(ContextOmission("ast_limit", symbol.path))
-                    else:
-                        ast_budget -= excerpt.tokens
-                        displayed.add(symbol.symbol_id)
-
-            # RAG: graph candidates in what L1 and L4 left; it displaces only L2 and L3,
-            # which come after it (ADR 0001 §9).
-            candidates: RagCandidates | None = None
-            if selector is not None:
-                try:
-                    candidates = await selector.select(
-                        diff_map=diff_map,
-                        tree=tree,
-                        go_module=go_module,
-                        changed=changed,
-                        loaded_texts=files.loaded_texts,
-                        loaded_facts=files.loaded_facts,
-                        shown=displayed,
-                        denied=denied,
-                        hide_comments=rag is not None and rag.hide_comments,
-                        hide_strings=rag is not None and rag.hide_strings,
-                    )
-                except Exception as exc:
-                    if ends_the_run(exc):
-                        raise
-                    # Optional like the other levels: the slot stays empty, L2 and L3 go on.
-                    _LOGGER.warning("RAG slot failed head_sha=%s", diff_map.head_sha, exc_info=True)
-                    record_degraded(exc)
-                    stats = RagStats(error_type=type(exc).__name__, error_message=str(exc)[:1000])
-            if candidates is not None:
-                for code in candidates.degraded_error_codes:
-                    record_degraded(code)
-            if self._rag_blobs is not None:
-                for code in self._rag_blobs.degraded_error_codes:
-                    record_degraded(code)
-            if candidates is not None:
-                omissions.extend(
-                    ContextOmission(item.reason, item.path, item.count)
-                    for item in candidates.omissions
-                )
-                slot = min(RAG_CONTEXT_MAX_TOKENS, remaining)
-                # A confirmed candidate stays confirmed when a place of it does not fit or
-                # is not its lines. A place goes in with the base definitions it read or
-                # not at all, and a definition once.
-                over_slot: dict[str | None, int] = {}
-                not_its_lines: dict[str | None, int] = {}
-                admitted: set[str] = set()
-                for place in candidates.places:
-                    members = [_retrieved_block(item) for item in (place, *place.definitions)]
-                    if not all(map(_shows_its_lines, members)):
-                        key = place.source.path
-                        not_its_lines[key] = not_its_lines.get(key, 0) + 1
-                        continue
-                    group = [block for block in members if block.block_id not in admitted]
-                    tokens = sum(block.tokens for block in group)
-                    if tokens > slot:
-                        over_slot[place.source.path] = over_slot.get(place.source.path, 0) + 1
-                        continue
-                    slot -= tokens
-                    remaining -= tokens
-                    retrieved.extend(group)
-                    admitted.update(block.block_id for block in group)
-                omissions.extend(
-                    ContextOmission(RAG_CANDIDATE_MISSING, item, count)
-                    for item, count in not_its_lines.items()
-                )
-                omissions.extend(
-                    ContextOmission(RAG_LIMIT, item, count) for item, count in over_slot.items()
-                )
-                stats = RagStats(
-                    index=candidates.index,
-                    confirmed=candidates.confirmed,
-                    dropped=candidates.dropped,
-                    tokens=sum(block.tokens for block in retrieved),
-                )
-        finally:
-            for code in files.degraded_error_codes:
-                record_degraded(code)
-            await self._parser.aclose()
-
+    def _add_l2_l3_blocks(
+        self,
+        state: _BuildState,
+        allowed: list[tuple[DiffFile, str]],
+        texts: dict[str, list[str]],
+        windows: dict[str, list[LineRange]],
+    ) -> None:
         # L2 windows, then L3: a full file replaces the windows of that file.
         only_auxiliary = all(_kind_weight(path) < 1.0 for _, path in allowed)
         for file, path in allowed:
             lines = texts.get(path, [])
             if not lines:
                 continue
-            count = len(lines) - (1 if lines[-1] == "" else 0)
-            full_text = "\n".join(lines[:count])
-            full_tokens = self._counter.count(full_text)
-            eligible = (
-                count <= FULL_FILE_MAX_LINES
-                and full_tokens <= FULL_FILE_MAX_TOKENS
-                and (only_auxiliary or _kind_weight(path) == 1.0)
-            )
-            if (
-                eligible
-                and count
-                and take(
-                    self._excerpt(
-                        diff_map,
-                        file,
-                        path,
-                        ContextLevel.L3,
-                        LineRange(1, count),
-                        full_text,
-                        "full_file",
-                    )
-                )
-            ):
+            if self._try_full_file(state, file, path, lines, only_auxiliary):
                 continue
-            ranges = windows.get(path, [])
-            for item in ranges:
+            for item in windows.get(path, []):
                 text = "\n".join(lines[item.start_line - 1 : item.end_line])
-                block = self._excerpt(diff_map, file, path, ContextLevel.L2, item, text, "window")
-                if not take(block):
-                    omissions.append(ContextOmission("budget", path))
+                block = self._excerpt(
+                    state.diff_map, file, path, ContextLevel.L2, item, text, "window"
+                )
+                if not state.take(block):
+                    state.omissions.append(ContextOmission("budget", path))
                     break
-        return payload(ContextStatus.REVIEW, None, tuple(blocks), tuple(imports), stats)
+
+    def _try_full_file(
+        self,
+        state: _BuildState,
+        file: DiffFile,
+        path: str,
+        lines: list[str],
+        only_auxiliary: bool,
+    ) -> bool:
+        count = len(lines) - (1 if lines[-1] == "" else 0)
+        full_text = "\n".join(lines[:count])
+        full_tokens = self._counter.count(full_text)
+        eligible = (
+            count <= FULL_FILE_MAX_LINES
+            and full_tokens <= FULL_FILE_MAX_TOKENS
+            and (only_auxiliary or _kind_weight(path) == 1.0)
+        )
+        if not (eligible and count):
+            return False
+        block = self._excerpt(
+            state.diff_map, file, path, ContextLevel.L3, LineRange(1, count), full_text, "full_file"
+        )
+        return state.take(block)
 
     def _hunk_block(
         self, diff_map: DiffMap, file: DiffFile, hunk: DiffHunk, text: str, *, cut: bool
@@ -1042,3 +1052,160 @@ class BuildReviewContext:
             tokens=tokens,
             truncated=False,
         )
+
+
+@dataclass(frozen=True)
+class _RagSlotInput:
+    tree: RevisionTree
+    go_module: str | None
+    changed: list[tuple[DiffFile, AstFacts]]
+    files: _Files
+    displayed: set[str]
+
+
+@dataclass
+class _BuildState:
+    diff_map: DiffMap
+    snapshot: PolicySnapshot
+    matcher: IgnoreMatcher
+    ignore: IgnoreResult
+    rules: tuple[ReviewRule, ...]
+    rag: RagPlan | None
+    builtin_excluded: Callable[[str], bool]
+    remaining: int
+    omissions: list[ContextOmission] = field(default_factory=list)
+    retrieved: list[RetrievedBlock] = field(default_factory=list)
+    degraded_error_codes: list[str] = field(default_factory=list)
+    blocks: list[ContextBlock] = field(default_factory=list)
+    ignored: int = 0
+    reviewable: int = 0
+
+    def denied(self, path: str) -> bool:
+        return (
+            not is_supported_path(path)
+            or path in self.ignore.denied_paths
+            or self.builtin_excluded(path)
+            or self.matcher.match(path) is not None
+        )
+
+    def record_degraded(self, exc_or_code: BaseException | str | None) -> None:
+        code = (
+            degraded_budget_error_code(exc_or_code)
+            if isinstance(exc_or_code, BaseException)
+            else exc_or_code
+        )
+        if code is not None and code not in self.degraded_error_codes:
+            self.degraded_error_codes.append(code)
+
+    def take(self, block: ContextBlock) -> bool:
+        if block.tokens > self.remaining:
+            return False
+        self.remaining -= block.tokens
+        self.blocks.append(block)
+        return True
+
+    def payload(
+        self,
+        status: ContextStatus,
+        reason: str | None,
+        imports: tuple[ImportRef, ...] = (),
+        stats: RagStats | None = None,
+    ) -> ReviewContextPayload:
+        every_block: tuple[ContextBlock | RetrievedBlock, ...] = (*self.blocks, *self.retrieved)
+        return ReviewContextPayload(
+            status=status,
+            reason=reason,
+            policy_snapshot_id=self.snapshot.snapshot_id,
+            policy_digest=self.snapshot.policy_digest,
+            diff_digest=self.diff_map.digest,
+            blocks=tuple(self.blocks),
+            omissions=tuple(self.omissions),
+            imports=imports,
+            levels_present=tuple(
+                level for level in ContextLevel if any(b.level is level for b in every_block)
+            ),
+            reviewable_lines=self.reviewable,
+            ignored_files=self.ignored,
+            tokens_used=sum(block.tokens for block in every_block),
+            retrieved=tuple(self.retrieved),
+            # A build that returns before the RAG slot still reports it (M8): no
+            # counter, and the reason of the return.
+            rag=None if self.rag is None else stats or RagStats(reason=reason),
+            degraded_error_codes=tuple(self.degraded_error_codes),
+        )
+
+
+def _early_stop_payload(
+    state: _BuildState, allowed: list[tuple[DiffFile, str]]
+) -> ReviewContextPayload | None:
+    # Completeness first: an empty list the provider does not confirm is not "no changes".
+    if not state.diff_map.file_list_complete:
+        return state.payload(ContextStatus.SUMMARY_ONLY, "diff_inventory_incomplete")
+    if not state.diff_map.files:
+        return state.payload(ContextStatus.NO_CHANGES, "no_changes")
+    if not allowed:
+        if state.ignored and len(state.omissions) == 1:
+            return state.payload(ContextStatus.ALL_CHANGES_IGNORED, "all_changes_ignored")
+        # Nothing can be reviewed line by line, and it is not because of ignore.
+        return state.payload(ContextStatus.SUMMARY_ONLY, "no_reviewable_files")
+    # Direct-caller guard (#313): ReviewContextStage stops before the build via
+    # _summary_only_reason, so worker runs never reach this branch.
+    if state.reviewable > MAX_DIFF_LINES:
+        return state.payload(ContextStatus.SUMMARY_ONLY, "diff_too_large")
+    return None
+
+
+def _apply_rag_candidates(state: _BuildState, candidates: RagCandidates) -> RagStats:
+    state.omissions.extend(
+        ContextOmission(item.reason, item.path, item.count) for item in candidates.omissions
+    )
+    slot = min(RAG_CONTEXT_MAX_TOKENS, state.remaining)
+    # A confirmed candidate stays confirmed when a place of it does not fit or is not its
+    # lines. A place goes in with the base definitions it read or not at all, and a
+    # definition once.
+    over_slot: dict[str | None, int] = {}
+    not_its_lines: dict[str | None, int] = {}
+    admitted: set[str] = set()
+    for place in candidates.places:
+        slot = _admit_rag_place(
+            state, place, slot, admitted, not_its_lines=not_its_lines, over_slot=over_slot
+        )
+    _append_counts(state.omissions, RAG_CANDIDATE_MISSING, not_its_lines)
+    _append_counts(state.omissions, RAG_LIMIT, over_slot)
+    return RagStats(
+        index=candidates.index,
+        confirmed=candidates.confirmed,
+        dropped=candidates.dropped,
+        tokens=sum(block.tokens for block in state.retrieved),
+    )
+
+
+def _admit_rag_place(
+    state: _BuildState,
+    place: RetrievedPlace,
+    slot: int,
+    admitted: set[str],
+    *,
+    not_its_lines: dict[str | None, int],
+    over_slot: dict[str | None, int],
+) -> int:
+    members = [_retrieved_block(item) for item in (place, *place.definitions)]
+    if not all(map(_shows_its_lines, members)):
+        key = place.source.path
+        not_its_lines[key] = not_its_lines.get(key, 0) + 1
+        return slot
+    group = [block for block in members if block.block_id not in admitted]
+    tokens = sum(block.tokens for block in group)
+    if tokens > slot:
+        over_slot[place.source.path] = over_slot.get(place.source.path, 0) + 1
+        return slot
+    state.remaining -= tokens
+    state.retrieved.extend(group)
+    admitted.update(block.block_id for block in group)
+    return slot - tokens
+
+
+def _append_counts(
+    omissions: list[ContextOmission], reason: str, counts: dict[str | None, int]
+) -> None:
+    omissions.extend(ContextOmission(reason, item, count) for item, count in counts.items())
