@@ -15,7 +15,7 @@ import re
 import tarfile
 import time
 from collections.abc import Awaitable, Callable, Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from hashlib import sha256
@@ -630,177 +630,196 @@ class BitbucketRepositorySnapshotSource:
             return self._directory_cache[key]
         target = await self._bound()
         if self._checkpoint is not None and self._checkpoint_sha != commit_sha:
-            pages = await self._checkpoint.load(target, commit_sha)
-            self._checkpoint_pages = {
-                (page.directory, tuple(sorted(page.params.items()))): page
-                for page in pages
-                if page.complete
-            }
-            self._restored_page_keys = set(self._checkpoint_pages)
-            self._checkpoint_sha = commit_sha
-            self._restored_listing_requests = sum(page.complete for page in pages)
-            self._listing_requests += self._restored_listing_requests
-            for page in pages:
-                values = page.payload.get("values") if page.complete else None
-                if isinstance(values, list):
-                    self._restored_listed_entries += len(values)
-            self._listed_entries += self._restored_listed_entries
-            self._restored_read_bytes = sum(page.bytes_read for page in pages if page.complete)
-            self._read_bytes += self._restored_read_bytes
-            self._budget(self._listing_requests > self._budgets.listing_requests)
-            self._budget(self._listed_entries > self._budgets.entries, limit="archive_entries")
-            self._budget(self._read_bytes > self._budgets.read_bytes, limit="download_bytes")
+            await self._load_directory_checkpoint(target, commit_sha)
         suffix = f"src/{commit_sha}/" + (f"{quote(path, safe='/')}/" if path else "")
-        endpoint = f"/2.0/repositories/%7B%7D/%7B{target.repository_uuid}%7D/{suffix}"
-        entries: list[_Entry] = []
-        listed_count = 0
-        params = {"pagelen": str(_PAGE_SIZE)}
-        seen_pages: set[tuple[tuple[str, str], ...]] = set()
-        declared_size: int | None = None
-        restored_cursor = False
+        scan = _DirScan(
+            target=target,
+            commit_sha=commit_sha,
+            path=path,
+            suffix=suffix,
+            endpoint=f"/2.0/repositories/%7B%7D/%7B{target.repository_uuid}%7D/{suffix}",
+        )
         for _ in range(self._budgets.listing_requests):
-            page_key = tuple(sorted(params.items()))
-            if page_key in seen_pages:
-                raise VcsUnavailable("Bitbucket repeated a source page")
-            seen_pages.add(page_key)
-            saved = self._checkpoint_pages.get((path, page_key))
-            if saved is None:
-                checkpoint = self._checkpoint
-                if checkpoint is not None:
-                    await checkpoint.charge(target, commit_sha, path, params)
-
-                try:
-                    body = await self._read(
-                        suffix,
-                        max_bytes=_MAX_LIST_BODY,
-                        params=params,
-                        kind="listing",
-                        bytes_received=(
-                            partial(checkpoint.add_bytes, target, commit_sha, path, params.copy())
-                            if checkpoint is not None
-                            else None
-                        ),
-                    )
-                except (VcsUnavailable, VcsAccessDenied) as error:
-                    if (
-                        checkpoint is None
-                        or not retry_expired_cursor
-                        or not restored_cursor
-                        or error.http_status not in {400, 404}
-                    ):
-                        raise
-                    await checkpoint.invalidate(target, commit_sha)
-                    self._listing_requests -= self._restored_listing_requests
-                    self._listed_entries -= self._restored_listed_entries
-                    self._read_bytes -= self._restored_read_bytes
-                    self._restored_listing_requests = 0
-                    self._restored_listed_entries = 0
-                    self._restored_read_bytes = 0
-                    self._checkpoint_sha = None
-                    self._checkpoint_pages.clear()
-                    self._restored_page_keys.clear()
-                    self._directory_cache.clear()
-                    self._tree_cache.pop(commit_sha, None)
-                    return await self._directory(commit_sha, path, retry_expired_cursor=False)
-                try:
-                    raw = json.loads(body)
-                except (ValueError, RecursionError):
-                    raise VcsUnavailable("Bitbucket returned invalid source JSON") from None
-                if not isinstance(raw, dict):
-                    raise VcsUnavailable("Bitbucket returned invalid source JSON")
-            else:
-                raw = saved.payload
-            values = raw.get("values")
-            size = raw.get("size")
-            if not isinstance(values, list) or len(values) > _PAGE_SIZE:
-                raise VcsUnavailable("Bitbucket returned an invalid source listing")
-            if size is not None:
-                if type(size) is not int or size < 0:
-                    raise VcsUnavailable("Bitbucket returned an invalid source listing")
-                self._budget(size > self._budgets.entries, limit="archive_entries")
-                if size > self._limits.archive_entries:
-                    raise IndexLimitExceeded("archive_entries")
-                if declared_size is None:
-                    declared_size = size
-                elif declared_size != size:
-                    raise VcsUnavailable("Bitbucket changed a source listing")
-            for raw_entry in values:
-                if not isinstance(raw_entry, dict):
-                    raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                listed_count += 1
-                if saved is None:
-                    self._listed_entries += 1
-                    self._budget(
-                        self._listed_entries > self._budgets.entries, limit="archive_entries"
-                    )
-                if listed_count > self._limits.archive_entries:
-                    raise IndexLimitExceeded("archive_entries")
-                try:
-                    entry_path = _path(raw_entry.get("path"))
-                except VcsUnavailable:
-                    self._skip("unrepresentable_path")
-                    continue
-                immediate = entry_path.removeprefix(f"{path}/" if path else "")
-                if (
-                    not immediate
-                    or "/" in immediate
-                    or (path and not entry_path.startswith(f"{path}/"))
-                ):
-                    raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                commit = raw_entry.get("commit")
-                if not isinstance(commit, dict) or commit.get("hash") != commit_sha:
-                    raise VcsUnavailable("Bitbucket source entry changed commit")
-                kind = raw_entry.get("type")
-                attributes = raw_entry.get("attributes", [])
-                if not isinstance(attributes, list) or not all(
-                    isinstance(item, str) for item in attributes
-                ):
-                    raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                if kind not in {"commit_file", "commit_directory", "commit_subrepository"}:
-                    raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                if kind == "commit_subrepository" or "subrepository" in attributes:
-                    self._skip("subrepository")
-                    continue
-                if "binary" in attributes or "lfs" in attributes:
-                    self._skip("lfs" if "lfs" in attributes else "binary")
-                    continue
-                size_value = raw_entry.get("size")
-                if kind == "commit_directory":
-                    if size_value is not None:
-                        raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                    entry = _Entry(entry_path, True, False, None)
-                elif kind == "commit_file":
-                    if type(size_value) is not int or not 0 <= size_value <= 1_000_000_000:
-                        raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                    entry = _Entry(
-                        entry_path,
-                        False,
-                        "link" in attributes,
-                        size_value,
-                    )
-                else:
-                    raise VcsUnavailable("Bitbucket returned an invalid source entry")
-                entries.append(entry)
-                if len(entries) > self._limits.archive_entries:
-                    raise IndexLimitExceeded("archive_entries")
-            next_params = _next_params(raw.get("next"), endpoint)
-            if next_params is None and declared_size is not None and listed_count != declared_size:
-                raise VcsUnavailable("Bitbucket source listing is incomplete")
-            if saved is None and self._checkpoint is not None:
-                page = SourceListingPage(commit_sha, path, params.copy(), raw, len(body))
-                await self._checkpoint.save(target, page)
-                self._checkpoint_pages[(path, page_key)] = page
-            if next_params is None:
+            done = await self._scan_directory_page(scan, retry_expired_cursor=retry_expired_cursor)
+            if done is None:
+                return await self._directory(commit_sha, path, retry_expired_cursor=False)
+            if done:
                 break
-            restored_cursor = (path, page_key) in self._restored_page_keys
-            params = next_params
         else:
             self._budget(True)
-        if len({entry.path for entry in entries}) != len(entries):
+        if len({entry.path for entry in scan.entries}) != len(scan.entries):
             raise VcsUnavailable("Bitbucket repeated a source path")
-        result = tuple(entries)
+        result = tuple(scan.entries)
         self._directory_cache[key] = result
         return result
+
+    async def _load_directory_checkpoint(
+        self, target: BoundBitbucketTarget, commit_sha: str
+    ) -> None:
+        assert self._checkpoint is not None
+        pages = await self._checkpoint.load(target, commit_sha)
+        self._checkpoint_pages = {
+            (page.directory, tuple(sorted(page.params.items()))): page
+            for page in pages
+            if page.complete
+        }
+        self._restored_page_keys = set(self._checkpoint_pages)
+        self._checkpoint_sha = commit_sha
+        self._restored_listing_requests = sum(page.complete for page in pages)
+        self._listing_requests += self._restored_listing_requests
+        for page in pages:
+            values = page.payload.get("values") if page.complete else None
+            if isinstance(values, list):
+                self._restored_listed_entries += len(values)
+        self._listed_entries += self._restored_listed_entries
+        self._restored_read_bytes = sum(page.bytes_read for page in pages if page.complete)
+        self._read_bytes += self._restored_read_bytes
+        self._budget(self._listing_requests > self._budgets.listing_requests)
+        self._budget(self._listed_entries > self._budgets.entries, limit="archive_entries")
+        self._budget(self._read_bytes > self._budgets.read_bytes, limit="download_bytes")
+
+    async def _reset_expired_checkpoint(
+        self, target: BoundBitbucketTarget, commit_sha: str
+    ) -> None:
+        assert self._checkpoint is not None
+        await self._checkpoint.invalidate(target, commit_sha)
+        self._listing_requests -= self._restored_listing_requests
+        self._listed_entries -= self._restored_listed_entries
+        self._read_bytes -= self._restored_read_bytes
+        self._restored_listing_requests = 0
+        self._restored_listed_entries = 0
+        self._restored_read_bytes = 0
+        self._checkpoint_sha = None
+        self._checkpoint_pages.clear()
+        self._restored_page_keys.clear()
+        self._directory_cache.clear()
+        self._tree_cache.pop(commit_sha, None)
+
+    async def _scan_directory_page(
+        self, scan: _DirScan, *, retry_expired_cursor: bool
+    ) -> bool | None:
+        page_key = tuple(sorted(scan.params.items()))
+        if page_key in scan.seen_pages:
+            raise VcsUnavailable("Bitbucket repeated a source page")
+        scan.seen_pages.add(page_key)
+        saved = self._checkpoint_pages.get((scan.path, page_key))
+        fetched = await self._load_directory_page(
+            scan, saved, retry_expired_cursor=retry_expired_cursor
+        )
+        if fetched is None:
+            return None
+        raw, body_len = fetched
+        values = self._validated_page_values(raw, scan)
+        for raw_entry in values:
+            self._consume_directory_entry(raw_entry, scan, from_checkpoint=saved is not None)
+        next_params = _next_params(raw.get("next"), scan.endpoint)
+        if (
+            next_params is None
+            and scan.declared_size is not None
+            and scan.listed_count != scan.declared_size
+        ):
+            raise VcsUnavailable("Bitbucket source listing is incomplete")
+        if saved is None and self._checkpoint is not None:
+            page = SourceListingPage(scan.commit_sha, scan.path, scan.params.copy(), raw, body_len)
+            await self._checkpoint.save(scan.target, page)
+            self._checkpoint_pages[(scan.path, page_key)] = page
+        if next_params is None:
+            return True
+        scan.restored_cursor = (scan.path, page_key) in self._restored_page_keys
+        scan.params = next_params
+        return False
+
+    async def _load_directory_page(
+        self, scan: _DirScan, saved: SourceListingPage | None, *, retry_expired_cursor: bool
+    ) -> tuple[dict[str, object], int] | None:
+        if saved is not None:
+            return saved.payload, saved.bytes_read
+        checkpoint = self._checkpoint
+        if checkpoint is not None:
+            await checkpoint.charge(scan.target, scan.commit_sha, scan.path, scan.params)
+        bytes_received = (
+            partial(
+                checkpoint.add_bytes,
+                scan.target,
+                scan.commit_sha,
+                scan.path,
+                scan.params.copy(),
+            )
+            if checkpoint is not None
+            else None
+        )
+        try:
+            body = await self._read(
+                scan.suffix,
+                max_bytes=_MAX_LIST_BODY,
+                params=scan.params,
+                kind="listing",
+                bytes_received=bytes_received,
+            )
+        except (VcsUnavailable, VcsAccessDenied) as error:
+            if (
+                checkpoint is None
+                or not retry_expired_cursor
+                or not scan.restored_cursor
+                or error.http_status not in {400, 404}
+            ):
+                raise
+            await self._reset_expired_checkpoint(scan.target, scan.commit_sha)
+            return None
+        return _parse_source_json(body), len(body)
+
+    def _validated_page_values(self, raw: dict[str, object], scan: _DirScan) -> list[object]:
+        values = raw.get("values")
+        size = raw.get("size")
+        if not isinstance(values, list) or len(values) > _PAGE_SIZE:
+            raise VcsUnavailable("Bitbucket returned an invalid source listing")
+        if size is not None:
+            if type(size) is not int or size < 0:
+                raise VcsUnavailable("Bitbucket returned an invalid source listing")
+            self._budget(size > self._budgets.entries, limit="archive_entries")
+            if size > self._limits.archive_entries:
+                raise IndexLimitExceeded("archive_entries")
+            if scan.declared_size is None:
+                scan.declared_size = size
+            elif scan.declared_size != size:
+                raise VcsUnavailable("Bitbucket changed a source listing")
+        return values
+
+    def _consume_directory_entry(
+        self, raw_entry: object, scan: _DirScan, *, from_checkpoint: bool
+    ) -> None:
+        if not isinstance(raw_entry, dict):
+            raise VcsUnavailable("Bitbucket returned an invalid source entry")
+        scan.listed_count += 1
+        if not from_checkpoint:
+            self._listed_entries += 1
+            self._budget(self._listed_entries > self._budgets.entries, limit="archive_entries")
+        if scan.listed_count > self._limits.archive_entries:
+            raise IndexLimitExceeded("archive_entries")
+        entry = self._parse_directory_entry(raw_entry, scan.commit_sha, scan.path)
+        if entry is None:
+            return
+        scan.entries.append(entry)
+        if len(scan.entries) > self._limits.archive_entries:
+            raise IndexLimitExceeded("archive_entries")
+
+    def _parse_directory_entry(
+        self, raw_entry: dict[str, object], commit_sha: str, path: str
+    ) -> _Entry | None:
+        try:
+            entry_path = _path(raw_entry.get("path"))
+        except VcsUnavailable:
+            self._skip("unrepresentable_path")
+            return None
+        _check_entry_location(entry_path, path, raw_entry.get("commit"), commit_sha)
+        kind, attributes = _validated_entry_kind(raw_entry)
+        if kind == "commit_subrepository" or "subrepository" in attributes:
+            self._skip("subrepository")
+            return None
+        if "binary" in attributes or "lfs" in attributes:
+            self._skip("lfs" if "lfs" in attributes else "binary")
+            return None
+        return _build_directory_entry(entry_path, kind, raw_entry.get("size"), attributes)
 
     async def _tree(self, commit_sha: str) -> dict[str, _Entry]:
         if commit_sha in self._tree_cache:
@@ -1082,3 +1101,60 @@ def _tarball(sha: str, contents: list[tuple[_Entry, bytes]]) -> bytes:
                 info.type = tarfile.REGTYPE
             tar.addfile(info, io.BytesIO(body) if not entry.symlink else None)
     return buffer.getvalue()
+
+
+@dataclass
+class _DirScan:
+    target: BoundBitbucketTarget
+    commit_sha: str
+    path: str
+    suffix: str
+    endpoint: str
+    entries: list[_Entry] = field(default_factory=list)
+    listed_count: int = 0
+    params: dict[str, str] = field(default_factory=lambda: {"pagelen": str(_PAGE_SIZE)})
+    seen_pages: set[tuple[tuple[str, str], ...]] = field(default_factory=set)
+    declared_size: int | None = None
+    restored_cursor: bool = False
+
+
+def _parse_source_json(body: bytes) -> dict[str, object]:
+    try:
+        raw = json.loads(body)
+    except (ValueError, RecursionError):
+        raise VcsUnavailable("Bitbucket returned invalid source JSON") from None
+    if not isinstance(raw, dict):
+        raise VcsUnavailable("Bitbucket returned invalid source JSON")
+    return raw
+
+
+def _validated_entry_kind(raw_entry: dict[str, object]) -> tuple[str, list[str]]:
+    attributes = raw_entry.get("attributes", [])
+    if not isinstance(attributes, list) or not all(isinstance(i, str) for i in attributes):
+        raise VcsUnavailable("Bitbucket returned an invalid source entry")
+    kind = raw_entry.get("type")
+    if kind not in {"commit_file", "commit_directory", "commit_subrepository"}:
+        raise VcsUnavailable("Bitbucket returned an invalid source entry")
+    return kind, attributes
+
+
+def _check_entry_location(entry_path: str, path: str, commit: object, commit_sha: str) -> None:
+    immediate = entry_path.removeprefix(f"{path}/" if path else "")
+    if not immediate or "/" in immediate or (path and not entry_path.startswith(f"{path}/")):
+        raise VcsUnavailable("Bitbucket returned an invalid source entry")
+    if not isinstance(commit, dict) or commit.get("hash") != commit_sha:
+        raise VcsUnavailable("Bitbucket source entry changed commit")
+
+
+def _build_directory_entry(
+    entry_path: str, kind: object, size_value: object, attributes: list[str]
+) -> _Entry:
+    if kind == "commit_directory":
+        if size_value is not None:
+            raise VcsUnavailable("Bitbucket returned an invalid source entry")
+        return _Entry(entry_path, True, False, None)
+    if kind == "commit_file":
+        if type(size_value) is not int or not 0 <= size_value <= 1_000_000_000:
+            raise VcsUnavailable("Bitbucket returned an invalid source entry")
+        return _Entry(entry_path, False, "link" in attributes, size_value)
+    raise VcsUnavailable("Bitbucket returned an invalid source entry")
