@@ -172,8 +172,9 @@ error_line() {
     printf '(output hidden)'
   fi
 }
-# The first error line of stderr alone, past warnings such as WARN[0000] of docker compose. Only for
-# stderr of docker: in the output of psql or pg_restore a later line may quote row content.
+# The first error line of stderr alone, past warnings such as WARN[0000] of docker compose. Used for
+# docker, psql, createdb and dropdb stderr; ERROR_LINE_RE keeps only known error prefixes so row
+# content is not quoted.
 stderr_error_line() {
   grep -m 1 -E "${ERROR_LINE_RE}" "${STDERR_FILE}" || printf '(output hidden)'
 }

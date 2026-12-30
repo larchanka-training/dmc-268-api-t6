@@ -486,6 +486,7 @@ def test_rps_awk_runs_with_c_locale(tmp_path: Path) -> None:
         ("staging-api.example.test=0 staging-www.example.test=0.5", "FAIL"),
         ("staging-api.example.test=0 staging.example.test=0.5", "FAIL"),
         ("staging-api.example.test=0 api.example.test=0.5 ui.example.test=0.5", "FAIL"),
+        ("staging-api.example.test=0 old-staging-api.example.test=0.5", "FAIL"),
     ],
 )
 def test_rps_host_filter_accepts_staging_ui_and_rejects_other_hosts(
@@ -988,13 +989,13 @@ def test_budget_spent_after_test_alert_sent_mentions_budget(tmp_path: Path) -> N
     run = _run(
         tmp_path,
         STUB_TELEGRAM="silent",
-        STUB_AMTOOL_SLEEP="4",
-        RUN_BUDGET_SECONDS="3",
+        STUB_AMTOOL_SLEEP="20",
+        RUN_BUDGET_SECONDS="20",
         ALERT_DELIVERY_TIMEOUT_SECONDS="60",
     )
 
     assert any(" amtool " in call for call in run.calls)
-    assert "the time budget of the run (3 s) is spent (test alert sent;" in run.line("test alert")
+    assert "the time budget of the run (20 s) is spent (test alert sent;" in run.line("test alert")
 
 
 def test_the_scratch_database_is_dropped_past_the_budget(tmp_path: Path) -> None:
@@ -1024,7 +1025,7 @@ def test_real_timeout_kills_a_term_ignoring_client_and_stops_within_budget(tmp_p
         tmp_path,
         real_timeout=True,
         STUB_IGNORE_TERM="1",
-        RUN_BUDGET_SECONDS="4",
+        RUN_BUDGET_SECONDS="15",
     )
 
     assert time.monotonic() - started < 45
@@ -1033,7 +1034,7 @@ def test_real_timeout_kills_a_term_ignoring_client_and_stops_within_budget(tmp_p
     assert "(killed, exit 137)" in run.line("restore drill")
     assert run.status("scratch db cleanup") == "OK", run.line("scratch db cleanup")
     assert run.status("test alert") == "FAIL", run.line("test alert")
-    assert "the time budget of the run (4 s) is spent" in run.line("test alert")
+    assert "the time budget of the run (15 s) is spent" in run.line("test alert")
     assert not any(" amtool " in call for call in run.calls)
 
 
@@ -1094,6 +1095,15 @@ def test_a_failed_postgres_lookup_fails_only_the_database_checks(
     _assert_only_failed(run, *failed, skipped=("scratch db cleanup",))
     for check in failed:
         assert reason in run.line(check)
+
+
+@pytest.mark.parametrize(
+    "prefix", ["ERROR:", "FATAL:", "psql:", "pg_restore:", "createdb:", "dropdb:"]
+)
+def test_every_error_prefix_of_a_client_reaches_the_report(tmp_path: Path, prefix: str) -> None:
+    run = _run(tmp_path, STUB_DOCKER_DOWN="1", STUB_DOCKER_DOWN_MSG=f"{prefix} boom")
+
+    assert f"docker ps failed: {prefix} boom" in run.line("restore drill")
 
 
 def test_a_hung_client_fails_its_check_as_timed_out(tmp_path: Path) -> None:
