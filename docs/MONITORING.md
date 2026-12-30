@@ -103,7 +103,7 @@ Grafana не входит в `prod-metrics`, Prometheus — в `prod-sql`, и н
 
 | Требование | Панель дашборда | Источник |
 |---|---|---|
-| Latency LLM-запросов | `LLM call p95`, `LLM call latency` (p50/p95/max, 5 мин) | `run_actions` с `tool = 'llm.call'`: одна запись на фактический вызов провайдера, `duration_ms` (PIPELINE_SPEC §2). При промахе кэша conventions в выборку попадает и вызов conventions: вида вызова нет в колонках `run_actions`, доступных роли Grafana |
+| Latency LLM-запросов | `LLM call p95`, `LLM call latency` (p50/p95/max, 5 мин) | `run_actions` с `tool = 'llm.call'`: одна запись на фактический вызов провайдера, `duration_ms` (PIPELINE_SPEC §2). В выборку попадают все виды вызовов: conventions (при промахе кэша), review и verifier (`operation: verification`), поскольку вида вызова нет в колонках `run_actions`, доступных роли Grafana |
 | Размер очередей | `Messages waiting in review queues`, `Review queues: ready messages`, `… in work and consumers` | `rabbitmq_detailed_queue_messages_ready/unacked/consumers{queue}` |
 | RPS | `Requests per second`, `Requests per second by host` | `caddy_http_request_duration_seconds_count{host, environment}`; включает пробы (§5): по запросу в минуту на каждое пробуемое имя — они же попадают в долю 5xx и p95 по хосту |
 | Алерты об ошибках в командный канал | §5 | Prometheus → Alertmanager → Telegram |
@@ -388,6 +388,18 @@ docker compose -p dmc-268-api-prod start api worker webhook-worker
 | `BACKUP_ENCRYPTION_PASSPHRASE` | secret | одна строка ≥ 32 символов, например `openssl rand -base64 48`. Копия хранится у техлида вне GitHub: без неё бэкапы не расшифровать. Смена ключа — ниже |
 
 На хосте ключ лежит в `.env` стека (0600) в форме `rclone obscure` и как SHA-256; в `rclone obscure` он передаётся через stdin. Obscure — не шифрование: `rclone reveal` возвращает исходный ключ, так что `.env` стека мониторинга равносилен самому ключу и защищается так же (права root на VPS = доступ к бэкапам в R2).
+
+Необязательные и внутренние переменные `BACKUP_*` (задаются в `compose*.yml`, `.env` или скриптах; в GitHub их задавать не нужно):
+
+| Имя | По умолчанию | Назначение |
+|---|---|---|
+| `BACKUP_S3_PROVIDER` | `Cloudflare` | провайдер S3 в `rclone` (`deploy.sh`, `compose.offsite*.yml`) |
+| `BACKUP_S3_ALLOW_HTTP` | не задано (запрещено) | внутренний флаг для локальных smoke-тестов: при `1` `deploy.sh` допускает `http://` без пути и query в `BACKUP_S3_ENDPOINT` |
+| `BACKUP_OFFSITE_RETENTION_DAYS` | `30` | срок хранения зашифрованных копий в бакете, дни (`offsite.sh`, `compose.offsite*.yml`) |
+| `BACKUP_RETENTION_DAYS` | `7` | срок хранения локальных дампов на VPS, дни (`pg-backup.sh`, `compose.yml`, `compose.prod.yml`) |
+| `BACKUP_POLL_SECONDS`, `BACKUP_RETRY_SECONDS`, `BACKUP_CHECK_DB`, `BACKUP_SNAPSHOT_WAIT_SECONDS` | `300`, `3600`, `dmc_restore_check`, `300` | внутренние параметры `pg-backup.sh` (период опроса, пауза повтора, имя временной БД проверки, ожидание снимка) |
+| `BACKUP_OFFSITE_POLL_SECONDS`, `BACKUP_OFFSITE_REMOTE`, `BACKUP_ENVIRONMENT` | `900`, `secure:`, `staging \| prod` | внутренние параметры `offsite.sh` и `pg-backup.sh` (период опроса, remote `rclone`, метка окружения) |
+| `BACKUP_ENCRYPTION_PASSPHRASE_SHA256`, `BACKUP_ENCRYPTION_PASSWORD_OBSCURED` | генерирует `deploy.sh` | внутренние производные ключа шифрования в `.env` стека (не редактировать вручную) |
 
 **Смена ключа.** Имена файлов не шифруются (`FILENAME_ENCRYPTION=off`): после смены ключа старые `*.dump.bin` по-прежнему видны `rclone ls` и удаляются по `--min-age 30d`, ошибок прохода нет. Новые копии шифруются новым ключом, старые читаются только прежним — его хранят ещё 30 дней, пока старые копии не удалятся. Проверено на `rclone/rclone:1.75.2`: копия под ключом A, затем ключ B — `ls` видит обе, `cat` старой под B даёт `bad password`, под A читается, `delete --min-age 30d` под B удаляет старую.
 
