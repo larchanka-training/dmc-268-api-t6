@@ -197,6 +197,54 @@ def proven_metadata_only(snapshot: DiffSnapshot) -> bool:
     return False
 
 
+def _excluded_omission(
+    snapshot: DiffSnapshot, file: DiffFile, ignore: IgnoreResult | None
+) -> FileOmissionReason | None:
+    if ignore is not None and ignore.decision_for(file.file_id) is not None:
+        return FileOmissionReason.IGNORED_FILE
+    if (
+        ignore is not None and file.file_id in ignore.builtin_file_ids
+    ) or snapshot.omission_reason == "generated":
+        return FileOmissionReason.GENERATED
+    if is_proven_empty_snapshot(snapshot):
+        return FileOmissionReason.EMPTY_FILE
+    if snapshot.omission_reason == "binary" or file.patch_state is PatchState.BINARY:
+        return FileOmissionReason.BINARY
+    return None
+
+
+def _non_excluded_omission(
+    snapshot: DiffSnapshot, file: DiffFile, *, summary_only: bool
+) -> FileOmissionReason | None:
+    reason: FileOmissionReason | None = None
+    if snapshot.omission_reason == "too_large":
+        reason = FileOmissionReason.TOO_LARGE
+    elif summary_only:
+        reason = (
+            FileOmissionReason.MISSING_PATCH
+            if snapshot.omission_reason == "missing_patch"
+            else FileOmissionReason.SUMMARY_ONLY
+        )
+    elif proven_metadata_only(snapshot):
+        reason = FileOmissionReason.UNSUPPORTED_CHANGE
+    elif (patch_reason := _PATCH_STATE_REASONS.get(file.patch_state)) is not None:
+        reason = patch_reason
+    elif snapshot.review_patch is not None and (
+        snapshot.review_patch != snapshot_vcs_file(snapshot).patch
+    ):
+        reason = FileOmissionReason.REVIEW_INPUT_INCOMPLETE
+    return reason
+
+
+def _is_reviewable_snapshot(snapshot: DiffSnapshot, file: DiffFile) -> bool:
+    return (
+        file.anchorable
+        and snapshot.review_patch is not None
+        and snapshot.omission_reason is None
+        and snapshot.changes == snapshot.additions + snapshot.deletions > 0
+    )
+
+
 def classify_run_file(
     snapshot: DiffSnapshot,
     file: DiffFile,
@@ -207,37 +255,13 @@ def classify_run_file(
     """Return the single final omission of ``file`` in CVS §2.2 order, or ``None`` if reviewed."""
     if file.omission_reason is not None:
         return _omission(FileOmissionReason(file.omission_reason.value))
-    if ignore is not None and ignore.decision_for(file.file_id) is not None:
-        return _omission(FileOmissionReason.IGNORED_FILE)
-    if (
-        ignore is not None and file.file_id in ignore.builtin_file_ids
-    ) or snapshot.omission_reason == "generated":
-        return _omission(FileOmissionReason.GENERATED)
-    if is_proven_empty_snapshot(snapshot):
-        return _omission(FileOmissionReason.EMPTY_FILE)
-    if snapshot.omission_reason == "binary" or file.patch_state is PatchState.BINARY:
-        return _omission(FileOmissionReason.BINARY)
-    if snapshot.omission_reason == "too_large":
-        return _omission(FileOmissionReason.TOO_LARGE)
-    if summary_only and snapshot.omission_reason == "missing_patch":
-        return _omission(FileOmissionReason.MISSING_PATCH)
-    if summary_only:
-        return _omission(FileOmissionReason.SUMMARY_ONLY)
-    if proven_metadata_only(snapshot):
-        return _omission(FileOmissionReason.UNSUPPORTED_CHANGE)
-    patch_reason = _PATCH_STATE_REASONS.get(file.patch_state)
-    if patch_reason is not None:
-        return _omission(patch_reason)
-    if snapshot.review_patch is not None and (
-        snapshot.review_patch != snapshot_vcs_file(snapshot).patch
-    ):
-        return _omission(FileOmissionReason.REVIEW_INPUT_INCOMPLETE)
-    if (
-        file.anchorable
-        and snapshot.review_patch is not None
-        and snapshot.omission_reason is None
-        and snapshot.changes == snapshot.additions + snapshot.deletions > 0
-    ):
+    excluded = _excluded_omission(snapshot, file, ignore)
+    if excluded is not None:
+        return _omission(excluded)
+    other = _non_excluded_omission(snapshot, file, summary_only=summary_only)
+    if other is not None:
+        return _omission(other)
+    if _is_reviewable_snapshot(snapshot, file):
         return None
     return _omission(FileOmissionReason.MISSING_PATCH)
 

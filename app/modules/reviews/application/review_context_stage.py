@@ -653,36 +653,9 @@ class ReviewContextStage:
         diff_map = resolve_unknown_line_counts(
             diff_map, ignore, builtin_excluded=self._builtin_excluded
         )
-        # The snapshot path counts an unsupported path and an unresolved identity as
-        # technical skips; a legacy run keeps them incomplete (#130 F5, TL-Q3).
-        classification = classify_run_diff(stored, diff_map, run_id=str(run_id), ignore=ignore)
-        self._file_omissions = classification.file_omissions
-        coverage = project_run_coverage(
-            stored,
-            diff_map,
-            ignore=ignore,
-            snapshot_path=self._snapshot_for_llm is not None,
-            classification=classification,
-        )
-        # Coverage keeps this ignore. The deny-set below also names binary and generated
-        # files so an import of them is withheld; classifying with that set would report
-        # those files as ``ignored``.
         classified_ignore = ignore
-        # A file the service stored as binary or generated is an exclusion for every
-        # consumer, also when an allowed file imports it: its names join the deny-set.
-        ignore = replace(
-            ignore,
-            denied_paths=ignore.denied_paths
-            | _service_excluded_names(stored, diff_map, classification),
-        )
-        self._denied_paths = ignore.denied_paths
-        # Only file_omissions proves an ignored file: the deny-set also holds binary and
-        # empty names and every name of a file whose identity is unresolved.
-        self._ignored_file_paths = _service_excluded_names(
-            stored, diff_map, classification, reasons=_IGNORED_FILE_REASONS
-        )
-        self._binary_file_paths = _service_excluded_names(
-            stored, diff_map, classification, reasons=_BINARY_FILE_REASONS
+        classification, coverage, ignore = self._apply_file_omissions(
+            run_id, stored, diff_map, classified_ignore
         )
         # The effective exclusion: a mask of the repository, a built-in exclusion of any
         # name of the file, or a binary file. Decided here, so a skip never depends on the
@@ -1026,6 +999,41 @@ class ReviewContextStage:
             response["coverage"] = coverage.to_json()
         return response
 
+    def _apply_file_omissions(
+        self,
+        run_id: UUID,
+        stored: list[DiffSnapshot],
+        diff_map: DiffMap,
+        ignore: IgnoreResult,
+    ) -> tuple[RunDiffClassification, RunCoverage, IgnoreResult]:
+        """Compute immutable ``file_omissions``, coverage, and derived deny/anchor sets."""
+        # The snapshot path counts an unsupported path and an unresolved identity as
+        # technical skips; a legacy run keeps them incomplete (#130 F5, TL-Q3).
+        classification = classify_run_diff(stored, diff_map, run_id=str(run_id), ignore=ignore)
+        self._file_omissions = classification.file_omissions
+        coverage = project_run_coverage(
+            stored,
+            diff_map,
+            ignore=ignore,
+            snapshot_path=self._snapshot_for_llm is not None,
+            classification=classification,
+        )
+        # A file excluded by policy or service facts is withheld from every consumer;
+        # classifying with the expanded deny-set would mislabel binary/empty as ignored.
+        effective_ignore = replace(
+            ignore,
+            denied_paths=ignore.denied_paths
+            | _service_excluded_names(stored, diff_map, classification),
+        )
+        self._denied_paths = effective_ignore.denied_paths
+        self._ignored_file_paths = _service_excluded_names(
+            stored, diff_map, classification, reasons=_IGNORED_FILE_REASONS
+        )
+        self._binary_file_paths = _service_excluded_names(
+            stored, diff_map, classification, reasons=_BINARY_FILE_REASONS
+        )
+        return classification, coverage, effective_ignore
+
     async def _record_nothing_to_review(
         self,
         run_id: UUID,
@@ -1037,9 +1045,6 @@ class ReviewContextStage:
         files: int,
         coverage: RunCoverage | None = None,
         classification: RunDiffClassification | None = None,
-        diff_map: DiffMap | None = None,
-        ignored_files: int | None = None,
-        reason: str | None = None,
     ) -> dict[str, Any]:
         """Record ``context.build`` for a change the context is not built for; return it."""
         response = self._nothing_to_review_response(
@@ -1048,9 +1053,6 @@ class ReviewContextStage:
             files=files,
             coverage=coverage,
             classification=classification,
-            diff_map=diff_map,
-            ignored_files=ignored_files,
-            reason=reason,
         )
         request = {"head_sha": head_sha, "policy_snapshot_id": str(snapshot.snapshot_id)}
         async with traced_step(self._trace, run_id, "context.build", request) as step:
