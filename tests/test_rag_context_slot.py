@@ -57,6 +57,7 @@ from app.modules.reviews.application.review_ignore import (
     parse_review_ignore,
 )
 from app.modules.reviews.application.run_failures import RunCancelled, RunFailure
+from app.modules.reviews.application.run_trace import REDACTED_STEP_ERROR_MESSAGE
 from tests.rag_context_fakes import (
     _BASE,
     _HEAD,
@@ -466,7 +467,9 @@ def test_a_failing_rag_slot_keeps_every_other_level_and_reports_the_error(
         without.tokens_used,
     )
     assert payload.retrieved == ()
-    assert payload.rag == RagStats(error_type="RuntimeError", error_message="x" * 1_000)
+    assert payload.rag == RagStats(
+        error_type="RuntimeError", error_message=REDACTED_STEP_ERROR_MESSAGE
+    )
     assert [record.getMessage() for record in caplog.records] == [
         f"RAG slot failed head_sha={_HEAD}"
     ]

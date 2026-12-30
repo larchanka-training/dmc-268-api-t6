@@ -89,8 +89,10 @@ from app.modules.reviews.application.run_failures import (
     RunSkipped,
 )
 from app.modules.reviews.application.run_trace import (
+    REDACTED_STEP_ERROR_MESSAGE,
     ContextPayloadStore,
     RunTrace,
+    step_error_payload,
     traced_step,
 )
 from app.modules.reviews.application.vcs_diff import (
@@ -743,12 +745,7 @@ class ReviewContextStage:
                     raise
                 _LOGGER.warning("Review context build failed run_id=%s", run_id, exc_info=True)
                 payload = None
-                error_payload: dict[str, str] = {
-                    "type": type(exc).__name__,
-                    "message": str(exc)[:1000],
-                }
-                if isinstance(exc, RunFailure):
-                    error_payload["code"] = exc.error_code
+                error_payload = step_error_payload(exc)
                 step.response = {
                     "error": error_payload,
                     "coverage": coverage.to_json(),
@@ -1075,7 +1072,9 @@ class ReviewContextStage:
             request = dict.fromkeys(
                 ("index_status", "indexed_commit_sha", "default_head_sha", "stale")
             )
-            response = {"error": {"type": type(exc).__name__, "message": str(exc)[:1000]}}
+            response = {
+                "error": {"type": type(exc).__name__, "message": REDACTED_STEP_ERROR_MESSAGE}
+            }
         else:
             found = _rag_readiness(readiness, prompt)
             if found is None:
