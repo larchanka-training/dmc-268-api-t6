@@ -39,7 +39,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, DecimalException
 from hashlib import sha256
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, cast
 from uuid import UUID, uuid4
 from xml.sax.saxutils import escape
 
@@ -804,218 +804,327 @@ class LlmGateway:
     ) -> _Outcome:
         """Check deadline, context and budget, store the manifest, then make one call."""
         await self._checkpoint(context)
-        policy = self._settings.policy
-        timeout_s = self._call_timeout_s(task, context)
-        remaining = self._seconds_left(context)
-        if remaining < timeout_s + task.reserved_seconds:
-            raise self._out_of_time(task, remaining, timeout_s, state, ",")
-        estimate = self._estimate(profile, messages, task.counter)
-        limit = self.context_limit(profile, context.engine)
-        if estimate + profile.max_output_tokens > limit:
+        spec = _CallSpec(
+            profile=profile,
+            kind=kind,
+            messages=messages,
+            task=task,
+            context=context,
+            state=state,
+            attempt=attempt,
+            manifest=manifest,
+            timeout_s=self._call_timeout_s(task, context),
+            estimate=self._estimate(profile, messages, task.counter),
+        )
+        price, quote_result, quote = await self._prepare_call_price(spec)
+        call_no = await self._reserve_call_slot(spec, price)
+        record = await self._build_call_record(spec, call_no, quote_result)
+        started = self._monotonic()
+        result = await self._invoke_transport(spec, record, price, quote, started)
+        if isinstance(result, _Outcome):
+            return result
+        response, quote, record = result
+        return await self._finish_paid_response(
+            spec, record, response, price=price, quote=quote, started=started
+        )
+
+    async def _prepare_call_price(
+        self, spec: _CallSpec
+    ) -> tuple[ModelPrice, FxQuoteResult | None, FxQuote | None]:
+        remaining = self._seconds_left(spec.context)
+        if remaining < spec.timeout_s + spec.task.reserved_seconds:
+            raise self._out_of_time(spec.task, remaining, spec.timeout_s, spec.state, ",")
+        limit = self.context_limit(spec.profile, spec.context.engine)
+        if spec.estimate + spec.profile.max_output_tokens > limit:
             raise self._failed(
                 LlmErrorCode.CONTEXT_OVERFLOW,
-                f"prompt ~{estimate} tokens + {profile.max_output_tokens} reserved exceeds {limit}",
-                state,
+                f"prompt ~{spec.estimate} tokens + {spec.profile.max_output_tokens} "
+                f"reserved exceeds {limit}",
+                spec.state,
             )
-        quote_result: FxQuoteResult | None = None
-        quote: FxQuote | None = None
-        price = profile.price
-        if is_eurouter_route(profile):
-            quote_result = await self._get_fx_quote()
-            quote = quote_result.quote if quote_result is not None else None
-            if quote is None:
-                raise self._failed(LlmErrorCode.UNAVAILABLE, "ECB EUR/USD quote unavailable", state)
-            try:
-                price = price_at_eur_quote(profile, quote.rate_usd_per_eur)
-            except (LlmConfigError, DecimalException):
-                raise self._failed(
-                    LlmErrorCode.UNAVAILABLE, "ECB EUR/USD quote cannot price this call", state
-                ) from None
-            remaining = self._seconds_left(context)
-            if remaining < timeout_s + task.reserved_seconds:
-                raise self._out_of_time(task, remaining, timeout_s, state, ";")
-        spent = await self._ledger.run_cost_usd(context.run_id)
-        next_cost = price.cost_usd(tokens_in=estimate, tokens_out=profile.max_output_tokens)
-        cost_limit = policy.run_cost_limit_usd[context.engine]
+        if not is_eurouter_route(spec.profile):
+            return spec.profile.price, None, None
+        quote_result = await self._get_fx_quote()
+        quote = quote_result.quote if quote_result is not None else None
+        if quote is None:
+            raise self._failed(
+                LlmErrorCode.UNAVAILABLE, "ECB EUR/USD quote unavailable", spec.state
+            )
+        try:
+            price = price_at_eur_quote(spec.profile, quote.rate_usd_per_eur)
+        except (LlmConfigError, DecimalException):
+            raise self._failed(
+                LlmErrorCode.UNAVAILABLE, "ECB EUR/USD quote cannot price this call", spec.state
+            ) from None
+        remaining = self._seconds_left(spec.context)
+        if remaining < spec.timeout_s + spec.task.reserved_seconds:
+            raise self._out_of_time(spec.task, remaining, spec.timeout_s, spec.state, ";")
+        return price, quote_result, quote
+
+    async def _reserve_call_slot(self, spec: _CallSpec, price: ModelPrice) -> int:
+        policy = self._settings.policy
+        spent = await self._ledger.run_cost_usd(spec.context.run_id)
+        next_cost = price.cost_usd(
+            tokens_in=spec.estimate, tokens_out=spec.profile.max_output_tokens
+        )
+        cost_limit = policy.run_cost_limit_usd[spec.context.engine]
         if spent + next_cost > cost_limit:
             raise self._failed(
                 LlmErrorCode.BUDGET_EXCEEDED,
                 f"run spent ${spent} and the next call may cost ${next_cost}, limit ${cost_limit}",
-                state,
+                spec.state,
             )
-
-        # Detect retirement during FX/ledger awaits before consuming the shared
-        # attempt call allowance; transport also fences every actual HTTP request.
-        await self._checkpoint(context)
-        remaining = self._seconds_left(context)
-        if remaining < timeout_s + task.reserved_seconds:
-            raise self._out_of_time(task, remaining, timeout_s, state, ";")
-
-        if attempt.calls >= policy.max_calls_per_attempt - task.reserved_calls:
-            # Guards concurrent generations of one attempt, not only their entry.
+        # Detect retirement during FX/ledger awaits before consuming the shared attempt allowance.
+        await self._checkpoint(spec.context)
+        remaining = self._seconds_left(spec.context)
+        if remaining < spec.timeout_s + spec.task.reserved_seconds:
+            raise self._out_of_time(spec.task, remaining, spec.timeout_s, spec.state, ";")
+        if spec.attempt.calls >= policy.max_calls_per_attempt - spec.task.reserved_calls:
             raise self._failed(
-                LlmErrorCode.UNAVAILABLE, _calls_exhausted(context, attempt, task), state
+                LlmErrorCode.UNAVAILABLE,
+                _calls_exhausted(spec.context, spec.attempt, spec.task),
+                spec.state,
             )
-        # The slot is claimed before the manifest write awaits: a concurrent generation of the
-        # attempt sees it taken. A failed write fails the run, so the slot is never given back.
-        state.calls += 1
-        attempt.calls += 1
-        call_no = attempt.calls
-        # E-3 and the manifest row: snapshot-path tasks only, so a legacy call is unchanged.
-        snapshot = task.policy_snapshot
-        named = manifest if snapshot is not None else None
-        manifest_id = await self._store_manifest(task, named, context, state, estimate, messages)
-        started_at = self._clock.now()
-        started = self._monotonic()
-        record = _RecordDraft(
-            kind=kind,
-            model=profile.model,
+        # Claim before manifest write awaits so concurrent generations see the slot taken.
+        spec.state.calls += 1
+        spec.attempt.calls += 1
+        return spec.attempt.calls
+
+    async def _build_call_record(
+        self, spec: _CallSpec, call_no: int, quote_result: FxQuoteResult | None
+    ) -> _RecordDraft:
+        snapshot = spec.task.policy_snapshot
+        named = spec.manifest if snapshot is not None else None
+        manifest_id = await self._store_manifest(
+            spec.task, named, spec.context, spec.state, spec.estimate, spec.messages
+        )
+        return _RecordDraft(
+            kind=spec.kind,
+            model=spec.profile.model,
             call_no=call_no,
-            context=context,
-            timeout_s=timeout_s,
-            estimate=estimate,
-            started_at=started_at,
-            operation=task.operation,
+            context=spec.context,
+            timeout_s=spec.timeout_s,
+            estimate=spec.estimate,
+            started_at=self._clock.now(),
+            operation=spec.task.operation,
             fx=_fx_provenance(quote_result),
             call_id=None if named is None else named.call_id,
             stage=None if named is None else named.stage,
             policy_snapshot_id=None if snapshot is None or named is None else snapshot.snapshot_id,
             manifest_id=manifest_id,
-            redact_answer=task.redact_answer,
+            redact_answer=spec.task.redact_answer,
         )
 
-        # Whether the transport has sent this call's request on a key (CVS §7.3).
+    async def _invoke_transport(
+        self,
+        spec: _CallSpec,
+        record: _RecordDraft,
+        price: ModelPrice,
+        quote: FxQuote | None,
+        started: float,
+    ) -> tuple[ChatResponse, FxQuote | None, _RecordDraft] | _Outcome:
         sent = False
 
         async def checkpoint() -> None:
             nonlocal sent
-            await self._checkpoint(context)
-            remaining = self._seconds_left(context)
-            if remaining < timeout_s + task.reserved_seconds:
-                raise self._out_of_time(task, remaining, timeout_s, state, ";", after_send=sent)
+            await self._checkpoint(spec.context)
+            remaining = self._seconds_left(spec.context)
+            if remaining < spec.timeout_s + spec.task.reserved_seconds:
+                raise self._out_of_time(
+                    spec.task, remaining, spec.timeout_s, spec.state, ";", after_send=sent
+                )
             # The transport posts on its next key as soon as this returns.
             sent = True
 
         try:
             response = await self._transport.complete(
                 ChatRequest(
-                    profile=profile,
-                    messages=messages,
-                    response_schema=task.schema,
-                    timeout_s=timeout_s,
+                    profile=spec.profile,
+                    messages=spec.messages,
+                    response_schema=spec.task.schema,
+                    timeout_s=spec.timeout_s,
                 ),
                 checkpoint=checkpoint,
             )
         except TransportPaidAnswerError as error:
-            duration_ms = _elapsed_ms(started, self._monotonic())
-            paid_response = error.paid_response
-            if (
-                paid_response.cost is not None
-                and paid_response.cost_currency == "EUR"
-                and quote is None
-            ):
-                try:
-                    quote_result = await self._get_fx_quote()
-                except asyncio.CancelledError:
-                    usage = self._usage(
-                        profile,
-                        task.operation,
-                        paid_response,
-                        estimate,
-                        price,
-                        quote,
-                        conservative=True,
-                    )
-                    await self._record_paid_answer(
-                        context, state, record, duration_ms, paid_response, usage
-                    )
-                    raise
-                quote = quote_result.quote if quote_result is not None else None
-                record = replace(record, fx=_fx_provenance(quote_result))
-            usage = self._usage(
-                profile, task.operation, paid_response, estimate, price, quote, conservative=True
+            await self._handle_paid_answer_error(
+                spec, record, error, price=price, quote=quote, started=started
             )
-            await self._record_paid_answer(
-                context, state, record, duration_ms, paid_response, usage, paid_metadata_error=True
-            )
-            raise self._failed(LlmErrorCode.INVALID_OUTPUT, error.message, state) from None
         except _RefusedAfterSendError as refused:
             # An earlier key's request went out: the call was made and keeps its row (§2).
-            await self._record_trace(
-                context,
-                record.finish(
-                    _elapsed_ms(started, self._monotonic()),
-                    error=LlmCallError(refused.error_code, None, refused.message),
-                ),
-            )
+            elapsed = _elapsed_ms(started, self._monotonic())
+            err = LlmCallError(refused.error_code, None, refused.message)
+            await self._record_trace(spec.context, record.finish(elapsed, error=err))
             raise
         except TransportError as error:
-            duration_ms = _elapsed_ms(started, self._monotonic())
-            await self._record_trace(
-                context,
-                record.finish(
-                    duration_ms,
-                    error=LlmCallError(error.error_class, error.http_status, error.message),
-                ),
-            )
-            logger.info(
-                "llm call failed",
-                extra={
-                    "run_id": str(context.run_id),
-                    "kind": kind.value,
-                    "model": profile.model,
-                    "error_class": error.error_class.value,
-                    "http_status": error.http_status,
-                    "duration_ms": duration_ms,
-                },
-            )
-            if error.error_class is LlmErrorCode.CONTEXT_OVERFLOW:
-                raise self._failed(error.error_class, error.message, state) from None
-            return _Outcome(
-                error=error.error_class,
-                message=error.message,
-                retryable=error.retryable,
-                retry_after_s=error.retry_after_s,
-                longest_retry_after_s=error.longest_retry_after_s,
-            )
+            return await self._handle_transport_error(spec, record, error, started)
+        return response, quote, record
 
-        duration_ms = _elapsed_ms(started, self._monotonic())
-        if response.cost is not None and response.cost_currency == "EUR" and quote is None:
-            try:
-                quote_result = await self._get_fx_quote()
-            except asyncio.CancelledError:
-                # The provider has already answered. Keep its raw answer and charge
-                # conservatively before letting the worker watchdog stop this call.
-                usage = self._usage(
-                    profile, task.operation, response, estimate, price, quote, conservative=True
-                )
-                await self._record_paid_answer(context, state, record, duration_ms, response, usage)
-                raise
-            quote = quote_result.quote if quote_result is not None else None
-            record = replace(record, fx=_fx_provenance(quote_result))
+    async def _resolve_eur_quote_for_response(
+        self,
+        spec: _CallSpec,
+        record: _RecordDraft,
+        response: ChatResponse,
+        *,
+        price: ModelPrice,
+        quote: FxQuote | None,
+        duration_ms: int,
+    ) -> tuple[FxQuote | None, _RecordDraft]:
+        if response.cost is None or response.cost_currency != "EUR" or quote is not None:
+            return quote, record
         try:
-            usage = self._usage(profile, task.operation, response, estimate, price, quote)
-        except _CostMetadataError as error:
+            quote_result = await self._get_fx_quote()
+        except asyncio.CancelledError:
+            # The provider already answered: keep raw answer and charge conservatively.
             usage = self._usage(
-                profile, task.operation, response, estimate, price, quote, conservative=True
+                spec.profile,
+                spec.task.operation,
+                response,
+                spec.estimate,
+                price,
+                quote,
+                conservative=True,
             )
             await self._record_paid_answer(
-                context, state, record, duration_ms, response, usage, paid_metadata_error=True
+                spec.context, spec.state, record, duration_ms, response, usage
             )
-            raise self._failed(LlmErrorCode.INVALID_OUTPUT, str(error), state) from None
-        await self._record_paid_answer(context, state, record, duration_ms, response, usage)
+            raise
+        return (
+            quote_result.quote if quote_result is not None else None,
+            replace(record, fx=_fx_provenance(quote_result)),
+        )
+
+    async def _handle_paid_answer_error(
+        self,
+        spec: _CallSpec,
+        record: _RecordDraft,
+        error: TransportPaidAnswerError,
+        *,
+        price: ModelPrice,
+        quote: FxQuote | None,
+        started: float,
+    ) -> Never:
+        duration_ms = _elapsed_ms(started, self._monotonic())
+        paid_response = error.paid_response
+        quote, record = await self._resolve_eur_quote_for_response(
+            spec, record, paid_response, price=price, quote=quote, duration_ms=duration_ms
+        )
+        usage = self._usage(
+            spec.profile,
+            spec.task.operation,
+            paid_response,
+            spec.estimate,
+            price,
+            quote,
+            conservative=True,
+        )
+        await self._record_paid_answer(
+            spec.context,
+            spec.state,
+            record,
+            duration_ms,
+            paid_response,
+            usage,
+            paid_metadata_error=True,
+        )
+        raise self._failed(LlmErrorCode.INVALID_OUTPUT, error.message, spec.state) from None
+
+    async def _handle_transport_error(
+        self, spec: _CallSpec, record: _RecordDraft, error: TransportError, started: float
+    ) -> _Outcome:
+        duration_ms = _elapsed_ms(started, self._monotonic())
+        call_error = LlmCallError(error.error_class, error.http_status, error.message)
+        await self._record_trace(spec.context, record.finish(duration_ms, error=call_error))
+        logger.info(
+            "llm call failed",
+            extra={
+                "run_id": str(spec.context.run_id),
+                "kind": spec.kind.value,
+                "model": spec.profile.model,
+                "error_class": error.error_class.value,
+                "http_status": error.http_status,
+                "duration_ms": duration_ms,
+            },
+        )
+        if error.error_class is LlmErrorCode.CONTEXT_OVERFLOW:
+            raise self._failed(error.error_class, error.message, spec.state) from None
+        return _Outcome(
+            error=error.error_class,
+            message=error.message,
+            retryable=error.retryable,
+            retry_after_s=error.retry_after_s,
+            longest_retry_after_s=error.longest_retry_after_s,
+        )
+
+    async def _finish_paid_response(
+        self,
+        spec: _CallSpec,
+        record: _RecordDraft,
+        response: ChatResponse,
+        *,
+        price: ModelPrice,
+        quote: FxQuote | None,
+        started: float,
+    ) -> _Outcome:
+        duration_ms = _elapsed_ms(started, self._monotonic())
+        quote, record = await self._resolve_eur_quote_for_response(
+            spec, record, response, price=price, quote=quote, duration_ms=duration_ms
+        )
+        usage = await self._compute_paid_usage(
+            spec, record, response, price=price, quote=quote, duration_ms=duration_ms
+        )
+        await self._record_paid_answer(
+            spec.context, spec.state, record, duration_ms, response, usage
+        )
         logger.info(
             "llm call answered",
             extra={
-                "run_id": str(context.run_id),
-                "kind": kind.value,
+                "run_id": str(spec.context.run_id),
+                "kind": spec.kind.value,
                 "model": usage.model,
                 "tokens_in": usage.tokens_in,
                 "tokens_out": usage.tokens_out,
                 "duration_ms": duration_ms,
             },
         )
-        return _validated(response, task, manifest, context.run_id, self._settings.policy)
+        return _validated(
+            response, spec.task, spec.manifest, spec.context.run_id, self._settings.policy
+        )
+
+    async def _compute_paid_usage(
+        self,
+        spec: _CallSpec,
+        record: _RecordDraft,
+        response: ChatResponse,
+        *,
+        price: ModelPrice,
+        quote: FxQuote | None,
+        duration_ms: int,
+    ) -> LlmUsage:
+        try:
+            return self._usage(
+                spec.profile, spec.task.operation, response, spec.estimate, price, quote
+            )
+        except _CostMetadataError as error:
+            usage = self._usage(
+                spec.profile,
+                spec.task.operation,
+                response,
+                spec.estimate,
+                price,
+                quote,
+                conservative=True,
+            )
+            await self._record_paid_answer(
+                spec.context,
+                spec.state,
+                record,
+                duration_ms,
+                response,
+                usage,
+                paid_metadata_error=True,
+            )
+            raise self._failed(LlmErrorCode.INVALID_OUTPUT, str(error), spec.state) from None
 
     async def _store_manifest(
         self,
@@ -1547,3 +1656,17 @@ def rendered_messages_sha256(messages: tuple[ChatMessage, ...]) -> str:
 
 def _elapsed_ms(started: float, finished: float) -> int:
     return max(int((finished - started) * 1000), 0)
+
+
+@dataclass(frozen=True)
+class _CallSpec:
+    profile: ModelProfile
+    kind: LlmCallKind
+    messages: tuple[ChatMessage, ...]
+    task: StructuredTask
+    context: RunCallContext
+    state: _AttemptState
+    attempt: _AttemptCalls
+    manifest: CallManifest | None
+    timeout_s: float
+    estimate: int

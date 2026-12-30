@@ -22,6 +22,7 @@ from app.modules.reviews.application.policy_snapshot import (
     RULES_DOCUMENT_PATH,
     CallManifest,
     ExecutionProfile,
+    ManifestBlock,
     PolicyDocument,
     PolicySnapshot,
     SourceRole,
@@ -301,177 +302,189 @@ def verify_provenance_pre_send_guard(
         ignore_policy = snapshot_ignore_policy(snapshot)
         ignore_matcher = IgnoreMatcher(ignore_policy, policy_base_sha=snapshot.policy_base_sha)
     for block in manifest.blocks:
-        # 1. Role and kind validation
-        if block.source_role not in _ALLOWED_SOURCE_ROLES:
-            raise PolicyError(
-                PolicyErrorCode.CONTEXT_VIOLATION,
-                f"Block '{block.block_id}' has disallowed source_role: '{block.source_role}'",
-            )
-        allowed_kinds = _ROLE_KIND_MAP.get(block.source_role, frozenset())
-        if block.source_kind not in allowed_kinds:
-            raise PolicyError(
-                PolicyErrorCode.CONTEXT_VIOLATION,
-                f"Block '{block.block_id}' with role '{block.source_role}' "
-                f"has disallowed source_kind: '{block.source_kind}'",
-            )
-
-        # 2. Path validation
+        _guard_role_and_kind(block)
         if block.path is not None:
-            path_str = block.path
-            if not path_str:
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' has empty path",
-                )
-            try:
-                encoded = path_str.encode("utf-8")
-            except UnicodeEncodeError as err:
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' path has invalid encoding",
-                ) from err
-            if len(encoded) > 1024:
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' path exceeds 1024 bytes limit",
-                )
-            segments = path_str.split("/")
-            if len(segments) > 128:
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' path exceeds 128 segments limit",
-                )
-            if ".." in segments or "." in segments or any(s == "" for s in segments):
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' path violates repository path contract: "
-                    "directory traversal or empty segment",
-                )
-            if not is_supported_path(path_str):
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' references unsupported path",
-                )
-            mask = ignore_matcher.match(path_str) if ignore_matcher is not None else None
-            if mask is not None:
-                # CONTRACT: a mask only comes from the matcher built over ignore_policy.
-                assert ignore_policy is not None and snapshot is not None
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' references ignored path matching deny-set",
-                    source_path=RULES_DOCUMENT_PATH,
-                    policy_base_sha=snapshot.policy_base_sha,
-                    # No line when the rules text no longer gives back the stored masks.
-                    line=next(
-                        (item.line for item in ignore_policy.source_lines if item.pattern == mask),
-                        None,
-                    ),
-                    excerpt=mask,
-                )
-
-        # 3. Revision validation
-        is_code = (
-            block.source_role
-            in {
-                SourceRole.DIFF,
-                SourceRole.SOURCE_EXCERPT,
-                SourceRole.AST_EXCERPT,
-                SourceRole.RETRIEVED_EXCERPT,
-            }
-            or block.source_kind == "source_code"
-        )
+            _guard_block_path(block, ignore_policy, ignore_matcher, snapshot)
+        is_code = _is_code_block(block)
         if block.revision is not None:
-            if is_code:
-                if block.side == "LEFT":
-                    diff_old_sha = (
-                        context.pr_meta.diff_old_sha
-                        if context is not None and context.pr_meta is not None
-                        else None
-                    )
-                    if not diff_old_sha or block.revision != diff_old_sha:
-                        raise PolicyError(
-                            PolicyErrorCode.CONTEXT_VIOLATION,
-                            f"Block '{block.block_id}' LEFT revision does not match "
-                            f"PR revisions: diff_old_sha '{diff_old_sha}'",
-                        )
-                else:
-                    head_sha = (
-                        context.pr_meta.head_sha
-                        if context is not None and context.pr_meta is not None
-                        else None
-                    )
-                    # Fail closed like LEFT (D7, #144): without a head no revision passes.
-                    if not head_sha or block.revision != head_sha:
-                        raise PolicyError(
-                            PolicyErrorCode.CONTEXT_VIOLATION,
-                            f"Block '{block.block_id}' revision does not match "
-                            f"PR revisions: head_sha '{head_sha}'",
-                        )
-            elif (
-                block.source_role == SourceRole.POLICY_DOCUMENT
-                and snapshot is not None
-                and block.revision != snapshot.policy_base_sha
-            ):
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' revision does not match policy_base_sha",
-                )
-
-        # 4. Repository validation (D7, #144): a code block belongs to the snapshot's
-        # repository, and a RAG block always names one and the revision it was read at.
+            _guard_block_revision(block, is_code, context, snapshot)
         if is_code:
-            if block.source_role == SourceRole.RETRIEVED_EXCERPT and block.repository_id is None:
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' has no repository",
-                )
-            if block.source_role == SourceRole.RETRIEVED_EXCERPT and block.revision is None:
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' has no revision",
-                )
-            if (
-                snapshot is not None
-                and block.repository_id is not None
-                and block.repository_id != snapshot.repository_id
-            ):
-                raise PolicyError(
-                    PolicyErrorCode.CONTEXT_VIOLATION,
-                    f"Block '{block.block_id}' repository does not match the policy snapshot",
-                )
-
-        # 5. Policy document snapshot checks
+            _guard_block_repository(block, snapshot)
         if snapshot is not None:
-            if block.source_kind == "repository_rules":
-                if not snapshot.rules.is_present:
-                    raise PolicyError(
-                        PolicyErrorCode.CONTEXT_VIOLATION,
-                        "Rules block present but snapshot has no rules document",
-                    )
-                if (
-                    block.content_sha256
-                    and snapshot.rules.text_sha256
-                    and block.content_sha256 != snapshot.rules.text_sha256
-                ):
-                    raise PolicyError(
-                        PolicyErrorCode.CONTEXT_VIOLATION,
-                        "Rules block checksum mismatch with policy snapshot",
-                    )
-            elif block.source_kind == "project_conventions_document":
-                if not snapshot.agents.is_present:
-                    raise PolicyError(
-                        PolicyErrorCode.CONTEXT_VIOLATION,
-                        "Agents block present but snapshot has no agents document",
-                    )
-                if (
-                    block.content_sha256
-                    and snapshot.agents.text_sha256
-                    and block.content_sha256 != snapshot.agents.text_sha256
-                ):
-                    raise PolicyError(
-                        PolicyErrorCode.CONTEXT_VIOLATION,
-                        "Agents block checksum mismatch with policy snapshot",
-                    )
+            _guard_policy_document(block, snapshot)
+
+
+def _is_code_block(block: ManifestBlock) -> bool:
+    return (
+        block.source_role
+        in {
+            SourceRole.DIFF,
+            SourceRole.SOURCE_EXCERPT,
+            SourceRole.AST_EXCERPT,
+            SourceRole.RETRIEVED_EXCERPT,
+        }
+        or block.source_kind == "source_code"
+    )
+
+
+def _guard_role_and_kind(block: ManifestBlock) -> None:
+    if block.source_role not in _ALLOWED_SOURCE_ROLES:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' has disallowed source_role: '{block.source_role}'",
+        )
+    allowed_kinds = _ROLE_KIND_MAP.get(block.source_role, frozenset())
+    if block.source_kind not in allowed_kinds:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' with role '{block.source_role}' "
+            f"has disallowed source_kind: '{block.source_kind}'",
+        )
+
+
+def _guard_block_path(
+    block: ManifestBlock,
+    ignore_policy: IgnorePolicy | None,
+    ignore_matcher: IgnoreMatcher | None,
+    snapshot: PolicySnapshot | None,
+) -> None:
+    path_str = block.path
+    assert path_str is not None
+    if not path_str:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION, f"Block '{block.block_id}' has empty path"
+        )
+    try:
+        encoded = path_str.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' path has invalid encoding",
+        ) from err
+    if len(encoded) > 1024:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' path exceeds 1024 bytes limit",
+        )
+    _check_path_segments(block.block_id, path_str)
+    mask = ignore_matcher.match(path_str) if ignore_matcher is not None else None
+    if mask is not None:
+        # CONTRACT: a mask only comes from the matcher built over ignore_policy.
+        assert ignore_policy is not None and snapshot is not None
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' references ignored path matching deny-set",
+            source_path=RULES_DOCUMENT_PATH,
+            policy_base_sha=snapshot.policy_base_sha,
+            # No line when the rules text no longer gives back the stored masks.
+            line=next(
+                (item.line for item in ignore_policy.source_lines if item.pattern == mask),
+                None,
+            ),
+            excerpt=mask,
+        )
+
+
+def _check_path_segments(block_id: str, path_str: str) -> None:
+    segments = path_str.split("/")
+    if len(segments) > 128:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block_id}' path exceeds 128 segments limit",
+        )
+    if ".." in segments or "." in segments or any(s == "" for s in segments):
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block_id}' path violates repository path contract: "
+            "directory traversal or empty segment",
+        )
+    if not is_supported_path(path_str):
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block_id}' references unsupported path",
+        )
+
+
+def _guard_block_revision(
+    block: ManifestBlock,
+    is_code: bool,
+    context: ReviewContext | None,
+    snapshot: PolicySnapshot | None,
+) -> None:
+    if is_code:
+        _guard_code_revision(block, context)
+    elif (
+        block.source_role == SourceRole.POLICY_DOCUMENT
+        and snapshot is not None
+        and block.revision != snapshot.policy_base_sha
+    ):
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' revision does not match policy_base_sha",
+        )
+
+
+def _guard_code_revision(block: ManifestBlock, context: ReviewContext | None) -> None:
+    meta = context.pr_meta if context is not None else None
+    if block.side == "LEFT":
+        diff_old_sha = meta.diff_old_sha if meta is not None else None
+        if not diff_old_sha or block.revision != diff_old_sha:
+            raise PolicyError(
+                PolicyErrorCode.CONTEXT_VIOLATION,
+                f"Block '{block.block_id}' LEFT revision does not match "
+                f"PR revisions: diff_old_sha '{diff_old_sha}'",
+            )
+    else:
+        head_sha = meta.head_sha if meta is not None else None
+        # Fail closed like LEFT (D7, #144): without a head no revision passes.
+        if not head_sha or block.revision != head_sha:
+            raise PolicyError(
+                PolicyErrorCode.CONTEXT_VIOLATION,
+                f"Block '{block.block_id}' revision does not match "
+                f"PR revisions: head_sha '{head_sha}'",
+            )
+
+
+def _guard_block_repository(block: ManifestBlock, snapshot: PolicySnapshot | None) -> None:
+    # D7, #144: a code block belongs to the snapshot's repository, and a RAG block always
+    # names one and the revision it was read at.
+    if block.source_role == SourceRole.RETRIEVED_EXCERPT and block.repository_id is None:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION, f"Block '{block.block_id}' has no repository"
+        )
+    if block.source_role == SourceRole.RETRIEVED_EXCERPT and block.revision is None:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION, f"Block '{block.block_id}' has no revision"
+        )
+    if (
+        snapshot is not None
+        and block.repository_id is not None
+        and block.repository_id != snapshot.repository_id
+    ):
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"Block '{block.block_id}' repository does not match the policy snapshot",
+        )
+
+
+def _guard_policy_document(block: ManifestBlock, snapshot: PolicySnapshot) -> None:
+    if block.source_kind == "repository_rules":
+        _check_policy_doc(block, snapshot.rules, "Rules")
+    elif block.source_kind == "project_conventions_document":
+        _check_policy_doc(block, snapshot.agents, "Agents")
+
+
+def _check_policy_doc(block: ManifestBlock, doc: PolicyDocument, label: str) -> None:
+    if not doc.is_present:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"{label} block present but snapshot has no {label.lower()} document",
+        )
+    if block.content_sha256 and doc.text_sha256 and block.content_sha256 != doc.text_sha256:
+        raise PolicyError(
+            PolicyErrorCode.CONTEXT_VIOLATION,
+            f"{label} block checksum mismatch with policy snapshot",
+        )
 
 
 def prompt_tokens(context: ReviewContext, counter: TokenCounter) -> int:

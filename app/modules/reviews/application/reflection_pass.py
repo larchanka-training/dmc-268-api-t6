@@ -628,151 +628,53 @@ class VerifierPromptBuilder:
     ) -> tuple[VerifierPrompt, CallManifest]:
         """The verifier prompt and its manifest; ``max_prompt_tokens`` is the route window."""
         call_id = call_id or uuid.uuid4()
-
-        # Check prompt checksum if snapshot binds verifier prompt
-        if context.policy_snapshot is not None:
-            bindings = context.policy_snapshot.prompt_bindings
-            bound_version = bindings.verifier_version
-            if bound_version and (
-                bound_version != self._verifier_version
-                or bound_version in _UNSUPPORTED_SNAPSHOT_VERIFIER_VERSIONS
-            ):
-                self._raw_prompt, self._system_prompt = _load_verifier_prompt(bound_version)
-                self._verifier_version = bound_version
-
-            expected_checksum = bindings.verifier_checksum
-            actual_checksum = sha256(self._raw_prompt.encode("utf-8")).hexdigest()
-            if not expected_checksum or actual_checksum != expected_checksum:
-                raise PolicyError(
-                    PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
-                    f"Verifier prompt checksum mismatch: expected {expected_checksum!r}, "
-                    f"got {actual_checksum!r}",
-                )
-
+        self._ensure_bound_verifier_prompt(context)
         builder = PromptBuilder()
-        counter_version = (
-            context.policy_snapshot.execution_profile.counter_version
-            if context.policy_snapshot is not None
-            else None
+        snapshot = context.policy_snapshot
+        counter = token_counter_for(
+            snapshot.execution_profile.counter_version if snapshot is not None else None
         )
-        counter = token_counter_for(counter_version)
         # The snapshot path counts every manifest block with the pinned counter (R19).
-        manifest_counter = counter if context.policy_snapshot is not None else None
-
-        # 1. Policy documents and service defaults
-        mandatory_blocks: list[str] = []
-        if context.policy_snapshot is not None:
-            validate_execution_profile_versions(context.policy_snapshot.execution_profile)
-            rules_part = builder.render_policy_rules(context.policy_snapshot)
-            agents_part = builder.render_policy_agents(context.policy_snapshot)
-            mandatory_blocks.extend([rules_part, agents_part])
-            if context.rules:
-                mandatory_blocks.append(
-                    builder.render_service_defaults(
-                        context.rules,
-                        defaults_checksum=context.policy_snapshot.defaults_checksum,
-                    )
-                )
-
-        # 2. Low-trust conventions (CVS §7.1 :782)
-        conventions_rendered: str | None = None
-        if context.conventions and (
-            context.conventions.key_patterns or context.conventions.recommendations
-        ):
-            conventions_rendered = builder.render_conventions(context.conventions)
-            mandatory_blocks.append(conventions_rendered)
-
-        # 3. Candidate findings. The mandatory floor has no code blocks, so it omits evidence
-        # refs the same way the empty trial does. A later trial names only the refs whose
-        # lines that trial still shows.
-        cand_xml_list = [_candidate_xml(cand, shown_ranges={}) for cand in candidates]
-        candidate_blocks: list[ManifestBlock] = []
-        for cand, cand_xml in zip(candidates, cand_xml_list, strict=True):
-            finding = cand.finding
-            start_l = finding.start_line or finding.line
-            candidate_blocks.append(
-                ManifestBlock(
-                    block_id=cand.candidate_id,
-                    source_role=SourceRole.CANDIDATE,
-                    source_kind="candidate_findings",
-                    path=finding.path,
-                    start_line=start_l,
-                    end_line=finding.line,
-                    shown_line_count=1,
-                    shown_ranges=((start_l, finding.line),),
-                    tokens=None if manifest_counter is None else manifest_counter.count(cand_xml),
-                )
-            )
-
+        manifest_counter = counter if snapshot is not None else None
+        mandatory_blocks, conventions_rendered = _verifier_mandatory_blocks(builder, context)
+        candidate_blocks, cand_xml_list = _candidate_manifest_blocks(candidates, manifest_counter)
         candidates_xml = _candidates_xml(cand_xml_list)
         mandatory_blocks.append(candidates_xml)
-
-        # Context fitting per CVS §7.1 (:782): reserve room for IDs, candidates, and policy docs
-        mandatory_text = self._system_prompt + "\n".join(mandatory_blocks)
-        mandatory_tokens = counter.count(mandatory_text)
-
-        # 4. Code context: the diff, the cited excerpts and RAG blocks, each with its block_id
-        def user_message(
-            files: tuple[ChangedFile, ...],
-            excerpts: tuple[ContextBlock, ...],
-            retrieved: tuple[RetrievedBlock, ...],
-            findings_xml: str | None = None,
-        ) -> str:
-            code = _verifier_code_context(files, excerpts, retrieved)
-            findings = candidates_xml if findings_xml is None else findings_xml
-            return "\n".join([*mandatory_blocks[:-1], code, findings])
-
-        fitted_files = context.changed_files
-        shown_excerpts = _cited_excerpts(context.context_blocks, candidates)
-        # The RAG blocks follow the prompt's retrieved section, as the manifest lists them.
-        shown_retrieved = (
-            _cited_retrieved(context.retrieved, candidates) if context.retrieved_section else ()
+        fitted = self._fit_verifier_code_context(
+            context,
+            candidates,
+            mandatory_blocks,
+            max_prompt_tokens=max_prompt_tokens,
+            counter=counter,
         )
-        if context.policy_snapshot is not None:
-            max_send_budget = send_budget_for(
-                context.policy_snapshot.execution_profile,
-                stage="verification",
-                model_max_prompt_tokens=max_prompt_tokens,
-            )
-            if mandatory_tokens > max_send_budget:
-                raise RunFailure(
-                    "verification_context_overflow",
-                    f"Verifier mandatory prompt is {mandatory_tokens} tokens, "
-                    f"limit is {max_send_budget}",
-                )
-            system_tokens = counter.count(self._system_prompt)
+        return self._assemble_verifier_result(
+            builder,
+            context,
+            candidates,
+            fitted,
+            prefix=mandatory_blocks[:-1],
+            call_id=call_id,
+            manifest_counter=manifest_counter,
+            conventions_rendered=conventions_rendered,
+            candidate_blocks=candidate_blocks,
+        )
 
-            # CONTRACT: the same sum as the pre-send guard in ReflectionPass.verify_recorded
-            # (system and user message counted apart, the user message as sent), so a fitted
-            # prompt never fails the guard.
-            def prompt_tokens(
-                files: tuple[ChangedFile, ...],
-                excerpts: tuple[ContextBlock, ...],
-                retrieved: tuple[RetrievedBlock, ...],
-            ) -> int:
-                shown = _shown_ranges(files, excerpts, retrieved)
-                parts = [_candidate_xml(cand, shown_ranges=shown) for cand in candidates]
-                return system_tokens + counter.count(
-                    user_message(files, excerpts, retrieved, _candidates_xml(parts))
-                )
-
-            if prompt_tokens((), (), ()) > max_send_budget:
-                raise RunFailure(
-                    "verification_context_overflow",
-                    f"Verifier prompt is {prompt_tokens((), (), ())} tokens, "
-                    f"limit is {max_send_budget}",
-                )
-            fitted_files, shown_excerpts, shown_retrieved = _fit_verifier_code(
-                context.changed_files,
-                shown_excerpts,
-                context.rules,
-                candidates,
-                lambda files, excerpts, retrieved: (
-                    prompt_tokens(files, excerpts, retrieved) <= max_send_budget
-                ),
-                retrieved=shown_retrieved,
-            )
-
+    def _assemble_verifier_result(
+        self,
+        builder: PromptBuilder,
+        context: ReviewContext,
+        candidates: tuple[CandidateFindingItem, ...],
+        fitted: tuple[
+            tuple[ChangedFile, ...], tuple[ContextBlock, ...], tuple[RetrievedBlock, ...]
+        ],
+        *,
+        prefix: list[str],
+        call_id: uuid.UUID,
+        manifest_counter: TokenCounter | None,
+        conventions_rendered: str | None,
+        candidate_blocks: list[ManifestBlock],
+    ) -> tuple[VerifierPrompt, CallManifest]:
+        fitted_files, shown_excerpts, shown_retrieved = fitted
         sent_ranges = _shown_ranges(fitted_files, shown_excerpts, shown_retrieved)
         sent_parts = [_candidate_xml(cand, shown_ranges=sent_ranges) for cand in candidates]
         if manifest_counter is not None:
@@ -780,54 +682,246 @@ class VerifierPromptBuilder:
                 replace(block, tokens=manifest_counter.count(part))
                 for block, part in zip(candidate_blocks, sent_parts, strict=True)
             ]
-        prompt = VerifierPrompt(
-            system=self._system_prompt,
-            user=user_message(
-                fitted_files, shown_excerpts, shown_retrieved, _candidates_xml(sent_parts)
-            ),
+        user = _verifier_user_message(
+            prefix, fitted_files, shown_excerpts, shown_retrieved, _candidates_xml(sent_parts)
         )
-
-        # The manifest names exactly the shown code: never an uncited or dropped excerpt or
-        # RAG block.
+        prompt = VerifierPrompt(system=self._system_prompt, user=user)
         fitted_context = replace(
             context,
             changed_files=fitted_files,
             context_blocks=shown_excerpts,
             retrieved=shown_retrieved,
         )
-        prompt_builder_manifest = builder.build_manifest(
-            fitted_context, call_id=call_id, stage="verification", counter=manifest_counter
-        )
-        conventions_blocks: list[ManifestBlock] = []
-        if conventions_rendered is not None:
-            conv_lines = len(conventions_rendered.splitlines()) or 1
-            conventions_blocks.append(
-                ManifestBlock(
-                    block_id="repo-conventions",
-                    source_role=SourceRole.CONVENTIONS,
-                    source_kind="generated_conventions",
-                    start_line=1,
-                    end_line=conv_lines,
-                    shown_line_count=conv_lines,
-                    shown_ranges=((1, conv_lines),),
-                    tokens=None
-                    if manifest_counter is None
-                    else manifest_counter.count(conventions_rendered),
-                )
-            )
-        all_blocks = (
-            prompt_builder_manifest.blocks + tuple(conventions_blocks) + tuple(candidate_blocks)
-        )
-        verifier_manifest = CallManifest(
+        manifest = _build_verifier_manifest(
+            builder,
+            fitted_context,
             call_id=call_id,
-            run_id=prompt_builder_manifest.run_id,
-            stage="verification",
-            recovery_kind="none",
-            blocks=all_blocks,
+            manifest_counter=manifest_counter,
+            conventions_rendered=conventions_rendered,
+            candidate_blocks=candidate_blocks,
         )
-        return prompt, verifier_manifest
+        return prompt, manifest
+
+    def _ensure_bound_verifier_prompt(self, context: ReviewContext) -> None:
+        if context.policy_snapshot is None:
+            return
+        bindings = context.policy_snapshot.prompt_bindings
+        bound_version = bindings.verifier_version
+        if bound_version and (
+            bound_version != self._verifier_version
+            or bound_version in _UNSUPPORTED_SNAPSHOT_VERIFIER_VERSIONS
+        ):
+            self._raw_prompt, self._system_prompt = _load_verifier_prompt(bound_version)
+            self._verifier_version = bound_version
+        expected_checksum = bindings.verifier_checksum
+        actual_checksum = sha256(self._raw_prompt.encode("utf-8")).hexdigest()
+        if not expected_checksum or actual_checksum != expected_checksum:
+            raise PolicyError(
+                PolicyErrorCode.SNAPSHOT_INTEGRITY_ERROR,
+                f"Verifier prompt checksum mismatch: expected {expected_checksum!r}, "
+                f"got {actual_checksum!r}",
+            )
+
+    def _fit_verifier_code_context(
+        self,
+        context: ReviewContext,
+        candidates: tuple[CandidateFindingItem, ...],
+        mandatory_blocks: list[str],
+        *,
+        max_prompt_tokens: int | None,
+        counter: TokenCounter,
+    ) -> tuple[tuple[ChangedFile, ...], tuple[ContextBlock, ...], tuple[RetrievedBlock, ...]]:
+        shown_excerpts = _cited_excerpts(context.context_blocks, candidates)
+        # The RAG blocks follow the prompt's retrieved section, as the manifest lists them.
+        shown_retrieved = (
+            _cited_retrieved(context.retrieved, candidates) if context.retrieved_section else ()
+        )
+        if context.policy_snapshot is None:
+            return context.changed_files, shown_excerpts, shown_retrieved
+        # Context fitting per CVS §7.1 (:782): reserve room for IDs, candidates, and policy docs
+        max_send_budget = send_budget_for(
+            context.policy_snapshot.execution_profile,
+            stage="verification",
+            model_max_prompt_tokens=max_prompt_tokens,
+        )
+        _check_verifier_floor(
+            self._system_prompt, mandatory_blocks, max_send_budget, counter, candidates
+        )
+        system_tokens = counter.count(self._system_prompt)
+        prefix = mandatory_blocks[:-1]
+        return _fit_verifier_code(
+            context.changed_files,
+            shown_excerpts,
+            context.rules,
+            candidates,
+            lambda files, excerpts, retrieved: (
+                _verifier_prompt_tokens(
+                    system_tokens,
+                    prefix,
+                    candidates,
+                    counter,
+                    files=files,
+                    excerpts=excerpts,
+                    retrieved=retrieved,
+                )
+                <= max_send_budget
+            ),
+            retrieved=shown_retrieved,
+        )
 
     # Pre-send guard on verifier prompt tokens is performed in ReflectionPass.verify.
+
+
+def _verifier_prompt_tokens(
+    system_tokens: int,
+    prefix: list[str],
+    candidates: tuple[CandidateFindingItem, ...],
+    counter: TokenCounter,
+    *,
+    files: tuple[ChangedFile, ...],
+    excerpts: tuple[ContextBlock, ...],
+    retrieved: tuple[RetrievedBlock, ...],
+) -> int:
+    # CONTRACT: the same sum as the pre-send guard in ReflectionPass.verify_recorded.
+    shown = _shown_ranges(files, excerpts, retrieved)
+    parts = [_candidate_xml(cand, shown_ranges=shown) for cand in candidates]
+    msg = _verifier_user_message(prefix, files, excerpts, retrieved, _candidates_xml(parts))
+    return system_tokens + counter.count(msg)
+
+
+def _check_verifier_floor(
+    system_prompt: str,
+    mandatory_blocks: list[str],
+    max_send_budget: int,
+    counter: TokenCounter,
+    candidates: tuple[CandidateFindingItem, ...],
+) -> None:
+    mandatory_tokens = counter.count(system_prompt + "\n".join(mandatory_blocks))
+    if mandatory_tokens > max_send_budget:
+        raise RunFailure(
+            "verification_context_overflow",
+            f"Verifier mandatory prompt is {mandatory_tokens} tokens, limit is {max_send_budget}",
+        )
+    empty_tokens = _verifier_prompt_tokens(
+        counter.count(system_prompt),
+        mandatory_blocks[:-1],
+        candidates,
+        counter,
+        files=(),
+        excerpts=(),
+        retrieved=(),
+    )
+    if empty_tokens > max_send_budget:
+        raise RunFailure(
+            "verification_context_overflow",
+            f"Verifier prompt is {empty_tokens} tokens, limit is {max_send_budget}",
+        )
+
+    # Pre-send guard on verifier prompt tokens is performed in ReflectionPass.verify.
+
+
+def _verifier_mandatory_blocks(
+    builder: PromptBuilder, context: ReviewContext
+) -> tuple[list[str], str | None]:
+    mandatory_blocks: list[str] = []
+    if context.policy_snapshot is not None:
+        validate_execution_profile_versions(context.policy_snapshot.execution_profile)
+        mandatory_blocks.extend(
+            [
+                builder.render_policy_rules(context.policy_snapshot),
+                builder.render_policy_agents(context.policy_snapshot),
+            ]
+        )
+        if context.rules:
+            mandatory_blocks.append(
+                builder.render_service_defaults(
+                    context.rules,
+                    defaults_checksum=context.policy_snapshot.defaults_checksum,
+                )
+            )
+    # Low-trust conventions (CVS §7.1 :782)
+    conventions_rendered: str | None = None
+    if context.conventions and (
+        context.conventions.key_patterns or context.conventions.recommendations
+    ):
+        conventions_rendered = builder.render_conventions(context.conventions)
+        mandatory_blocks.append(conventions_rendered)
+    return mandatory_blocks, conventions_rendered
+
+
+def _candidate_manifest_blocks(
+    candidates: tuple[CandidateFindingItem, ...], manifest_counter: TokenCounter | None
+) -> tuple[list[ManifestBlock], list[str]]:
+    # The mandatory floor has no code blocks, so it omits evidence refs like the empty trial.
+    cand_xml_list = [_candidate_xml(cand, shown_ranges={}) for cand in candidates]
+    candidate_blocks: list[ManifestBlock] = []
+    for cand, cand_xml in zip(candidates, cand_xml_list, strict=True):
+        finding = cand.finding
+        start_l = finding.start_line or finding.line
+        candidate_blocks.append(
+            ManifestBlock(
+                block_id=cand.candidate_id,
+                source_role=SourceRole.CANDIDATE,
+                source_kind="candidate_findings",
+                path=finding.path,
+                start_line=start_l,
+                end_line=finding.line,
+                shown_line_count=1,
+                shown_ranges=((start_l, finding.line),),
+                tokens=None if manifest_counter is None else manifest_counter.count(cand_xml),
+            )
+        )
+    return candidate_blocks, cand_xml_list
+
+
+def _verifier_user_message(
+    prefix: list[str],
+    files: tuple[ChangedFile, ...],
+    excerpts: tuple[ContextBlock, ...],
+    retrieved: tuple[RetrievedBlock, ...],
+    findings_xml: str,
+) -> str:
+    code = _verifier_code_context(files, excerpts, retrieved)
+    return "\n".join([*prefix, code, findings_xml])
+
+
+def _build_verifier_manifest(
+    builder: PromptBuilder,
+    fitted_context: ReviewContext,
+    *,
+    call_id: uuid.UUID,
+    manifest_counter: TokenCounter | None,
+    conventions_rendered: str | None,
+    candidate_blocks: list[ManifestBlock],
+) -> CallManifest:
+    # The manifest names exactly the shown code: never an uncited or dropped excerpt or RAG block.
+    base_manifest = builder.build_manifest(
+        fitted_context, call_id=call_id, stage="verification", counter=manifest_counter
+    )
+    conventions_blocks: list[ManifestBlock] = []
+    if conventions_rendered is not None:
+        conv_lines = len(conventions_rendered.splitlines()) or 1
+        conventions_blocks.append(
+            ManifestBlock(
+                block_id="repo-conventions",
+                source_role=SourceRole.CONVENTIONS,
+                source_kind="generated_conventions",
+                start_line=1,
+                end_line=conv_lines,
+                shown_line_count=conv_lines,
+                shown_ranges=((1, conv_lines),),
+                tokens=None
+                if manifest_counter is None
+                else manifest_counter.count(conventions_rendered),
+            )
+        )
+    return CallManifest(
+        call_id=call_id,
+        run_id=base_manifest.run_id,
+        stage="verification",
+        recovery_kind="none",
+        blocks=base_manifest.blocks + tuple(conventions_blocks) + tuple(candidate_blocks),
+    )
 
 
 def _service_defaults_check_lines(context: ReviewContext) -> dict[str, int]:
