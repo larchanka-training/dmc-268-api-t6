@@ -44,6 +44,7 @@ from app.modules.reviews.infrastructure.models import (
     Run,
     RunAction,
     RunActionResponseBody,
+    RunLinkedIssues,
     RunPolicyDocument,
     RunPolicySnapshot,
 )
@@ -149,6 +150,7 @@ async def _delete_run_artifacts(session: AsyncSession, run_ids: list[UUID]) -> i
         ReviewCandidateCheckpoint,
         ContextManifest,
         ContextPayload,
+        RunLinkedIssues,
         RunPolicyDocument,
         RunPolicySnapshot,
         CodeChangeDiff,

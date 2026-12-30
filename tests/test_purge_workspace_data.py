@@ -46,6 +46,7 @@ _DELETED_TABLES = frozenset(
         "repository_rules_status",
         "review_candidate_checkpoints",
         "run_action_responses",
+        "run_linked_issues",
         "run_policy_documents",
         "run_policy_snapshots",
     }

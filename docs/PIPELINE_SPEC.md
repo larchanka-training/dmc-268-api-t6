@@ -259,6 +259,21 @@ Run-owned проекция `file_omissions` реализована (#236); по�
 Zero-LLM lifecycle none активен на snapshot path с #130 F5; legacy (≤ v3) для того же
 inventory по-прежнему вызывает модель. Zero-LLM no-text partial активен на snapshot path
 с #497 ч.3; legacy (≤ v3) публикует тот же набор как summary-only `no_reviewable_files`.
+
+**Связанные issues PR (#433 Ч.1, только GitHub).** Перед сборкой промпта, вне транзакции БД,
+`CollectLinkedIssues` (`app/modules/reviews/application/linked_issues.py`, адаптер
+`HttpGitHubLinkedIssuesProvider`) собирает ссылки из описания PR (`#N`, `owner/repo#N`,
+URL GitHub `/issues/N`) и GraphQL `closingIssuesReferences`. Проверяются только issues
+(не PR) в репозиториях, доступных той же установке App; issue приватного репозитория не
+попадает в ревью публичного PR. Лимиты задаются настройками `LINKED_ISSUES_MAX_COUNT=3` и
+`LINKED_ISSUES_MAX_BODY_BYTES=8192` (UTF-8 обрезка с маркером `\n\n[truncated]`).
+Каждый запрос идёт через `checkpoint` и классификацию сбоев §5.2; недоступные репозитории,
+404/403 и PR пропускаются с записью в лог. Снимок фиксируется на первой попытке в отдельной
+таблице `run_linked_issues` (`run_id` PK/FK → `runs.id` с `ON DELETE CASCADE`, JSONB `issues`,
+`created_at`; `ON CONFLICT DO NOTHING`): повторная попытка читает снимок без запросов к GitHub.
+В отличие от `summary_only`-строк `context_payloads`, `run_linked_issues` очищается для всех
+устаревших прогонов по `RUN_DATA_RETENTION_DAYS` (#457) и при удалении workspace (#551).
+Промпт и категория находок `scope` добавляются отдельными частями (#433 Ч.2–Ч.3).
 Summary-only с нулём вызовов модели — текущий жизненный цикл, не будущий:
 стадия останавливается до RAG, conventions, ревью и verifier и публикует
 `NoModelAnswer`; coverage partial, verdict null. Если обязательные блоки (system, policy,
