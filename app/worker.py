@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -177,6 +177,7 @@ from app.modules.reviews.application.vcs_diff import (
 from app.modules.reviews.infrastructure.amqp import (
     PUBLISH_QUEUE,
     SIMULATION_QUEUE,
+    AmqpChannels,
     amqp_channels,
     consume,
     handle_publish_delivery,
@@ -1188,6 +1189,330 @@ async def _build_llm_gateways(
     )
 
 
+if TYPE_CHECKING:
+    from aio_pika.abc import AbstractQueue
+
+    from app.bootstrap.code_index_worker import IndexConsumer
+    from app.modules.reviews.application.execute_rules_simulation import ExecuteRulesSimulation
+
+
+@dataclass(frozen=True)
+class _WorkerTransports:
+    provider_factory: ProviderFactory | None
+    delays: RetryDelays | None
+    leader_period: float
+    github_transport: httpx.AsyncBaseTransport | None
+    llm_transport: httpx.AsyncBaseTransport | None
+    fx_transport: httpx.AsyncBaseTransport | None
+    gitlab_transport_factory: Callable[[], httpx.AsyncBaseTransport] | None
+    bitbucket_transport_factory: Callable[[], httpx.AsyncBaseTransport] | None
+
+
+@dataclass(frozen=True)
+class _WorkerRuntime:
+    settings: WorkerSettings
+    engine: AsyncEngine
+    channels: AmqpChannels
+    process: WorkerProcess
+    index: IndexConsumer | None
+    execute_simulation: ExecuteRulesSimulation
+    stop: asyncio.Event | None
+    leader_period: float
+    run_queue: AbstractQueue
+    publish_queue: AbstractQueue
+    simulation_queue: AbstractQueue
+
+
+def _worker_leader_tasks(
+    settings: WorkerSettings,
+    session_factory: async_sessionmaker[AsyncSession],
+    index: IndexConsumer | None,
+) -> LeaderTasks:
+    # Order inside the shared 10s tick budget (#556): converge, dispatch, GC, TTL and
+    # hourly `run_data_retention` run first; `reconcile` runs last on remaining headroom.
+    return LeaderTasks(
+        _order_leader_tasks(
+            [
+                *index_leader_tasks(settings.code_index, session_factory, index),
+                run_data_retention_scheduled_task(settings.run_data_retention, session_factory),
+            ]
+        )
+    )
+
+
+def _compose_runtime_process(
+    settings: WorkerSettings,
+    session_factory: async_sessionmaker[AsyncSession],
+    channels: AmqpChannels,
+    *,
+    client: httpx.AsyncClient | None,
+    redis: Redis | None,
+    gateway: LlmGateway | None,
+    index: IndexConsumer | None,
+    transports: _WorkerTransports,
+) -> WorkerProcess:
+    gitlab = (
+        build_gitlab_review_worker_resources(
+            settings=settings.gitlab,
+            session_factory=session_factory,
+            redis=cast(RedisLike | None, redis),
+            execution_profile=execution_profile_of(settings.llm),
+            transport_factory=transports.gitlab_transport_factory,
+        )
+        if settings.gitlab is not None
+        else None
+    )
+    bitbucket = (
+        BitbucketReviewWorkerResources(
+            session_factory=session_factory,
+            cipher=settings.bitbucket_cipher,
+            redis=cast(RedisLike | None, redis),
+            execution_profile=execution_profile_of(settings.llm),
+            transport_factory=transports.bitbucket_transport_factory,
+        )
+        if settings.bitbucket_cipher is not None
+        else None
+    )
+    return compose_worker_process(
+        settings=settings,
+        session_factory=session_factory,
+        queue=channels.publisher,
+        github=github_adapters(settings, client, session_factory, cast(RedisLike | None, redis)),
+        gitlab=gitlab,
+        bitbucket=bitbucket,
+        gateway=gateway,
+        provider_factory=transports.provider_factory,
+        delays=transports.delays,
+        leader_tasks=_worker_leader_tasks(settings, session_factory, index),
+    )
+
+
+def _spawn_worker_consumers(
+    tasks: asyncio.TaskGroup, runtime: _WorkerRuntime, stop_options: dict[str, asyncio.Event]
+) -> list[asyncio.Task[None]]:
+    consumers = [
+        tasks.create_task(
+            consume(
+                runtime.run_queue,
+                partial(
+                    handle_run_delivery,
+                    handler=runtime.process.handle_delivery.execute,
+                    publisher=runtime.channels.publisher,
+                ),
+                **stop_options,
+            )
+        ),
+        tasks.create_task(
+            consume(
+                runtime.publish_queue,
+                partial(
+                    handle_publish_delivery,
+                    handler=runtime.process.publish_review.execute,
+                    publisher=runtime.channels.publisher,
+                ),
+                **stop_options,
+            )
+        ),
+        tasks.create_task(
+            consume(
+                runtime.simulation_queue,
+                partial(
+                    handle_simulation_delivery,
+                    handler=runtime.execute_simulation.execute,
+                    publisher=runtime.channels.publisher,
+                ),
+                **stop_options,
+            )
+        ),
+    ]
+    if runtime.index is not None:
+        consumers.append(tasks.create_task(runtime.index.consume(**stop_options)))
+    return consumers
+
+
+def _spawn_worker_background(
+    tasks: asyncio.TaskGroup, runtime: _WorkerRuntime
+) -> list[asyncio.Task[None]]:
+    background = [
+        tasks.create_task(
+            run_background(
+                runtime.stop,
+                partial(
+                    run_as_leader,
+                    runtime.engine,
+                    WORKER_LEADER_LOCK,
+                    runtime.leader_period,
+                    runtime.process.leader_tick,
+                    name="worker",
+                ),
+            )
+        )
+    ]
+    # Beats only once the consumers are attached; any failed task ends the group.
+    if runtime.settings.heartbeat_file is not None:
+        background.append(
+            tasks.create_task(
+                run_background(runtime.stop, partial(beat, runtime.settings.heartbeat_file))
+            )
+        )
+    return background
+
+
+async def _serve_worker(runtime: _WorkerRuntime) -> None:
+    stop_options = {} if runtime.stop is None else {"stop": runtime.stop}
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            consumers = _spawn_worker_consumers(tasks, runtime, stop_options)
+            background = _spawn_worker_background(tasks, runtime)
+            if runtime.stop is not None:
+                tasks.create_task(supervise_shutdown(runtime.stop, consumers, background))
+    finally:
+        # Join every owned phase before resource contexts close, including TaskGroup exits.
+        await finish_cleanup(
+            runtime.process.handle_run.wait_for_quiescence(), prior_error=sys.exception()
+        )
+
+
+async def _open_github_client(
+    settings: WorkerSettings,
+    stack: AsyncExitStack,
+    github_transport: httpx.AsyncBaseTransport | None,
+) -> httpx.AsyncClient | None:
+    if not settings.github_app_configured:
+        return None
+    return await stack.enter_async_context(
+        httpx.AsyncClient(
+            base_url=settings.github_api_url, timeout=10.0, transport=github_transport
+        )
+    )
+
+
+def _open_redis_client(settings: WorkerSettings, stack: AsyncExitStack) -> Redis | None:
+    if settings.redis_url is None:
+        return None
+    # Tokens, AST facts, and file trees. Pool connects on first use; failure reads as a miss.
+    redis = Redis.from_url(settings.redis_url)
+    stack.push_async_callback(redis.aclose)
+    return redis
+
+
+async def _open_worker_runtime(
+    settings: WorkerSettings,
+    engine: AsyncEngine,
+    session_factory: async_sessionmaker[AsyncSession],
+    channels: AmqpChannels,
+    *,
+    process: WorkerProcess,
+    index: IndexConsumer | None,
+    simulation_gateway: LlmGateway | None,
+    stop: asyncio.Event | None,
+    leader_period: float,
+) -> _WorkerRuntime:
+    # A channel of its own: a simulation and a review do not wait for each other.
+    execute_simulation = build_execute_rules_simulation(
+        simulation_gateway,
+        session_factory,
+        execution_profile=execution_profile_of(settings.llm),
+    )
+    return _WorkerRuntime(
+        settings=settings,
+        engine=engine,
+        channels=channels,
+        process=process,
+        index=index,
+        execute_simulation=execute_simulation,
+        stop=stop,
+        leader_period=leader_period,
+        run_queue=await channels.consumer_queue(run_queue_name("fast")),
+        publish_queue=await channels.consumer_queue(PUBLISH_QUEUE),
+        simulation_queue=await channels.consumer_queue(SIMULATION_QUEUE),
+    )
+
+
+async def _run_in_stack(
+    settings: WorkerSettings,
+    stack: AsyncExitStack,
+    transports: _WorkerTransports,
+    *,
+    stop: asyncio.Event | None,
+    startup_complete: asyncio.Event,
+) -> None:
+    # SD §13: a SQL error in a log carries no bound parameters (paths, symbol names).
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True, hide_parameters=True)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    stack.push_async_callback(engine.dispose)
+    client = await _open_github_client(settings, stack, transports.github_transport)
+    gateway, sim_gw = await _build_llm_gateways(
+        settings, stack, session_factory, transports.llm_transport, transports.fx_transport
+    )
+    redis = _open_redis_client(settings, stack)
+    eff_delays = transports.delays or RetryDelays()
+    async with amqp_channels(settings.rabbitmq_url, eff_delays) as channels:
+        # The index.repo consumer (#142); None without a GitHub App or Bitbucket keyring.
+        index = await stack.enter_async_context(
+            index_consumer(
+                settings,
+                channels.connection,
+                session_factory,
+                eff_delays,
+                transports.github_transport,
+            )
+        )
+        process = _compose_runtime_process(
+            settings,
+            session_factory,
+            channels,
+            client=client,
+            redis=redis,
+            gateway=gateway,
+            index=index,
+            transports=transports,
+        )
+        await _consume_with_runtime(
+            settings,
+            engine,
+            session_factory,
+            channels,
+            process=process,
+            index=index,
+            sim_gw=sim_gw,
+            stop=stop,
+            startup_complete=startup_complete,
+            leader_period=transports.leader_period,
+        )
+
+
+async def _consume_with_runtime(
+    settings: WorkerSettings,
+    engine: AsyncEngine,
+    session_factory: async_sessionmaker[AsyncSession],
+    channels: AmqpChannels,
+    *,
+    process: WorkerProcess,
+    index: IndexConsumer | None,
+    sim_gw: LlmGateway | None,
+    stop: asyncio.Event | None,
+    startup_complete: asyncio.Event,
+    leader_period: float,
+) -> None:
+    runtime = await _open_worker_runtime(
+        settings,
+        engine,
+        session_factory,
+        channels,
+        process=process,
+        index=index,
+        simulation_gateway=sim_gw,
+        stop=stop,
+        leader_period=leader_period,
+    )
+    _LOGGER.info("Review worker %s is consuming", settings.worker_id)
+    startup_complete.set()
+    if stop is not None and stop.is_set():
+        return
+    await _serve_worker(runtime)
+
+
 async def _run_worker(
     settings: WorkerSettings,
     *,
@@ -1210,173 +1535,20 @@ async def _run_worker(
         return
     if settings.heartbeat_file is not None:
         reset(settings.heartbeat_file)
-    # SD §13: a SQL error in a log carries no bound parameters (paths, symbol names).
-    engine = create_async_engine(settings.database_url, pool_pre_ping=True, hide_parameters=True)
-    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    transports = _WorkerTransports(
+        provider_factory=provider_factory,
+        delays=delays,
+        leader_period=leader_period,
+        github_transport=github_transport,
+        llm_transport=llm_transport,
+        fx_transport=fx_transport,
+        gitlab_transport_factory=gitlab_transport_factory,
+        bitbucket_transport_factory=bitbucket_transport_factory,
+    )
     async with AsyncExitStack() as stack:
-        stack.push_async_callback(engine.dispose)
-        client = (
-            await stack.enter_async_context(
-                httpx.AsyncClient(
-                    base_url=settings.github_api_url, timeout=10.0, transport=github_transport
-                )
-            )
-            if settings.github_app_configured
-            else None
+        await _run_in_stack(
+            settings, stack, transports, stop=stop, startup_complete=startup_complete
         )
-        gateway, simulation_gateway = await _build_llm_gateways(
-            settings, stack, session_factory, llm_transport, fx_transport
-        )
-        redis: Redis | None = None
-        if settings.redis_url is not None:
-            # Tokens, AST facts, and file trees. The pool connects on first use
-            # and a failure reads as a miss. Constructor arguments stay as they are.
-            redis = Redis.from_url(settings.redis_url)
-            stack.push_async_callback(redis.aclose)
-        async with amqp_channels(settings.rabbitmq_url, delays or RetryDelays()) as channels:
-            # The index.repo consumer (#142): its own channels and provider snapshot
-            # sources; None without a configured GitHub App or Bitbucket keyring.
-            index = await stack.enter_async_context(
-                index_consumer(
-                    settings,
-                    channels.connection,
-                    session_factory,
-                    delays or RetryDelays(),
-                    github_transport,
-                )
-            )
-            process = compose_worker_process(
-                settings=settings,
-                session_factory=session_factory,
-                queue=channels.publisher,
-                github=github_adapters(
-                    settings, client, session_factory, cast(RedisLike | None, redis)
-                ),
-                gitlab=(
-                    build_gitlab_review_worker_resources(
-                        settings=settings.gitlab,
-                        session_factory=session_factory,
-                        redis=cast(RedisLike | None, redis),
-                        execution_profile=execution_profile_of(settings.llm),
-                        transport_factory=gitlab_transport_factory,
-                    )
-                    if settings.gitlab is not None
-                    else None
-                ),
-                bitbucket=(
-                    BitbucketReviewWorkerResources(
-                        session_factory=session_factory,
-                        cipher=settings.bitbucket_cipher,
-                        redis=cast(RedisLike | None, redis),
-                        execution_profile=execution_profile_of(settings.llm),
-                        transport_factory=bitbucket_transport_factory,
-                    )
-                    if settings.bitbucket_cipher is not None
-                    else None
-                ),
-                gateway=gateway,
-                provider_factory=provider_factory,
-                delays=delays,
-                # Order inside the shared 10s tick budget (#556): converge, dispatch, GC,
-                # TTL and hourly `run_data_retention` run first; `reconcile` runs last on
-                # remaining headroom (ADR 0001 §4-§6). During a large initial retention backlog
-                # (remains=True), retention consumes tick headroom, deferring reconcile until
-                # backlog drain is complete.
-                leader_tasks=LeaderTasks(
-                    _order_leader_tasks(
-                        [
-                            *index_leader_tasks(settings.code_index, session_factory, index),
-                            run_data_retention_scheduled_task(
-                                settings.run_data_retention, session_factory
-                            ),
-                        ]
-                    )
-                ),
-            )
-            run_queue = await channels.consumer_queue(run_queue_name("fast"))
-            publish_queue = await channels.consumer_queue(PUBLISH_QUEUE)
-            # A channel of its own: a simulation and a review do not wait for each other.
-            simulation_queue = await channels.consumer_queue(SIMULATION_QUEUE)
-            execute_simulation = build_execute_rules_simulation(
-                simulation_gateway,
-                session_factory,
-                execution_profile=execution_profile_of(settings.llm),
-            )
-            _LOGGER.info("Review worker %s is consuming", settings.worker_id)
-            startup_complete.set()
-            if stop is not None and stop.is_set():
-                return
-            stop_options = {} if stop is None else {"stop": stop}
-            try:
-                async with asyncio.TaskGroup() as tasks:
-                    consumers = [
-                        tasks.create_task(
-                            consume(
-                                run_queue,
-                                partial(
-                                    handle_run_delivery,
-                                    handler=process.handle_delivery.execute,
-                                    publisher=channels.publisher,
-                                ),
-                                **stop_options,
-                            )
-                        ),
-                        tasks.create_task(
-                            consume(
-                                publish_queue,
-                                partial(
-                                    handle_publish_delivery,
-                                    handler=process.publish_review.execute,
-                                    publisher=channels.publisher,
-                                ),
-                                **stop_options,
-                            )
-                        ),
-                        tasks.create_task(
-                            consume(
-                                simulation_queue,
-                                partial(
-                                    handle_simulation_delivery,
-                                    handler=execute_simulation.execute,
-                                    publisher=channels.publisher,
-                                ),
-                                **stop_options,
-                            )
-                        ),
-                    ]
-                    background = [
-                        tasks.create_task(
-                            run_background(
-                                stop,
-                                partial(
-                                    run_as_leader,
-                                    engine,
-                                    WORKER_LEADER_LOCK,
-                                    leader_period,
-                                    process.leader_tick,
-                                    name="worker",
-                                ),
-                            )
-                        )
-                    ]
-                    if index is not None:
-                        consumers.append(tasks.create_task(index.consume(**stop_options)))
-                    # Beats only once the consumers are attached; any failed task ends the group.
-                    if settings.heartbeat_file is not None:
-                        background.append(
-                            tasks.create_task(
-                                run_background(stop, partial(beat, settings.heartbeat_file))
-                            )
-                        )
-                    if stop is not None:
-                        tasks.create_task(supervise_shutdown(stop, consumers, background))
-            finally:
-                # A normal watchdog/failure can finish a delivery while its cancelled
-                # pipeline still runs. Join every owned phase before resource contexts
-                # close, including TaskGroup fatal/caller-cancellation exits.
-                await finish_cleanup(
-                    process.handle_run.wait_for_quiescence(), prior_error=sys.exception()
-                )
 
 
 def main() -> None:

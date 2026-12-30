@@ -56,6 +56,17 @@ class BitbucketPushCandidatesFailed(Exception):
 
 
 @dataclass(frozen=True)
+class _PushScope:
+    installation_id: UUID
+    repository_id: UUID
+    repository_uuid: UUID
+    branches: frozenset[str]
+    binding_generation: int
+    webhook_generation: int
+    delivery_id: str | None
+
+
+@dataclass(frozen=True)
 class BitbucketPullRequestCommand:
     installation_id: UUID
     repository_id: UUID
@@ -343,50 +354,19 @@ class ProjectBitbucketPullRequest:
         webhook_generation: int,
         delivery_id: str | None = None,
     ) -> tuple[EnqueueResult, ...]:
-        after_number: int | None = None
-        if delivery_id is not None:
-            async with self._uow_factory() as uow:
-                after_number = await uow.push_continuation.position(
-                    delivery_id, repository_id, binding_generation, webhook_generation
-                )
-        if self._index_refresh is not None and after_number is None:
-            try:
-                await self._index_refresh.execute(
-                    installation_id,
-                    repository_id,
-                    repository_uuid,
-                    branches,
-                    binding_generation,
-                    webhook_generation,
-                )
-            except Exception:
-                _LOGGER.exception(
-                    "Bitbucket index refresh failed for repository %s; continuing PR reevaluation",
-                    repository_id,
-                )
+        scope = _PushScope(
+            installation_id=installation_id,
+            repository_id=repository_id,
+            repository_uuid=repository_uuid,
+            branches=branches,
+            binding_generation=binding_generation,
+            webhook_generation=webhook_generation,
+            delivery_id=delivery_id,
+        )
+        after_number = await self._push_position(scope)
+        await self._maybe_refresh_index(scope, after_number)
         if delivery_id is None:
-            numbers = await self._push_candidates.matching_open_pr_numbers(
-                installation_id,
-                repository_id,
-                repository_uuid,
-                binding_generation,
-                webhook_generation,
-                branches,
-            )
-            legacy_outcomes: list[EnqueueResult] = []
-            for number in numbers:
-                outcome = await self.pull_request(
-                    installation_id,
-                    repository_id,
-                    repository_uuid,
-                    number,
-                    binding_generation,
-                    webhook_generation,
-                )
-                if outcome is not None:
-                    legacy_outcomes.append(outcome)
-            return tuple(legacy_outcomes)
-
+            return await self._push_legacy(scope)
         numbers = await self._push_candidates.matching_open_pr_page(
             installation_id,
             repository_id,
@@ -397,137 +377,145 @@ class ProjectBitbucketPullRequest:
             after_number,
         )
         if not numbers:
-            async with self._uow_factory() as uow:
-                pending = await uow.push_continuation.pending_numbers(
-                    delivery_id, repository_id, binding_generation, webhook_generation
-                )
-            if not pending:
-                async with self._uow_factory() as uow:
-                    waiting = await uow.push_continuation.has_pending(
-                        delivery_id, repository_id, binding_generation, webhook_generation
-                    )
-                    failed = await uow.push_continuation.has_failed(
-                        delivery_id, repository_id, binding_generation, webhook_generation
-                    )
-                if waiting:
-                    raise BitbucketPushRetryPending()
-                if failed:
-                    raise BitbucketPushCandidatesFailed()
-                return ()
-            completed: list[int] = []
-            deferred: list[tuple[int, str]] = []
-            retry_outcomes: list[EnqueueResult] = []
-            for number in pending:
-                try:
-                    outcome = await self.pull_request(
-                        installation_id,
-                        repository_id,
-                        repository_uuid,
-                        number,
-                        binding_generation,
-                        webhook_generation,
-                    )
-                except BitbucketPullRequestStale:
-                    deferred.append((number, "canonical_stale"))
-                    continue
-                except (BitbucketPullRequestResponseError, BitbucketPullRequestFetchError) as error:
-                    deferred.append((number, error.code))
-                    continue
-                if outcome is not None:
-                    retry_outcomes.append(outcome)
-                if outcome is not None and outcome.status == EnqueueStatus.DEFERRED:
-                    deferred.append((number, "run_admission_deferred"))
-                elif outcome is not None and outcome.status == EnqueueStatus.STALE:
-                    deferred.append((number, "run_admission_stale"))
-                else:
-                    completed.append(number)
-            target = await self._authority.resolve(
-                BitbucketPullRequestCommand(
-                    installation_id,
-                    repository_id,
-                    repository_uuid,
-                    pending[-1],
-                    binding_generation,
-                    webhook_generation,
-                )
-            )
-            async with self._uow_factory() as uow:
-                await uow.lock_target(target, webhook_generation)
-                remaining, due, failed = await uow.push_continuation.settle_pending(
-                    delivery_id,
-                    repository_id,
-                    binding_generation,
-                    webhook_generation,
-                    tuple(completed),
-                    tuple(deferred),
-                )
-                await uow.commit()
-            if remaining:
-                if due:
-                    raise BitbucketPushContinuationPending()
-                raise BitbucketPushRetryPending()
-            if failed:
-                raise BitbucketPushCandidatesFailed()
-            return tuple(retry_outcomes)
-        page_outcomes: list[EnqueueResult] = []
-        deferred_numbers: list[tuple[int, str]] = []
-        for number in numbers:
-            try:
-                outcome = await self.pull_request(
-                    installation_id,
-                    repository_id,
-                    repository_uuid,
-                    number,
-                    binding_generation,
-                    webhook_generation,
-                )
-            except BitbucketPullRequestStale:
-                deferred_numbers.append((number, "canonical_stale"))
-                continue
-            except (BitbucketPullRequestResponseError, BitbucketPullRequestFetchError) as error:
-                deferred_numbers.append((number, error.code))
-                continue
-            if outcome is not None:
-                page_outcomes.append(outcome)
-                if outcome.status == EnqueueStatus.DEFERRED:
-                    deferred_numbers.append((number, "run_admission_deferred"))
-                elif outcome.status == EnqueueStatus.STALE:
-                    deferred_numbers.append((number, "run_admission_stale"))
-        # Remote reads and run admissions have ended. Persist only a completed
-        # page; replay of a partial page uses PR/head run uniqueness.
-        target = await self._authority.resolve(
-            BitbucketPullRequestCommand(
-                installation_id,
-                repository_id,
-                repository_uuid,
-                numbers[-1],
-                binding_generation,
-                webhook_generation,
-            )
-        )
+            return await self._process_pending_push(scope, delivery_id)
+        return await self._process_push_page(scope, delivery_id, after_number, numbers)
+
+    async def _push_position(self, scope: _PushScope) -> int | None:
+        if scope.delivery_id is None:
+            return None
         async with self._uow_factory() as uow:
-            await uow.lock_target(target, webhook_generation)
+            return await uow.push_continuation.position(
+                scope.delivery_id,
+                scope.repository_id,
+                scope.binding_generation,
+                scope.webhook_generation,
+            )
+
+    async def _maybe_refresh_index(self, scope: _PushScope, after_number: int | None) -> None:
+        if self._index_refresh is None or after_number is not None:
+            return
+        try:
+            await self._index_refresh.execute(
+                scope.installation_id,
+                scope.repository_id,
+                scope.repository_uuid,
+                scope.branches,
+                scope.binding_generation,
+                scope.webhook_generation,
+            )
+        except Exception:
+            _LOGGER.exception(
+                "Bitbucket index refresh failed for repository %s; continuing PR reevaluation",
+                scope.repository_id,
+            )
+
+    async def _push_legacy(self, scope: _PushScope) -> tuple[EnqueueResult, ...]:
+        numbers = await self._push_candidates.matching_open_pr_numbers(
+            scope.installation_id,
+            scope.repository_id,
+            scope.repository_uuid,
+            scope.binding_generation,
+            scope.webhook_generation,
+            scope.branches,
+        )
+        legacy_outcomes: list[EnqueueResult] = []
+        for number in numbers:
+            outcome = await self.pull_request(
+                scope.installation_id,
+                scope.repository_id,
+                scope.repository_uuid,
+                number,
+                scope.binding_generation,
+                scope.webhook_generation,
+            )
+            if outcome is not None:
+                legacy_outcomes.append(outcome)
+        return tuple(legacy_outcomes)
+
+    async def _process_pending_push(
+        self, scope: _PushScope, delivery_id: str
+    ) -> tuple[EnqueueResult, ...]:
+        async with self._uow_factory() as uow:
+            pending = await uow.push_continuation.pending_numbers(
+                delivery_id, scope.repository_id, scope.binding_generation, scope.webhook_generation
+            )
+        if not pending:
+            await self._raise_if_empty_pending(scope, delivery_id)
+            return ()
+        outcomes, completed, deferred = await self._evaluate_push_numbers(
+            scope, pending, record_completed=True
+        )
+        target = await self._resolve_push_target(scope, pending[-1])
+        async with self._uow_factory() as uow:
+            await uow.lock_target(target, scope.webhook_generation)
+            remaining, due, failed = await uow.push_continuation.settle_pending(
+                delivery_id,
+                scope.repository_id,
+                scope.binding_generation,
+                scope.webhook_generation,
+                tuple(completed),
+                tuple(deferred),
+            )
+            await uow.commit()
+        if remaining:
+            raise BitbucketPushContinuationPending() if due else BitbucketPushRetryPending()
+        if failed:
+            raise BitbucketPushCandidatesFailed()
+        return tuple(outcomes)
+
+    async def _raise_if_empty_pending(self, scope: _PushScope, delivery_id: str) -> None:
+        async with self._uow_factory() as uow:
+            waiting = await uow.push_continuation.has_pending(
+                delivery_id, scope.repository_id, scope.binding_generation, scope.webhook_generation
+            )
+            failed = await uow.push_continuation.has_failed(
+                delivery_id, scope.repository_id, scope.binding_generation, scope.webhook_generation
+            )
+        if waiting:
+            raise BitbucketPushRetryPending()
+        if failed:
+            raise BitbucketPushCandidatesFailed()
+
+    async def _process_push_page(
+        self,
+        scope: _PushScope,
+        delivery_id: str,
+        after_number: int | None,
+        numbers: tuple[int, ...],
+    ) -> tuple[EnqueueResult, ...]:
+        outcomes, _, deferred = await self._evaluate_push_numbers(
+            scope, numbers, record_completed=False
+        )
+        # Remote reads and run admissions have ended. Persist only a completed page;
+        # replay of a partial page uses PR/head run uniqueness.
+        target = await self._resolve_push_target(scope, numbers[-1])
+        async with self._uow_factory() as uow:
+            await uow.lock_target(target, scope.webhook_generation)
             await uow.push_continuation.advance(
                 delivery_id,
-                repository_id,
-                binding_generation,
-                webhook_generation,
+                scope.repository_id,
+                scope.binding_generation,
+                scope.webhook_generation,
                 after_number,
                 numbers[-1],
-                tuple(deferred_numbers),
+                tuple(deferred),
             )
             await uow.commit()
         if len(numbers) == BITBUCKET_PUSH_BATCH_SIZE:
             raise BitbucketPushContinuationPending()
+        await self._raise_if_page_unfinished(scope, delivery_id)
+        return tuple(outcomes)
+
+    async def _raise_if_page_unfinished(self, scope: _PushScope, delivery_id: str) -> None:
         async with self._uow_factory() as uow:
             pending = await uow.push_continuation.pending_numbers(
-                delivery_id, repository_id, binding_generation, webhook_generation
+                delivery_id, scope.repository_id, scope.binding_generation, scope.webhook_generation
             )
             waiting = await uow.push_continuation.has_pending(
-                delivery_id, repository_id, binding_generation, webhook_generation
+                delivery_id, scope.repository_id, scope.binding_generation, scope.webhook_generation
             )
             failed = await uow.push_continuation.has_failed(
-                delivery_id, repository_id, binding_generation, webhook_generation
+                delivery_id, scope.repository_id, scope.binding_generation, scope.webhook_generation
             )
         if pending:
             raise BitbucketPushContinuationPending()
@@ -535,4 +523,57 @@ class ProjectBitbucketPullRequest:
             raise BitbucketPushRetryPending()
         if failed:
             raise BitbucketPushCandidatesFailed()
-        return tuple(page_outcomes)
+
+    async def _evaluate_push_numbers(
+        self,
+        scope: _PushScope,
+        numbers: tuple[int, ...],
+        *,
+        record_completed: bool,
+    ) -> tuple[list[EnqueueResult], list[int], list[tuple[int, str]]]:
+        outcomes: list[EnqueueResult] = []
+        completed: list[int] = []
+        deferred: list[tuple[int, str]] = []
+        for number in numbers:
+            outcome, reason = await self._evaluate_one_push_pr(scope, number)
+            if outcome is not None:
+                outcomes.append(outcome)
+            if reason is not None:
+                deferred.append((number, reason))
+            elif record_completed:
+                completed.append(number)
+        return outcomes, completed, deferred
+
+    async def _evaluate_one_push_pr(
+        self, scope: _PushScope, number: int
+    ) -> tuple[EnqueueResult | None, str | None]:
+        try:
+            outcome = await self.pull_request(
+                scope.installation_id,
+                scope.repository_id,
+                scope.repository_uuid,
+                number,
+                scope.binding_generation,
+                scope.webhook_generation,
+            )
+        except BitbucketPullRequestStale:
+            return None, "canonical_stale"
+        except (BitbucketPullRequestResponseError, BitbucketPullRequestFetchError) as error:
+            return None, error.code
+        if outcome is not None and outcome.status == EnqueueStatus.DEFERRED:
+            return outcome, "run_admission_deferred"
+        if outcome is not None and outcome.status == EnqueueStatus.STALE:
+            return outcome, "run_admission_stale"
+        return outcome, None
+
+    async def _resolve_push_target(self, scope: _PushScope, number: int) -> BoundBitbucketTarget:
+        return await self._authority.resolve(
+            BitbucketPullRequestCommand(
+                scope.installation_id,
+                scope.repository_id,
+                scope.repository_uuid,
+                number,
+                scope.binding_generation,
+                scope.webhook_generation,
+            )
+        )
