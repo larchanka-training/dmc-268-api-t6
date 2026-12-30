@@ -122,7 +122,8 @@ def step_error_payload(exc: BaseException) -> dict[str, Any]:
 
     Unexpected exceptions never persist ``str(exc)`` because database or transport errors
     can embed DSNs, credentials, or SQL exposed via ``GET /api/runs/{id}/actions/...``.
-    Domain ``PolicyError`` retains its structured ``diagnostic`` and message (RFS §9).
+    Domain ``PolicyError`` retains its structured ``diagnostic`` and message (RFS §9);
+    expected ``RunFailure`` retains its own message and ``code``.
     """
     from app.modules.reviews.application.run_failures import RunFailure
 
@@ -132,10 +133,13 @@ def step_error_payload(exc: BaseException) -> dict[str, Any]:
             "message": str(exc)[:1000],
             "diagnostic": exc.diagnostic(),
         }
-    error: dict[str, Any] = {"type": type(exc).__name__, "message": REDACTED_STEP_ERROR_MESSAGE}
     if isinstance(exc, RunFailure):
-        error["code"] = exc.error_code
-    return error
+        return {
+            "type": type(exc).__name__,
+            "message": str(exc)[:1000],
+            "code": exc.error_code,
+        }
+    return {"type": type(exc).__name__, "message": REDACTED_STEP_ERROR_MESSAGE}
 
 
 @asynccontextmanager

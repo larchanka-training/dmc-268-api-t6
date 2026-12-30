@@ -45,7 +45,7 @@ from app.modules.reviews.application.run_failures import (
     RunFailure,
     RunSkipped,
 )
-from app.modules.reviews.application.run_trace import REDACTED_STEP_ERROR_MESSAGE, traced_step
+from app.modules.reviews.application.run_trace import traced_step
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
 from app.modules.reviews.application.verdict import ReviewEvent, Verdict
 from app.modules.reviews.infrastructure.github_policy_source import classify_policy_http_error
@@ -700,7 +700,7 @@ def test_failed_step_records_its_error_and_duration() -> None:
             {
                 "error": {
                     "type": "RunFailure",
-                    "message": REDACTED_STEP_ERROR_MESSAGE,
+                    "message": "diff_fetch_failed: GitHub answered 502",
                     "code": "diff_fetch_failed",
                 }
             },

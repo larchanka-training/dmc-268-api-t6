@@ -45,7 +45,7 @@ def test_traced_step_redacts_unexpected_exception_and_keeps_policy_diagnostic() 
                 raise RuntimeError(_SECRET)
         with pytest.raises(RunFailure):
             async with traced_step(trace, RUN_ID, "vcs.fetch_diff", {}):
-                raise RunFailure("diff_fetch_failed", _SECRET)
+                raise RunFailure("diff_fetch_failed", "GitHub answered 502")
         with pytest.raises(PolicyError):
             async with traced_step(trace, RUN_ID, "policy.load", {}):
                 raise PolicyError(
@@ -65,7 +65,7 @@ def test_traced_step_redacts_unexpected_exception_and_keeps_policy_diagnostic() 
         {
             "error": {
                 "type": "RunFailure",
-                "message": REDACTED_STEP_ERROR_MESSAGE,
+                "message": "diff_fetch_failed: GitHub answered 502",
                 "code": "diff_fetch_failed",
             }
         },
