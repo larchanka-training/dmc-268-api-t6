@@ -62,7 +62,8 @@ SENTINEL_HOST = "acceptance-sentinel-host"
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 # Records argv and answers like the staging host. Behaviour knobs: STUB_* variables.
-printf '%s\n' "$*" >> "${STUB_LOG}"
+line="$*"
+printf '%s\n' "${line//$'\n'/ }" >> "${STUB_LOG}"
 query=""
 prev=""
 for arg in "$@"; do
@@ -74,12 +75,18 @@ count() { cat "${state}/$1" 2>/dev/null || echo 0; }
 bump() { echo $(($(count "$1") + 1)) > "${state}/$1"; }
 # Counts a call of kind $1; true when its number is in the comma list $2.
 nth() { bump "$1"; [[ ",$2," == *",$(count "$1"),"* ]]; }
+if [[ -n "${STUB_DOCKER_WARNING:-}" ]]; then
+  echo 'WARNING: Error loading config file: /root/.docker/config.json: permission denied' >&2
+fi
 case " $* " in
   *" ps -q "*)
     # The docker CLI warns on stderr about its own config, also when the command succeeds.
-    echo 'WARNING: Error loading config file: /root/.docker/config.json: permission denied' >&2
+    if [[ -z "${STUB_DOCKER_WARNING:-}" ]]; then
+      echo 'WARNING: Error loading config file: /root/.docker/config.json: permission denied' >&2
+    fi
     if [[ -n "${STUB_DOCKER_DOWN:-}" ]]; then
-      echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is it running?' >&2
+      default_msg='Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'
+      echo "${STUB_DOCKER_DOWN_MSG:-${default_msg} Is it running?}" >&2
       exit 1
     fi
     if [[ -n "${STUB_NO_POSTGRES:-}" ]]; then exit 0; fi
@@ -211,7 +218,12 @@ case " $* " in
     ;;
   *" pg_restore "*)
     cat > /dev/null
+    if [[ -n "${STUB_IGNORE_TERM:-}" ]]; then
+      trap '' TERM
+      sleep 30
+    fi
     sleep "${STUB_RESTORE_SECONDS:-0}"
+    if [[ -n "${STUB_OOM_EXIT_137:-}" ]]; then exit 137; fi
     if [[ -n "${STUB_RESTORE_FAILS:-}" ]]; then
       echo 'pg_restore: error: could not execute query: ERROR:  duplicate key value' >&2
       echo 'DETAIL:  Failing row contains (secret row content).' >&2
@@ -220,6 +232,7 @@ case " $* " in
     ;;
   *" amtool "*)
     if [[ -n "${STUB_AMTOOL_FAILS:-}" ]]; then echo "Error: connection refused" >&2; exit 1; fi
+    sleep "${STUB_AMTOOL_SLEEP:-0}"
     touch "${state}/sent"
     ;;
   *" wget "*)
@@ -258,10 +271,21 @@ esac
 FAKE_TIMEOUT = r"""#!/usr/bin/env bash
 options=""
 while [[ "$1" == --* ]]; do options="${options}$1"; shift; done
-printf '%s %s\n' "${options:-none}" "$*" >> "${STUB_TIMEOUT_LOG}"
+line="${options:-none} $*"
+printf '%s\n' "${line//$'\n'/ }" >> "${STUB_TIMEOUT_LOG}"
 shift
 if [[ -n "${STUB_TIMES_OUT:-}" && " $* " == *"${STUB_TIMES_OUT}"* ]]; then exit 124; fi
 exec "$@"
+"""
+
+FAKE_AWK_REQUIRE_C = r"""#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "${arg}" == *'staging-(api|ui)'* && "${LC_ALL:-}" != C ]]; then
+    echo "awk stub: expected LC_ALL=C" >&2
+    exit 1
+  fi
+done
+exec /usr/bin/awk "$@"
 """
 
 # The sed of macOS (BSD) rejects a script with a branch label such as `t;`: "undefined label".
@@ -306,6 +330,8 @@ def _run(
     deploy_mode: str = "edge",
     send_test_alert: str = "1",
     bsd_sed: bool = False,
+    real_timeout: bool = False,
+    awk_requires_c: bool = False,
     extra: dict[str, str] | None = None,
     **env: str,
 ) -> Run:
@@ -363,10 +389,11 @@ def _run(
     state.mkdir(parents=True, exist_ok=True)
     for name, body in (
         ("docker", FAKE_DOCKER),
-        ("timeout", FAKE_TIMEOUT),
+        *((("timeout", FAKE_TIMEOUT),) if not real_timeout else ()),
         ("hostname", FAKE_HOSTNAME),
         ("uname", FAKE_HOSTNAME),
         *((("sed", FAKE_BSD_SED),) if bsd_sed else ()),
+        *((("awk", FAKE_AWK_REQUIRE_C),) if awk_requires_c else ()),
     ):
         (stubs / name).write_text(body, encoding="utf-8")
         (stubs / name).chmod(0o755)
@@ -432,11 +459,52 @@ def test_healthy_stack_passes_every_check(tmp_path: Path) -> None:
 
 
 def test_a_decimal_comma_locale_does_not_zero_the_rps(tmp_path: Path) -> None:
-    # mawk on the host and the awk of macOS read "0.4" as 0 under a decimal-comma LC_NUMERIC. The
-    # test is meaningful only where de_DE.UTF-8 exists (macOS); without it awk falls back to C.
-    run = _run(tmp_path, LC_ALL="de_DE.UTF-8")
+    # mawk on Linux and awk on macOS read "0.4" as 0 under a decimal-comma LC_NUMERIC.
+    # CI forbids skipped unit tests, so always enforce LC_ALL=C via the awk stub (and use
+    # de_DE.UTF-8 as well whenever that locale is installed).
+    locales = subprocess.run(["locale", "-a"], capture_output=True, text=True, check=False).stdout
+    has_de = any(
+        line.strip().lower() in {"de_de.utf-8", "de_de.utf8"} for line in locales.splitlines()
+    )
+    extra = {"LC_ALL": "de_DE.UTF-8"} if has_de else None
+    run = _run(tmp_path, awk_requires_c=True, extra=extra)
 
     assert run.status("RPS (edge proxy)") == "OK", run.line("RPS (edge proxy)")
+
+
+def test_rps_awk_runs_with_c_locale(tmp_path: Path) -> None:
+    run = _run(tmp_path, awk_requires_c=True)
+
+    assert run.status("RPS (edge proxy)") == "OK", run.line("RPS (edge proxy)")
+
+
+@pytest.mark.parametrize(
+    ("rps", "expected_status"),
+    [
+        ("staging-ui.example.test=0.2", "OK"),
+        ("staging-api.example.test=0 staging-webhook.example.test=0.5", "FAIL"),
+        ("staging-api.example.test=0 staging-www.example.test=0.5", "FAIL"),
+        ("staging-api.example.test=0 staging.example.test=0.5", "FAIL"),
+        ("staging-api.example.test=0 api.example.test=0.5 ui.example.test=0.5", "FAIL"),
+        ("staging-api.example.test=0 old-staging-api.example.test=0.5", "FAIL"),
+    ],
+)
+def test_rps_host_filter_accepts_staging_ui_and_rejects_other_hosts(
+    tmp_path: Path, rps: str, expected_status: str
+) -> None:
+    run = _run(tmp_path, STUB_RPS=rps)
+
+    assert run.status("RPS (edge proxy)") == expected_status, run.line("RPS (edge proxy)")
+
+
+def test_docker_cli_warnings_do_not_break_any_check(tmp_path: Path) -> None:
+    run = _run(tmp_path, STUB_DOCKER_WARNING="1")
+
+    assert run.result.returncode == 0, run.report + run.result.stderr
+    assert "WARN" not in run.report
+    assert "WARNING:" not in run.report
+    for check in CHECKS:
+        assert run.status(check) == "OK", run.line(check)
 
 
 def test_the_dashboard_checks_use_the_selectors_and_range_of_the_dashboard(tmp_path: Path) -> None:
@@ -520,11 +588,21 @@ def test_restore_drill_uses_the_newest_dump_and_drops_the_scratch_database(
     assert "createdb -U app -O app restore_drill_acceptance" in drill[1]
     assert "pg_restore -U app -d restore_drill_acceptance --no-owner --role=app" in drill[2]
     assert "--exit-on-error --single-transaction" in drill[2]
-    # The regular drop, the check that the database is gone, then the safety net of the EXIT trap.
-    assert "dropdb -U app --force --if-exists restore_drill_acceptance" in drill[-3]
-    assert "pg_database WHERE datname = 'restore_drill_acceptance'" in drill[-2]
-    assert "dropdb -U app --force --if-exists restore_drill_acceptance" in drill[-1]
+    # The regular drop and the check that the database is gone; DRILL_STARTED is cleared so the
+    # EXIT trap does not drop it a second time.
+    assert "dropdb -U app --force --if-exists restore_drill_acceptance" in drill[-2]
+    assert "pg_database WHERE datname = 'restore_drill_acceptance'" in drill[-1]
+    assert sum(" dropdb " in call for call in drill) == 2
     assert f"newest dump: {DUMP}" in run.report
+
+
+def test_unverified_cleanup_still_runs_exit_trap_drop(tmp_path: Path) -> None:
+    run = _run(tmp_path, STUB_DB_LEFT="1")
+    drops = [c for c in run.calls if " dropdb " in c]
+
+    # Before the restore, after it, and the EXIT trap safety net because cleanup was not verified.
+    assert len(drops) == 3
+    _assert_only_failed(run, "scratch db cleanup")
 
 
 @pytest.mark.parametrize(
@@ -845,7 +923,8 @@ def test_without_the_postgres_container_the_other_checks_still_run(tmp_path: Pat
 
 
 def _limits(run: Run) -> dict[str, set[int]]:
-    calls = [line.split() for line in run.limits if line.split()[0].startswith("--")]
+    calls = [line.split() for line in run.limits]
+    assert all(call[0].startswith("--") for call in calls), run.limits
     return {
         tool: {int(call[1]) for call in calls if tool in call[2:]}
         for tool in ("promtool", "wget", "pg_restore", "amtool", "psql", "dropdb", "config")
@@ -861,18 +940,20 @@ def test_every_client_call_has_a_time_limit(tmp_path: Path) -> None:
     assert limits["pg_restore"] == {300}
     assert all(limits[tool] for tool in limits), limits
     # Every docker call of the script goes through timeout, with a KILL for a client that ignores
-    # TERM. A call spans several log lines when its argv does; both logs split it the same way.
+    # TERM. Each timeout invocation is logged on a single line.
     assert len(run.limits) == len(run.calls)
-    assert all(line.startswith("--kill-after=10 ") for line in run.limits if line[:2] == "--")
+    assert all(line.startswith("--kill-after=10 ") for line in run.limits)
 
 
 def test_limits_are_cut_to_the_time_left_of_the_run(tmp_path: Path) -> None:
-    run = _run(tmp_path, RUN_BUDGET_SECONDS="100")
+    run = _run(tmp_path, RUN_BUDGET_SECONDS="20", STUB_RESTORE_SECONDS="2")
     limits = _limits(run)
 
     assert run.result.returncode == 0, run.report
-    assert max(limits["pg_restore"]) <= 100
-    assert max(limits["promtool"]) <= 60
+    assert max(limits["pg_restore"]) <= 20
+    assert max(limits["promtool"]) <= 20
+    # amtool runs after the 2 s restore, so its limit must be cut below RUN_BUDGET_SECONDS.
+    assert max(limits["amtool"]) < 20
 
 
 def test_a_spent_budget_skips_every_client_call_and_still_prints_the_summary(
@@ -883,6 +964,7 @@ def test_a_spent_budget_skips_every_client_call_and_still_prints_the_summary(
     assert run.result.returncode == 1
     assert run.calls == []
     assert run.status("test alert") == "FAIL"
+    assert "the time budget of the run (0 s) is spent" in run.line("test alert")
     assert "the time budget of the run (0 s) is spent" in run.line("restore drill")
     assert "the time budget of the run (0 s) is spent" in run.line("stack services")
     assert run.status("verified dump < 26 h") == "OK"
@@ -893,23 +975,67 @@ def test_the_alert_wait_ends_with_the_run_budget(tmp_path: Path) -> None:
     run = _run(
         tmp_path,
         STUB_TELEGRAM="silent",
-        RUN_BUDGET_SECONDS="6",
-        ALERT_DELIVERY_TIMEOUT_SECONDS="50",
+        RUN_BUDGET_SECONDS="15",
+        ALERT_DELIVERY_TIMEOUT_SECONDS="120",
+        ALERT_POLL_SECONDS="1",
     )
 
-    assert time.monotonic() - started < 30
-    assert "no request to Telegram within" in run.line("test alert")
+    assert time.monotonic() - started < 45
+    assert any(" amtool " in call for call in run.calls), run.calls
+    assert "the time budget of the run (15 s) is spent" in run.line("test alert")
+
+
+def test_budget_spent_after_test_alert_sent_mentions_budget(tmp_path: Path) -> None:
+    run = _run(
+        tmp_path,
+        STUB_TELEGRAM="silent",
+        STUB_AMTOOL_SLEEP="20",
+        RUN_BUDGET_SECONDS="20",
+        ALERT_DELIVERY_TIMEOUT_SECONDS="60",
+    )
+
+    assert any(" amtool " in call for call in run.calls)
+    assert "the time budget of the run (20 s) is spent (test alert sent;" in run.line("test alert")
 
 
 def test_the_scratch_database_is_dropped_past_the_budget(tmp_path: Path) -> None:
-    # The budget runs out during the restore: the drop and its check still run, outside it.
+    # The budget runs out before or during the restore: the drop and its check still run, outside
+    # it, and DRILL_STARTED is cleared once absent from pg_database.
     run = _run(tmp_path, RUN_BUDGET_SECONDS="2", STUB_RESTORE_SECONDS="3")
     drops = [call for call in run.calls if " dropdb " in call]
 
-    # Before the restore, after it, and the EXIT trap.
-    assert len(drops) == 3
+    # Before the restore and after it (no extra trap drop after verified cleanup).
+    assert len(drops) == 2
     assert run.status("scratch db cleanup") == "OK", run.line("scratch db cleanup")
     assert run.status("test alert") == "FAIL"
+    assert "the time budget of the run (2 s) is spent" in run.line("test alert")
+
+
+def test_client_exit_137_before_timeout_is_not_called_a_timeout(tmp_path: Path) -> None:
+    run = _run(tmp_path, STUB_OOM_EXIT_137="1")
+
+    _assert_only_failed(run, "restore drill")
+    assert "killed before 300 s timeout (exit 137)" in run.line("restore drill")
+    assert "timed out after" not in run.line("restore drill")
+
+
+def test_real_timeout_kills_a_term_ignoring_client_and_stops_within_budget(tmp_path: Path) -> None:
+    started = time.monotonic()
+    run = _run(
+        tmp_path,
+        real_timeout=True,
+        STUB_IGNORE_TERM="1",
+        RUN_BUDGET_SECONDS="15",
+    )
+
+    assert time.monotonic() - started < 45
+    assert run.status("restore drill") == "FAIL", run.line("restore drill")
+    assert "timed out after" in run.line("restore drill")
+    assert "(killed, exit 137)" in run.line("restore drill")
+    assert run.status("scratch db cleanup") == "OK", run.line("scratch db cleanup")
+    assert run.status("test alert") == "FAIL", run.line("test alert")
+    assert "the time budget of the run (15 s) is spent" in run.line("test alert")
+    assert not any(" amtool " in call for call in run.calls)
 
 
 def test_the_temporary_file_is_removed(tmp_path: Path) -> None:
@@ -929,20 +1055,55 @@ def test_the_temporary_file_is_removed(tmp_path: Path) -> None:
             "docker ps failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
         ),
         (
-            "STUB_INSPECT_FAILS",
+            {"STUB_INSPECT_FAILS": "1", "STUB_DOCKER_WARNING": "1"},
             "docker inspect of postgres failed: Error response from daemon: No such object",
+        ),
+        (
+            {
+                "STUB_DOCKER_DOWN": "1",
+                "STUB_DOCKER_DOWN_MSG": "timeout: failed to run command 'docker': No such file",
+            },
+            "docker ps failed: timeout: failed to run command 'docker': No such file",
+        ),
+        (
+            {
+                "STUB_DOCKER_DOWN": "1",
+                "STUB_DOCKER_DOWN_MSG": (
+                    "permission denied while trying to connect to the Docker daemon socket"
+                ),
+            },
+            "docker ps failed: permission denied while trying to connect to the Docker daemon",
+        ),
+        (
+            {
+                "STUB_DOCKER_DOWN": "1",
+                "STUB_DOCKER_DOWN_MSG": (
+                    "Got permission denied while trying to connect to the Docker daemon socket"
+                ),
+            },
+            "docker ps failed: Got permission denied while trying to connect to the Docker daemon",
         ),
     ],
 )
 def test_a_failed_postgres_lookup_fails_only_the_database_checks(
-    tmp_path: Path, knob: str, reason: str
+    tmp_path: Path, knob: str | dict[str, str], reason: str
 ) -> None:
-    run = _run(tmp_path, extra={knob: "1"})
+    extra = {knob: "1"} if isinstance(knob, str) else knob
+    run = _run(tmp_path, extra=extra)
     failed = ["LLM latency (Grafana source)", "role isolation", "restore drill"]
 
     _assert_only_failed(run, *failed, skipped=("scratch db cleanup",))
     for check in failed:
         assert reason in run.line(check)
+
+
+@pytest.mark.parametrize(
+    "prefix", ["ERROR:", "FATAL:", "psql:", "pg_restore:", "createdb:", "dropdb:"]
+)
+def test_every_error_prefix_of_a_client_reaches_the_report(tmp_path: Path, prefix: str) -> None:
+    run = _run(tmp_path, STUB_DOCKER_DOWN="1", STUB_DOCKER_DOWN_MSG=f"{prefix} boom")
+
+    assert f"docker ps failed: {prefix} boom" in run.line("restore drill")
 
 
 def test_a_hung_client_fails_its_check_as_timed_out(tmp_path: Path) -> None:
@@ -995,10 +1156,33 @@ def test_workflow_runs_only_by_hand_on_main_with_read_permissions() -> None:
     assert "fingerprint: ${{ vars.STAGING_SSH_FINGERPRINT }}" in workflow
     assert 'source: "deploy/monitoring/acceptance.sh"' in workflow
     assert "envs: MONITORING_DIR,API_DIR,SEND_TEST_ALERT,RUN_URL,RUN_ID\n" in workflow
-    # The run budget of acceptance.sh (15 min) plus the drops outside it (4.7 min) fit into
-    # command_timeout, which itself ends before the job does: past it the report is lost.
+    # The run budget of acceptance.sh (15 min), --kill-after (10 s), and 4 cleanup calls (70 s)
+    # fit into command_timeout, which itself ends before the job does.
     assert "command_timeout: 20m" in workflow
     assert "timeout-minutes: 25" in workflow
+
+
+def test_workflow_command_timeout_covers_budget_kill_after_and_cleanup() -> None:
+    script = SCRIPT.read_text(encoding="utf-8")
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    def parse_int(pattern: str, text: str) -> int:
+        match = re.search(pattern, text)
+        assert match is not None, f"pattern not found: {pattern}"
+        return int(match.group(1))
+
+    budget = parse_int(r'RUN_BUDGET_SECONDS="\$\{RUN_BUDGET_SECONDS:-(\d+)\}"', script)
+    kill_after = parse_int(r"timeout --kill-after=(\d+)", script)
+    drop_limit = parse_int(r"drop_drill\(\) \{\n\s*bounded (\d+)", script)
+    check_limit = parse_int(r'left="\$\(bounded (\d+)', script)
+    cmd_minutes = parse_int(r"command_timeout: (\d+)m", workflow)
+    job_minutes = parse_int(r"timeout-minutes: (\d+)", workflow)
+
+    # Last call inside budget (+kill_after) + up to 3 drop_drill + 1 pg_database check.
+    worst_case_seconds = (
+        budget + kill_after + 3 * (drop_limit + kill_after) + (check_limit + kill_after)
+    )
+    assert worst_case_seconds <= cmd_minutes * 60 < job_minutes * 60
 
 
 @pytest.mark.parametrize(
