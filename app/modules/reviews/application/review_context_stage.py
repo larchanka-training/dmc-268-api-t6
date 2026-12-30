@@ -13,12 +13,11 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
-from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
@@ -36,7 +35,6 @@ from app.modules.reviews.application.diff_map import (
     is_supported_path,
 )
 from app.modules.reviews.application.file_omissions import (
-    FileOmission,
     FileOmissionReason,
     RunDiffClassification,
     classify_run_diff,
@@ -434,7 +432,6 @@ class ReviewContextStage:
         self._denied_paths: frozenset[str] = frozenset()
         self._ignored_file_paths: frozenset[str] = frozenset()
         self._binary_file_paths: frozenset[str] = frozenset()
-        self._file_omissions: Mapping[str, FileOmission] = MappingProxyType({})
         self._snapshot: PolicySnapshot | None = None
         # The snapshot the review is given; None on the legacy path.
         self._snapshot_for_llm: PolicySnapshot | None = None
@@ -469,11 +466,6 @@ class ReviewContextStage:
     def binary_file_paths(self) -> frozenset[str]:
         """Names of proven binary changed files that policy masks did not ignore."""
         return self._binary_file_paths
-
-    @property
-    def file_omissions(self) -> Mapping[str, FileOmission]:
-        """Immutable run-owned ``file_omissions[file_id]`` classification (#236)."""
-        return self._file_omissions
 
     @property
     def diff_old_sha(self) -> str | None:
@@ -590,7 +582,6 @@ class ReviewContextStage:
         self._denied_paths = frozenset()
         self._ignored_file_paths = frozenset()
         self._binary_file_paths = frozenset()
-        self._file_omissions = MappingProxyType({})
         self._diff_old_sha = None
         self._head_sha = None
         self._pr_base_sha = None
@@ -1010,7 +1001,6 @@ class ReviewContextStage:
         # The snapshot path counts an unsupported path and an unresolved identity as
         # technical skips; a legacy run keeps them incomplete (#130 F5, TL-Q3).
         classification = classify_run_diff(stored, diff_map, run_id=str(run_id), ignore=ignore)
-        self._file_omissions = classification.file_omissions
         coverage = project_run_coverage(
             stored,
             diff_map,

@@ -20,8 +20,13 @@ from app.modules.reviews.application.file_omissions import (
     classify_run_diff,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
+from app.modules.reviews.application.process_run import RunVcsInput
 from app.modules.reviews.application.prompt_builder import PullRequestMeta
-from app.modules.reviews.application.review_context import NoReviewableText, SummaryOnlyReview
+from app.modules.reviews.application.review_context import (
+    BuildReviewContext,
+    NoReviewableText,
+    SummaryOnlyReview,
+)
 from app.modules.reviews.application.review_context_stage import vcs_file_from_snapshot
 from app.modules.reviews.application.review_ignore import (
     IgnoreMatcher,
@@ -278,3 +283,32 @@ def test_file_omissions_saved_before_skipped_summary_only_and_none_exits() -> No
         ("unsupported_path", "technical"),
     ]
     assert payloads.rows[0][1]["file_omissions"] == none_resp["file_omissions"]
+
+
+def test_file_omissions_saved_when_optional_context_build_fails() -> None:
+    def failing_builder(_run: RunVcsInput) -> BuildReviewContext:
+        raise RuntimeError("context builder boom")
+
+    snapshots = [
+        code_snapshot(),
+        DiffSnapshot("assets/logo.png", None, "2" * 40, omission_reason="binary"),
+    ]
+    trace, payloads = Trace(), Payloads()
+    stage = _context_stage(
+        trace,
+        store=_store("v4"),
+        snapshots=snapshots,
+        vcs=Vcs(files_changed=2),
+        context_builder=failing_builder,
+        rag=Rag(),
+        payloads=payloads,
+    )
+
+    result = asyncio.run(stage.run(RUN_ID))
+
+    assert result is None
+    [failed_resp] = [resp for name, _, resp in trace.steps if name == "context.build"]
+    assert failed_resp["error"] == {"type": "RuntimeError", "message": "context builder boom"}
+    assert list(failed_resp["file_omissions"].values()) == [
+        {"reason": "binary", "class": "excluded"}
+    ]
