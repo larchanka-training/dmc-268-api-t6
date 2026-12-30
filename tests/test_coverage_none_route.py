@@ -151,7 +151,16 @@ def test_a_technical_only_v4_change_records_its_context_and_ends_before_the_buil
         "ignored_files": ignored,
         "blocks": [],
         "coverage": coverage,
+        "file_omissions": response["file_omissions"],
     }
+    assert sorted(
+        (entry["reason"], entry["class"]) for entry in response["file_omissions"].values()
+    ) == sorted(
+        [
+            *((reason, "technical") for reason, count in reasons.items() for _ in range(count)),
+            *(("binary", "excluded") for _ in range(ignored)),
+        ]
+    )
     # The attempt's one context.build is also its context_payloads row (#168 part 6).
     assert run.payloads.rows == [(RUN_ID, response)]
     assert run.builder.runs == []

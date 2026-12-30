@@ -1495,7 +1495,7 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
+- run-owned проекция `file_omissions` реализована (#236, `app/modules/reviews/application/file_omissions.py`: `FileOmission`/`RunDiffClassification`) и сохраняется в `context.build` / `context_payloads` до любого раннего выхода; полный #107 (поля `FinalReviewResult` и отдельные таблицы результата) остаётся целевым.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 
@@ -1689,12 +1689,14 @@ hunks, невозможная нулевая координата существ
 незавершённая пагинация и потерянная часть hunk отражаются в диагностике.
 `collapsed` допускает получение patch этой же версии, если это поддерживается
 провайдером; `too_large` не считается автоматически восстановимым.
-**Окончательная классификация файла run (цель #107, редакция #175).**
-Единое поле причины — `file_omissions[file_id].reason` в сохранённом снимке run;
+**Окончательная классификация файла run.**
+Единое поле причины — `file_omissions[file_id].reason` в сохранённом снимке run (`context.build` и, где записывается, `context_payloads`);
 запись также содержит `class=excluded|technical|incomplete`. Она immutable после
-сборки и вычисляется по порядку §2.2. Общий run-owned projection остаётся целью #130/#168; ограниченная внутренняя
-проекция #213 использует существующие snapshots/actions и валидированный marker
-`empty_file` (§8.3), не выдаёт себя за эту будущую модель.
+сборки и вычисляется по порядку §2.2 модулем
+`app/modules/reviews/application/file_omissions.py` (`FileOmission`, `RunDiffClassification`, #236).
+Внутренняя проекция `coverage` (`coverage.reasons`, `coverage.exclusions`) и проверка
+`ignored_file`/`binary` у якорей строятся из `file_omissions`, сохраняя валидированный marker
+`empty_file` (§8.3).
 `DiffFile.omission_reason` остаётся фактом VCS (`unsupported_path` или
 `identity_unresolved`), а patch_state и исходные flags не смешиваются с ignore.
 Изменение политики не меняет VCS DiffMap/digest. Coverage/UI и ветка none читают
@@ -1710,6 +1712,9 @@ hunks, невозможная нулевая координата существ
 | `unsupported_change` | Достоверный gitlink/submodule либо доказанный чистый rename/mode-only без текстовых изменений и без поддерживаемого анализа; technical, если ранее не доказано исключение. Один raw `patch_state=metadata_only` не доказывает этот класс |
 | `too_large` | >20 000 additions+deletions, >20 000 LF-строк patch (включая context/заголовки), >1 048 576 UTF-8 байт patch или >1 048 576 сырых байт blob / достоверного blob size; либо явный provider too_large / остановка чтения на лимите; technical |
 | `missing_patch` / `truncated_patch` / `malformed_patch` | Нет полного достоверного patch обычного файла и нет доказательства предыдущих причин; incomplete, не разрешает none |
+| `unsupported_patch` | Формат patch не поддерживается (combined diff, `@@@`); incomplete |
+| `summary_only` | Run остановлен как summary-only, и раньше не доказаны исключение или `too_large`; `missing_patch` остаётся `missing_patch`; incomplete |
+| `review_input_incomplete` | Patch для модели отличается от сохранённого; incomplete |
 
 В coverage v2 инкрементального Run есть отдельное доказанное исключение `outside_incremental_delta`: строка полного сохранённого diff не входит в закреплённый scope дельты (INC §6.4). Это не `file_omissions.reason` и не `drop_reason = 'out_of_incremental_diff_scope'` для кандидата модели. Контракт швов для v2: (1) `outside_incremental_delta` входит в partition инварианта `valid_coverage_status` (`reviewed + sum(reasons) + sum(exclusions) == total + global_reasons`), где `valid_coverage_status` проверяет `delta_coverage_status` дельты с `complete = delta_compare.is_complete` (а не полного PR diff), а при неполной базе (`base_coverage_status != complete`) итог становится `partial` с добавлением глобальной записи в `reasons` / `coverage.reasons` (`code = 'base_coverage_incomplete'`, `path = null`, count = 1; код входит в `COVERAGE_REASON_CODES` / `read_coverage_counts` и `REASON_TEXT`, не входит в `TECHNICAL_REASON_CODES` и учитывается в `global_reasons` формулы `valid_coverage_status` через `+ int("base_coverage_incomplete" in reasons)`, поэтому partition `reviewed + sum(reasons) + sum(exclusions) == total + global_reasons` строго сходится, а `COMPLETE` дельты и `technical_only` не искажаются); (2) `_project_run_coverage` строит проекцию без compare scope, поэтому `_restore_run_coverage` сверяет ёмкость `outside_incremental_delta` с числом строк полного снимка вне scope дельты; (3) `RunCoverage.all_excluded`, `RunCoverage.technical_only` и счётчик `excluded_files` в сводке учитывают только реальные исключения дельты (исключая `outside_incremental_delta`). Разрешение вернувшихся к базе путей — [INC §6.4.3](INCREMENTAL_REVIEW_AND_LIMITS_SPEC.md#643-снятие-противоречия-с-t15-разрешение-публикации-на-устаревшей-голове).
 
@@ -1736,8 +1741,7 @@ symlink/gitlink или конфликт размера не доказывают
 только диагностика, не proof empty_file или чистого rename/mode-only/T.
 Validated empty_file хранится в текущем omission_reason после миграции §8.3;
 reload проверяет durable поля, включая `previous_filename is None`, не повышает
-legacy missing_patch по SHA. Целевой
-`file_omissions` остаётся отдельной будущей run-классификацией. Решения для
+legacy missing_patch по SHA. Решения для
 rename/mode-only/deleted/oversized binary — §2.2, пользовательские причины — PIPELINE_SPEC §2;
 для них proof не расширяется и новых запросов нет.
 
