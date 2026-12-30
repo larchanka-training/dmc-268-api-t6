@@ -734,6 +734,7 @@ class _Selection:
         self._hide_comments = config.hide_comments
         self._hide_strings = config.hide_strings
         self._files_shown = 0
+        self._definition_omissions: set[tuple[str, str]] = set()
         self.places: list[RetrievedPlace] = []
         self.omissions: list[RagOmission] = []
         self.confirmed = 0
@@ -1039,22 +1040,35 @@ class _Selection:
         assert binding.name is not None
         return python_package_binds(package_init, facts, binding.name, submodule, self._tree)
 
-    async def _definition(self, base: _Base, ref: SymbolRef) -> RetrievedPlace | None:
-        """The signature of a removed definition, read at the base."""
-        text = await base.files.text(ref.path)
-        if isinstance(text, FileUnavailable):
+    def _record_definition_omission(self, reason: str, path: str) -> None:
+        key = (reason, path)
+        if key not in self._definition_omissions:
+            self._definition_omissions.add(key)
+            self.omissions.append(RagOmission(reason, path))
+
+    async def _definition_lines(
+        self, base: _Base, ref: SymbolRef, lines: list[str]
+    ) -> list[str] | None:
+        if not self._hides:
+            return lines
+        # The removal was found in these facts, and the base resolution accepts no file
+        # with syntax errors; a file without clean spans is never shown all the same.
+        facts = await base.files.facts_for(ref.path)
+        if isinstance(facts, FileUnavailable):
+            self._record_definition_omission(
+                _UNREADABLE.get(facts.reason, SOURCE_READ_FAILED), ref.path
+            )
             return None
-        lines = text.split("\n")
-        if self._hides:
-            # The removal was found in these facts, and the base resolution accepts no file
-            # with syntax errors; a file without clean spans is never shown all the same.
-            facts = await base.files.facts_for(ref.path)
-            if isinstance(facts, FileUnavailable) or facts.has_errors:
-                return None
-            try:
-                lines = self._hidden(lines, facts)
-            except UntrustedSpans:
-                return None
+        if facts.has_errors:
+            self._record_definition_omission(SOURCE_READ_FAILED, ref.path)
+            return None
+        try:
+            return self._hidden(lines, facts)
+        except UntrustedSpans:
+            self._record_definition_omission(SOURCE_READ_FAILED, ref.path)
+            return None
+
+    def _definition_place(self, base: _Base, ref: SymbolRef, lines: list[str]) -> RetrievedPlace:
         ranges = _merged(ref.signature_ranges)
         body = "\n".join(
             line for part in ranges for line in lines[part.start_line - 1 : part.end_line]
@@ -1077,6 +1091,19 @@ class _Selection:
             text=body,
             tokens=self._counter.count(body),
         )
+
+    async def _definition(self, base: _Base, ref: SymbolRef) -> RetrievedPlace | None:
+        """The signature of a removed definition, read at the base."""
+        text = await base.files.text(ref.path)
+        if isinstance(text, FileUnavailable):
+            self._record_definition_omission(
+                _UNREADABLE.get(text.reason, SOURCE_READ_FAILED), ref.path
+            )
+            return None
+        lines = await self._definition_lines(base, ref, text.split("\n"))
+        if lines is None:
+            return None
+        return self._definition_place(base, ref, lines)
 
     def _place(self, path: str, lines: list[str], reader: _Reader) -> RetrievedPlace:
         symbol = reader.symbol
