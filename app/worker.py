@@ -1,9 +1,9 @@
 """Review-worker composition root and process entrypoint.
 
 Run as a separate process with ``uv run python -m app.worker``: it declares the
-RabbitMQ topology, consumes ``review.run.fast`` and ``review.publish`` (prefetch 1
-each) and runs the leader loop (no-CI sweep, outbox replay and the graph index's TTL
-purge and garbage collection).
+RabbitMQ topology, consumes ``review.run.fast``, ``review.publish``,
+``review.simulation`` and ``index.repo`` (prefetch 1 each) and runs the leader loop
+(no-CI sweep, outbox replay and the graph index's TTL purge and garbage collection).
 """
 
 from __future__ import annotations

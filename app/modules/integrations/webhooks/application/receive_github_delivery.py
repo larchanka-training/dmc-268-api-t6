@@ -523,7 +523,8 @@ class ReceiveWebhookDelivery:
                 lambda: f"{result.status.value} detail={result.detail or '-'}",
             )
             outcome = f" outcome={rendered}"
-        # Not guarded: logging reports format/emit errors itself (Handler.handleError, stderr).
+        # Not guarded: JsonFormatter turns its own failure into a safe line (telemetry.py), and
+        # logging reports an emit error itself (Handler.handleError, stderr).
         _LOGGER.warning(
             "%s webhook delivery %s event=%s action=%s failed stage=%s category=%s error=%s%s",
             self._provider_label,
