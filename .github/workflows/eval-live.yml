@@ -39,7 +39,7 @@ on:
           - none
           - valid
           - malicious
-        default: legacy
+        default: none
       review_prompt:
         description: "Review prompt: v3, or v4, v5, v7, v8 or v10 (snapshot path: needs policy_arm none, or valid or malicious with corpus rules; corpus rag needs v5, v7, v8 or v10)"
         required: false
@@ -51,7 +51,7 @@ on:
           - v7
           - v8
           - v10
-        default: v3
+        default: v10
       review_prompt_file:
         description: "Review prompt file for an A/B of prompt versions: directly in review/prompts/, with key review.system; overrides review_prompt (not with corpus rag)"
         required: false
@@ -76,13 +76,13 @@ jobs:
       LLM_STRUCTURED_OUTPUT: json_schema
       # Inputs reach the shell only through these variables, never as expressions in run.
       EVAL_CORPUS: ${{ inputs.corpus || 'main' }}
-      EVAL_POLICY_ARM: ${{ inputs.policy_arm || 'legacy' }}
-      EVAL_REVIEW_PROMPT: ${{ inputs.review_prompt || 'v3' }}
+      EVAL_POLICY_ARM: ${{ inputs.policy_arm || 'none' }}
+      EVAL_REVIEW_PROMPT: ${{ inputs.review_prompt || 'v10' }}
       EVAL_REVIEW_PROMPT_FILE: ${{ inputs.review_prompt_file }}
       EVAL_RAG_ARM: ${{ inputs.rag_arm || 'none' }}
       # Artifact-name part: the policy arm, and for corpus rag (policy arm always none) policy-ragarm,
       # so the arm A and arm B captures of one corpus never share a name.
-      EVAL_ARTIFACT_ARM: ${{ (inputs.corpus == 'rag' && format('{0}-{1}', inputs.policy_arm, inputs.rag_arm)) || inputs.policy_arm || 'legacy' }}
+      EVAL_ARTIFACT_ARM: ${{ (inputs.corpus == 'rag' && format('{0}-{1}', inputs.policy_arm, inputs.rag_arm)) || inputs.policy_arm || 'none' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

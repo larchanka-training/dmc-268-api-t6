@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from app.bootstrap.seed_prompts import load_prompt_assets
 from app.modules.reviews.application.rag_index import RETRIEVED_PROMPT_VERSIONS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -330,9 +331,9 @@ def _assert_selection_contract(text: str) -> None:
         "          - none\n"
         "          - valid\n"
         "          - malicious\n"
-        "        default: legacy\n"
+        "        default: none\n"
     ) in text
-    # v3 by default: the default legacy arm refuses the snapshot-path v4/v5 (eval_live.py).
+    # Match the active review.system prompt (seed_prompts.py) under the snapshot path.
     assert (
         "      review_prompt:\n"
         '        description: "Review prompt: v3, or v4, v5, v7, v8 or v10 (snapshot path: needs '
@@ -347,11 +348,11 @@ def _assert_selection_contract(text: str) -> None:
         "          - v7\n"
         "          - v8\n"
         "          - v10\n"
-        "        default: v3\n"
+        "        default: v10\n"
     ) in text
     assert "      EVAL_CORPUS: ${{ inputs.corpus || 'main' }}\n" in text
-    assert "      EVAL_POLICY_ARM: ${{ inputs.policy_arm || 'legacy' }}\n" in text
-    assert "      EVAL_REVIEW_PROMPT: ${{ inputs.review_prompt || 'v3' }}\n" in text
+    assert "      EVAL_POLICY_ARM: ${{ inputs.policy_arm || 'none' }}\n" in text
+    assert "      EVAL_REVIEW_PROMPT: ${{ inputs.review_prompt || 'v10' }}\n" in text
     assert "      EVAL_RAG_ARM: ${{ inputs.rag_arm || 'none' }}\n" in text
     # A free-text path, so it is checked in the shell before anything costs money (#317).
     assert (
@@ -404,7 +405,7 @@ def _assert_selection_contract(text: str) -> None:
     assert (
         "      EVAL_ARTIFACT_ARM: ${{ (inputs.corpus == 'rag' && "
         "format('{0}-{1}', inputs.policy_arm, inputs.rag_arm)) "
-        "|| inputs.policy_arm || 'legacy' }}\n"
+        "|| inputs.policy_arm || 'none' }}\n"
     ) in text
     assert f"          name: eval-live-{selection}-{run}\n" in text
     assert f"          name: eval-live-raw-{selection}-{run}\n" in text
@@ -433,30 +434,36 @@ def test_manual_workflow_security_and_selection_contract() -> None:
         ("          - rules\n", ""),
         ("          - rag\n", ""),
         ("          - graph\n", ""),
-        ("        default: none\n", "        default: graph\n"),
+        (
+            "          - graph\n        default: none\n",
+            "          - graph\n        default: graph\n",
+        ),
         ("${{ inputs.rag_arm || 'none' }}", "graph"),
         ("            profile=(--profile rag)\n", "            profile=()\n"),
         ('            rag=(--rag-arm "$EVAL_RAG_ARM")\n', "            rag=()\n"),
         ("${{ inputs.rag_arm || 'none' }}", "${{ inputs.rag_arm }}"),
         ("          - malicious\n", ""),
         ("        default: main\n", "        default: rules\n"),
-        ("        default: legacy\n", "        default: valid\n"),
+        (
+            "          - malicious\n        default: none\n",
+            "          - malicious\n        default: valid\n",
+        ),
         (
             "    type: choice\n        options:\n          - main",
             "    type: string\n        options:\n          - main",
         ),
-        ("${{ inputs.policy_arm || 'legacy' }}", "legacy"),
+        ("${{ inputs.policy_arm || 'none' }}", "none"),
         ("          - v4\n", ""),
         ("          - v5\n", ""),
         ("          - v7\n", ""),
         ("          - v8\n", ""),
         ("          - v10\n", ""),
-        ("        default: v3\n", "        default: v4\n"),
+        ("          - v10\n        default: v10\n", "          - v10\n        default: v3\n"),
         (
             "    type: choice\n        options:\n          - v3",
             "    type: string\n        options:\n          - v3",
         ),
-        ("${{ inputs.review_prompt || 'v3' }}", "v3"),
+        ("${{ inputs.review_prompt || 'v10' }}", "v10"),
         ('            --system "$system" \\\n', ""),
         (
             'system="review/prompts/review.system.$EVAL_REVIEW_PROMPT.md"',
@@ -1119,3 +1126,15 @@ def test_evaluate_the_other_corpora_never_pass_a_rag_arm(tmp_path: Path, corpus:
         "--redacted-responses",
         str(tmp_path / "eval-response-metadata"),
     ]
+
+
+def test_eval_live_default_review_prompt_matches_active_seed_prompt() -> None:
+    assets = load_prompt_assets(REPO_ROOT / "review/prompts")
+    active = max(asset.version for asset in assets if asset.key == "review.system")
+    expected = f"v{active}"
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert f"          - {expected}\n        default: {expected}\n" in text
+    assert f"      EVAL_REVIEW_PROMPT: ${{{{ inputs.review_prompt || '{expected}' }}}}\n" in text
+    assert "          - malicious\n        default: none\n" in text
+    assert "      EVAL_POLICY_ARM: ${{ inputs.policy_arm || 'none' }}\n" in text
