@@ -69,6 +69,18 @@ class Settings:
     thresholds: Thresholds
 
 
+def _parse_member(item: object) -> Member:
+    if not isinstance(item, dict):
+        raise ConfigError("REVIEW_BOT_TEAM entries must be objects")
+    github = item.get("github")
+    telegram = item.get("telegram")
+    if not isinstance(github, str) or not github.strip():
+        raise ConfigError("REVIEW_BOT_TEAM entry without a github login")
+    if not isinstance(telegram, str) or not telegram.strip():
+        raise ConfigError("REVIEW_BOT_TEAM entry without a telegram username")
+    return Member(github=github.strip(), telegram=telegram.strip().lstrip("@"))
+
+
 def parse_team(raw: str) -> tuple[Member, ...]:
     """The roster: a JSON list of {"github": login, "telegram": username}."""
     try:
@@ -80,15 +92,7 @@ def parse_team(raw: str) -> tuple[Member, ...]:
     members: list[Member] = []
     seen: set[str] = set()
     for item in data:
-        if not isinstance(item, dict):
-            raise ConfigError("REVIEW_BOT_TEAM entries must be objects")
-        github = item.get("github")
-        telegram = item.get("telegram")
-        if not isinstance(github, str) or not github.strip():
-            raise ConfigError("REVIEW_BOT_TEAM entry without a github login")
-        if not isinstance(telegram, str) or not telegram.strip():
-            raise ConfigError("REVIEW_BOT_TEAM entry without a telegram username")
-        member = Member(github=github.strip(), telegram=telegram.strip().lstrip("@"))
+        member = _parse_member(item)
         if member.key in seen:
             raise ConfigError("REVIEW_BOT_TEAM lists a github login twice")
         seen.add(member.key)

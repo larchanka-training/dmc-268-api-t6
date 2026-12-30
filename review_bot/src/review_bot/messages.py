@@ -69,8 +69,8 @@ def _chunk_messages(
     team: Sequence[Member],
     aliases: Mapping[str, str],
     now: datetime,
-    age_after: timedelta | None,
     *,
+    age_after: timedelta | None = None,
     max_len: int = TELEGRAM_MAX_MESSAGE_LEN,
 ) -> list[tuple[list[tuple[str, list[str]]], list[Item]]]:
     groups = _grouped_blocks(items, team, aliases, now, age_after)
@@ -120,6 +120,7 @@ def digest_messages(
     team: Sequence[Member],
     aliases: Mapping[str, str],
     now: datetime,
+    *,
     digest_time: str,
     age_after: timedelta,
 ) -> list[tuple[str, list[Item]]]:

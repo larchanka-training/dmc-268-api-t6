@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 from review_bot import messages, selection
-from review_bot.config import Repo, Settings
+from review_bot.config import Member, Repo, Settings
 from review_bot.models import Item, PullRequest, Request, Status
 from review_bot.ports import (
     GitHubError,
@@ -166,24 +166,43 @@ class Bot:
                     self.store.put_request(change)
 
     def _assign(self, polled: dict[str, list[PullRequest]], now: datetime) -> None:
-        load: Counter[str] = Counter()
-        for prs in polled.values():
-            for pr in prs:
-                if not pr.draft:
-                    load.update(login.lower() for login in pr.requested_reviewers)
+        load = _active_load(polled)
         for full_name, prs in polled.items():
             repo = self._repos[full_name]
             for pr in prs:
-                if pr.draft or pr.requested_reviewers or pr.requested_teams:
-                    continue
-                tracked = self.store.requests_of(pr.repo, pr.number)
-                if any(req.status is Status.REVIEWED for req in tracked.values()):
-                    continue
-                if self.store.assign_done(pr.repo, pr.number):
+                tracked = self._assignable_tracked(pr)
+                if tracked is None:
                     continue
                 chosen = self._assign_one(repo, pr, load, now, excluded=frozenset(tracked))
                 if chosen is not None:
                     load[chosen] += 1
+
+    def _assignable_tracked(self, pr: PullRequest) -> dict[str, Request] | None:
+        if pr.draft or pr.requested_reviewers or pr.requested_teams:
+            return None
+        tracked = self.store.requests_of(pr.repo, pr.number)
+        if any(req.status is Status.REVIEWED for req in tracked.values()):
+            return None
+        if self.store.assign_done(pr.repo, pr.number):
+            return None
+        return tracked
+
+    def _record_assignment(self, pr: PullRequest, member: Member, now: datetime) -> None:
+        with self.store.transaction():
+            self.store.set_meta(META_LAST_ASSIGNED, member.key)
+            self.store.put_request(
+                Request(
+                    repo=pr.repo,
+                    number=pr.number,
+                    reviewer=member.key,
+                    login=member.github,
+                    round=1,
+                    status=Status.WAITING,
+                    queued_at=now,
+                    notified=False,
+                    reviews_seen=0,
+                )
+            )
 
     def _assign_one(
         self,
@@ -219,21 +238,7 @@ class Bot:
             except GitHubError as error:
                 log.warning("%s#%d: not assigned, retry next poll: %s", pr.repo, pr.number, error)
                 return None
-            with self.store.transaction():
-                self.store.set_meta(META_LAST_ASSIGNED, member.key)
-                self.store.put_request(
-                    Request(
-                        repo=pr.repo,
-                        number=pr.number,
-                        reviewer=member.key,
-                        login=member.github,
-                        round=1,
-                        status=Status.WAITING,
-                        queued_at=now,
-                        notified=False,
-                        reviews_seen=0,
-                    )
-                )
+            self._record_assignment(pr, member, now)
             log.info("%s#%d: requested review from %s", pr.repo, pr.number, member.key)
             return member.key
         log.warning("%s#%d: no team member could be requested", pr.repo, pr.number)
@@ -333,8 +338,8 @@ class Bot:
             self.settings.team,
             self._aliases,
             now,
-            limits.digest_at.strftime("%H:%M"),
-            limits.age_shown_after,
+            digest_time=limits.digest_at.strftime("%H:%M"),
+            age_after=limits.age_shown_after,
         )
         delivered, ok = self._send_marked(chunks)
         if delivered == 0 and not ok:
@@ -392,3 +397,12 @@ class Bot:
         return messages.mine_message(
             own, self._aliases, self.clock(), self.settings.thresholds.age_shown_after
         )
+
+
+def _active_load(polled: Mapping[str, list[PullRequest]]) -> Counter[str]:
+    load: Counter[str] = Counter()
+    for prs in polled.values():
+        for pr in prs:
+            if not pr.draft:
+                load.update(login.lower() for login in pr.requested_reviewers)
+    return load
