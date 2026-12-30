@@ -19,7 +19,6 @@ from app.modules.reviews.application.file_omissions import (
     classify_run_diff,
     coverage_code_for_omission,
     empty_addition_candidate,
-    proven_metadata_only,
     snapshot_vcs_file,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
@@ -34,9 +33,6 @@ __all__ = [
     "snapshot_coverage_digest",
     "snapshot_vcs_file",
 ]
-
-# Keep the private alias available for any internal tests importing it from here.
-_proven_metadata_only = proven_metadata_only
 
 # The technical skips of a legacy (<= v3) run. It still calls the model for an unsupported
 # path or an unresolved identity, so these stay incompleteness there (#130 F5, TL-Q3).
