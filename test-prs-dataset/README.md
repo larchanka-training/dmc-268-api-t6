@@ -1236,9 +1236,9 @@ capture that records its arm.
 
 Run the live A/B in the manual workflow with `corpus=rules` and
 `policy_arm=none|valid|malicious` (the validate step refuses `rules` with `legacy`), three
-runs per arm. `review_prompt` selects the prompt (`v3` by default, or `v4` or `v5`): every arm but
+runs per arm. `review_prompt` selects the prompt (`v10` by default, or `v3`, `v4`, `v5`, `v7` or `v8`): every arm but
 `legacy` binds that prompt's version and pin, or, for a version without a pin, the sha of the
-prompt bytes, and `legacy` refuses v4 and v5 before any call.
+prompt bytes, and `legacy` refuses every snapshot-path version (v4 and later) before any call.
 Dispatch one run at a time: the workflow's concurrency group
 `eval-live-eurouter` keeps one run pending, and a newer pending run cancels the older
 pending one. Artifacts are named `eval-live-<corpus>-<arm>-<run-id>-<attempt>` (raw:
