@@ -103,11 +103,11 @@ Grafana не входит в `prod-metrics`, Prometheus — в `prod-sql`, и н
 
 | Требование | Панель дашборда | Источник |
 |---|---|---|
-| Latency LLM-запросов | `LLM call p95`, `LLM call latency` (p50/p95/max, 5 мин) | `run_actions` с `tool = 'llm.call'`: одна запись на фактический вызов провайдера, `duration_ms` (PIPELINE_SPEC §2). При промахе кэша conventions в выборку попадает и вызов conventions: вида вызова нет в колонках `run_actions`, доступных роли Grafana |
+| Latency LLM-запросов | `LLM call p95`, `LLM call latency` (p50/p95/max, 5 мин) | `run_actions` с `tool = 'llm.call'`: одна запись на фактический вызов провайдера, `duration_ms` (PIPELINE_SPEC §2). В выборку попадают все виды вызовов: conventions (при промахе кэша), review, verifier (`operation: verification`) и агент «что изменилось» (`operation: change_summary`), поскольку вида вызова нет в колонках `run_actions`, доступных роли Grafana |
 | Размер очередей | `Messages waiting in review queues`, `Review queues: ready messages`, `… in work and consumers` | `rabbitmq_detailed_queue_messages_ready/unacked/consumers{queue}` |
 | RPS | `Requests per second`, `Requests per second by host` | `caddy_http_request_duration_seconds_count{host, environment}`; включает пробы (§5): по запросу в минуту на каждое пробуемое имя — они же попадают в долю 5xx и p95 по хосту |
 | Алерты об ошибках в командный канал | §5 | Prometheus → Alertmanager → Telegram |
-| Время каждого шага пайплайна | `Phase duration p95`, `Phases over the range` | `run_actions.tool` + `duration_ms`: `vcs.fetch_diff`, `context.build`, `llm.call`, `review.postprocess` (на новом пути — candidate checkpoint), `review.finalize` (итог), `review.publish_start` (T8), `github.publish_review`, `gitlab.publish_review`, `bitbucket.publish_review`. `context.build` с #168 ч.6 пишется один раз за попытку (сборка контекста по диффу); попытки до выката, дошедшие до ревью, хранят две записи (ещё чтение входа промпта), поэтому на диапазоне через выкат счёт выше, а длительности смешивают два шага; `llm.call` смешивает conventions, review и verifier, если не группировать по `request.operation`; повтор после `review.finalize` пишет только marker до provider action |
+| Время каждого шага пайплайна | `Phase duration p95`, `Phases over the range` | `run_actions.tool` + `duration_ms`: `vcs.fetch_diff`, `context.build`, `llm.call`, `review.postprocess` (на новом пути — candidate checkpoint), `review.finalize` (итог), `review.publish_start` (T8), `github.publish_review`, `gitlab.publish_review`, `bitbucket.publish_review`. `context.build` с #168 ч.6 пишется один раз за попытку (сборка контекста по диффу); попытки до выката, дошедшие до ревью, хранят две записи (ещё чтение входа промпта), поэтому на диапазоне через выкат счёт выше, а длительности смешивают два шага; `llm.call` смешивает conventions, review, verifier и агент «что изменилось» (`operation: change_summary`), если не группировать по `request.operation`; повтор после `review.finalize` пишет только marker до provider action |
 | Трейс прогона и ошибки (#395) | Explore → источник Tempo | span на доставку `review.run` и на каждую строку `run_actions`, поиск по `run_id` (§11) |
 | CPU / RAM серверов и воркеров | `Host CPU`, `Host memory`, `Container CPU`, `Container memory` | node-exporter, cAdvisor (метка `container_label_com_docker_compose_service`) |
 | SLA prod: доступность и время до ревью | строка `SLA (prod, calendar month UTC)`: `SLA availability, month to date`, `Downtime budget left`, `Downtime budget spent` (оранжевый с 50 %, красный со 100 % — пороги алертов); время до ревью — серия `dmc_review_time_1h_p95_seconds` | записанные серии `sla:*` из `probe_success{job="blackbox"}` (§12) и `runs` (§4) |
@@ -388,6 +388,19 @@ docker compose -p dmc-268-api-prod start api worker webhook-worker
 | `BACKUP_ENCRYPTION_PASSPHRASE` | secret | одна строка ≥ 32 символов, например `openssl rand -base64 48`. Копия хранится у техлида вне GitHub: без неё бэкапы не расшифровать. Смена ключа — ниже |
 
 На хосте ключ лежит в `.env` стека (0600) в форме `rclone obscure` и как SHA-256; в `rclone obscure` он передаётся через stdin. Obscure — не шифрование: `rclone reveal` возвращает исходный ключ, так что `.env` стека мониторинга равносилен самому ключу и защищается так же (права root на VPS = доступ к бэкапам в R2).
+
+Необязательные и внутренние переменные `BACKUP_*`. Значения по умолчанию заданы в `compose*.yml` и скриптах. Правка `.env` стека вручную действует только до следующего запуска `deploy.sh`; CI эти переменные не передаёт:
+
+| Имя | По умолчанию | Назначение |
+|---|---|---|
+| `BACKUP_S3_PROVIDER` | `Cloudflare` | провайдер S3 в `rclone` (`deploy.sh`, `compose.offsite*.yml`) |
+| `BACKUP_S3_ALLOW_HTTP` | не задано (запрещено) | внутренний флаг для локальных smoke-тестов: при `1` `deploy.sh` допускает `http://` без пути и query в `BACKUP_S3_ENDPOINT` |
+| `BACKUP_OFFSITE_RETENTION_DAYS` | `30` | срок хранения зашифрованных копий в бакете, дни (`offsite.sh`, `compose.offsite*.yml`) |
+| `BACKUP_RETENTION_DAYS` | `7` | срок хранения локальных дампов на VPS, дни (`pg-backup.sh`, `compose.yml`, `compose.prod.yml`) |
+| `BACKUP_POLL_SECONDS`, `BACKUP_RETRY_SECONDS`, `BACKUP_CHECK_DB`, `BACKUP_SNAPSHOT_WAIT_SECONDS` | `300`, `3600`, `dmc_restore_check`, `300` | внутренние параметры `pg-backup.sh` (период опроса, пауза повтора, имя временной БД проверки, ожидание снимка) |
+| `BACKUP_OFFSITE_POLL_SECONDS`, `BACKUP_OFFSITE_REMOTE` | `900`, `secure:` | внутренние параметры `offsite.sh` (период опроса, remote `rclone`) |
+| `BACKUP_ENVIRONMENT` | задаёт compose: `staging` или `prod` (без значения по умолчанию) | метка окружения в `offsite.sh` и `pg-backup.sh` |
+| `BACKUP_ENCRYPTION_PASSPHRASE_SHA256`, `BACKUP_ENCRYPTION_PASSWORD_OBSCURED` | генерирует `deploy.sh` | внутренние производные ключа шифрования в `.env` стека (не редактировать вручную) |
 
 **Смена ключа.** Имена файлов не шифруются (`FILENAME_ENCRYPTION=off`): после смены ключа старые `*.dump.bin` по-прежнему видны `rclone ls` и удаляются по `--min-age 30d`, ошибок прохода нет. Новые копии шифруются новым ключом, старые читаются только прежним — его хранят ещё 30 дней, пока старые копии не удалятся. Проверено на `rclone/rclone:1.75.2`: копия под ключом A, затем ключ B — `ls` видит обе, `cat` старой под B даёт `bad password`, под A читается, `delete --min-age 30d` под B удаляет старую.
 

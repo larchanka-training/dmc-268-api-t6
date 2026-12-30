@@ -66,7 +66,7 @@
     {
       "type": "stat",
       "title": "LLM call p95",
-      "description": "95th percentile of provider call duration (run_actions, tool llm.call) over the dashboard range. On a conventions cache miss the conventions call is counted with the review calls: the call kind is not in the run_actions columns the Grafana role can read.",
+      "description": "95th percentile of provider call duration (run_actions, tool llm.call) over the dashboard range. Mixes conventions (on a cache miss), review, verifier (operation: verification) and change summary (operation: change_summary) calls: the call kind is not in the run_actions columns the Grafana role can read.",
       "id": 2,
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -328,7 +328,7 @@
     {
       "type": "timeseries",
       "title": "LLM call latency",
-      "description": "Duration of every LLM provider call (run_actions, tool llm.call) in 5-minute buckets. On a conventions cache miss conventions and review calls are mixed: the call kind is not in the run_actions columns the Grafana role can read.",
+      "description": "Duration of every LLM provider call (run_actions, tool llm.call) in 5-minute buckets. Mixes conventions (on a cache miss), review, verifier (operation: verification) and change summary (operation: change_summary) calls: the call kind is not in the run_actions columns the Grafana role can read.",
       "id": 6,
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -584,7 +584,7 @@
     {
       "type": "timeseries",
       "title": "Phase duration p95",
-      "description": "95th percentile per trace tool (docs/PIPELINE_SPEC.md §2): diff, context, LLM, post-processing, publication. llm.call mixes the conventions call (on a cache miss) and the review calls: the call kind is not in the run_actions columns the Grafana role can read. context.build is the context build from the diff, once per attempt since #168 part 6; attempts recorded before it also hold the read of the review prompt input, so a range across that deploy mixes the two steps.",
+      "description": "95th percentile per trace tool (docs/PIPELINE_SPEC.md §2): diff, context, LLM, post-processing, publication. llm.call mixes conventions (on a cache miss), review, verifier (operation: verification) and change summary (operation: change_summary) calls: the call kind is not in the run_actions columns the Grafana role can read. context.build is the context build from the diff, once per attempt since #168 part 6; attempts recorded before it also hold the read of the review prompt input, so a range across that deploy mixes the two steps.",
       "id": 11,
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -642,7 +642,7 @@
     {
       "type": "table",
       "title": "Phases over the range",
-      "description": "Calls and durations of each trace tool in the dashboard range. context.build is written once per attempt since #168 part 6 (the context build from the diff); an attempt recorded before it that reached the review also wrote the prompt input read, so its count is doubled there and its durations mix the two steps. llm.call counts the conventions call (on a cache miss) with the review calls.",
+      "description": "Calls and durations of each trace tool in the dashboard range. context.build is written once per attempt since #168 part 6 (the context build from the diff); an attempt recorded before it that reached the review also wrote the prompt input read, so its count is doubled there and its durations mix the two steps. llm.call mixes conventions (on a cache miss), review, verifier (operation: verification) and change summary (operation: change_summary) calls.",
       "id": 12,
       "datasource": {
         "type": "grafana-postgresql-datasource",
