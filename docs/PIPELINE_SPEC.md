@@ -260,15 +260,16 @@ Zero-LLM lifecycle none активен на snapshot path с #130 F5; legacy (�
 inventory по-прежнему вызывает модель. Zero-LLM no-text partial активен на snapshot path
 с #497 ч.3; legacy (≤ v3) публикует тот же набор как summary-only `no_reviewable_files`.
 
-**Связанные issues PR (#433 Ч.1, только GitHub).** Перед сборкой промпта, вне транзакции БД,
+**Связанные issues PR (#433 Ч.1, только GitHub).** Код и таблица готовы, воркер начнёт вызывать этап в #433 Ч.2 (тогда же подключатся настройки `LINKED_ISSUES_*`, `checkpoint` прогона и `.env.example`).
 `CollectLinkedIssues` (`app/modules/reviews/application/linked_issues.py`, адаптер
 `HttpGitHubLinkedIssuesProvider`) собирает ссылки из описания PR (`#N`, `owner/repo#N`,
 URL GitHub `/issues/N`) и GraphQL `closingIssuesReferences`. Проверяются только issues
 (не PR) в репозиториях, доступных той же установке App; issue приватного репозитория не
-попадает в ревью публичного PR. Лимиты задаются настройками `LINKED_ISSUES_MAX_COUNT=3` и
+попадает в ревью публичного PR, а публичный issue из чужого репозитория попадает в снимок,
+так как установка App может его прочитать. Лимиты задаются настройками `LINKED_ISSUES_MAX_COUNT=3` и
 `LINKED_ISSUES_MAX_BODY_BYTES=8192` (UTF-8 обрезка с маркером `\n\n[truncated]`).
 Каждый запрос идёт через `checkpoint` и классификацию сбоев §5.2; недоступные репозитории,
-404/403 и PR пропускаются с записью в лог. Снимок фиксируется на первой попытке в отдельной
+`301`/`403`/`404`/`410`/`451` и PR пропускаются с записью в лог. Снимок фиксируется на первой попытке в отдельной
 таблице `run_linked_issues` (`run_id` PK/FK → `runs.id` с `ON DELETE CASCADE`, JSONB `issues`,
 `created_at`; `ON CONFLICT DO NOTHING`): повторная попытка читает снимок без запросов к GitHub.
 В отличие от `summary_only`-строк `context_payloads`, `run_linked_issues` очищается для всех

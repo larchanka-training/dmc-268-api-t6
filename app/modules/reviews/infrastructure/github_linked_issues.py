@@ -1,7 +1,7 @@
 """GitHub App adapter for reading linked issues (#433 Part 1).
 
 All requests go through the run's provider checkpoint and PIPELINE_SPEC §5.2 failure
-classification. Missing/inaccessible repositories, PRs referenced as issues, 404/403
+classification. Missing/inaccessible repositories, PRs referenced as issues, 301/403/404/410/451
 answers, and private-repository issues referenced from a public PR are skipped with a
 log line instead of failing the review run.
 """
@@ -20,6 +20,7 @@ from app.modules.reviews.application.linked_issues import (
     LinkedIssueRef,
     LinkedIssueSnapshotItem,
 )
+from app.modules.reviews.application.run_failures import RunFailure
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
 from app.modules.reviews.infrastructure.github_vcs import (
     InstallationTokenProvider,
@@ -75,13 +76,31 @@ class _GitHubIssue(BaseModel):
     pull_request: dict[str, Any] | None = None
 
 
+# No access, moved, deleted or blocked: the reference is skipped, the run goes on.
+_SKIP_STATUSES = frozenset({301, 403, 404, 410, 451})
+
+
 def _is_skip_status(exc: httpx.HTTPError) -> bool:
     if not isinstance(exc, httpx.HTTPStatusError):
         return False
     limited, _ = github_rate_limit(exc, body=plain_error_body(exc))
     if limited:
         return False
-    return exc.response.status_code in {403, 404}
+    return exc.response.status_code in _SKIP_STATUSES
+
+
+def _check_graphql_errors(response: httpx.Response) -> object:
+    """GitHub answers a rate limit and its own failure with HTTP 200 and ``errors``."""
+    payload = response.json()
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    if not errors or (
+        isinstance(errors, list)
+        and all(isinstance(e, dict) and e.get("type") in {"FORBIDDEN", "NOT_FOUND"} for e in errors)
+    ):
+        return payload
+    refused = httpx.HTTPStatusError("graphql", request=response.request, response=response)
+    _, delay = github_rate_limit(refused, body=response.content)
+    raise RunFailure("diff_fetch_failed", "GitHub GraphQL query failed", retry_after=delay)
 
 
 def _http_status_label(exc: httpx.HTTPError) -> int | str:
@@ -149,6 +168,12 @@ class HttpGitHubLinkedIssuesProvider:
         self._client = client
         self._tokens = token_provider
 
+    async def _token(self, installation_external_id: int) -> str:
+        try:
+            return await self._tokens.get_installation_access_token(installation_external_id)
+        except httpx.HTTPError as exc:
+            raise classify_vcs_error(exc, body=plain_error_body(exc)) from exc
+
     async def get_repository_private(
         self, locator: PullRequestLocator, *, checkpoint: RunProviderCheckpoint
     ) -> bool | None:
@@ -163,7 +188,7 @@ class HttpGitHubLinkedIssuesProvider:
     ) -> tuple[LinkedIssueRef, ...]:
         owner, name = locator.repository_full_name.split("/", 1)
         await checkpoint()
-        token = await self._tokens.get_installation_access_token(locator.installation_external_id)
+        token = await self._token(locator.installation_external_id)
         await checkpoint()
         try:
             response = await self._client.post(
@@ -186,7 +211,7 @@ class HttpGitHubLinkedIssuesProvider:
                 )
                 return ()
             raise classify_vcs_error(exc, body=plain_error_body(exc)) from exc
-        return _parse_closing_issue_nodes(response.json(), locator)
+        return _parse_closing_issue_nodes(_check_graphql_errors(response), locator)
 
     async def _is_cross_repo_visible(
         self,
@@ -235,7 +260,7 @@ class HttpGitHubLinkedIssuesProvider:
         if not visible:
             return None
         await checkpoint()
-        token = await self._tokens.get_installation_access_token(locator.installation_external_id)
+        token = await self._token(locator.installation_external_id)
         await checkpoint()
         try:
             response = await self._client.get(
@@ -265,7 +290,7 @@ class HttpGitHubLinkedIssuesProvider:
     ) -> bool | None:
         prefix = repository_path_from_full_name(repository_full_name)
         await checkpoint()
-        token = await self._tokens.get_installation_access_token(installation_external_id)
+        token = await self._token(installation_external_id)
         await checkpoint()
         try:
             response = await self._client.get(

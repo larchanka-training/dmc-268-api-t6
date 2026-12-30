@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import TracebackType
 from uuid import UUID
 
 import httpx
@@ -40,6 +43,8 @@ class _MemoryStore:
     rows: dict[UUID, tuple[LinkedIssueSnapshotItem, ...]] = field(default_factory=dict)
     loads: int = 0
     saves: int = 0
+    active: int = 0
+    commits: int = 0
 
     async def load_linked_issues(self, run_id: UUID) -> tuple[LinkedIssueSnapshotItem, ...] | None:
         self.loads += 1
@@ -51,6 +56,36 @@ class _MemoryStore:
         self.saves += 1
         self.rows.setdefault(run_id, issues)
         return self.rows[run_id]
+
+    def uow(self) -> _MemoryUoW:
+        return _MemoryUoW(self)
+
+
+class _MemoryUoW:
+    def __init__(self, store: _MemoryStore) -> None:
+        self._store = store
+
+    @property
+    def linked_issues(self) -> _MemoryStore:
+        return self._store
+
+    async def __aenter__(self) -> _MemoryUoW:
+        self._store.active += 1
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._store.active -= 1
+
+    async def commit(self) -> None:
+        self._store.commits += 1
+
+    async def rollback(self) -> None:
+        return None
 
 
 def test_parse_issue_refs_handles_local_cross_repo_and_urls_without_prs() -> None:
@@ -93,7 +128,10 @@ def test_collect_linked_issues_enforces_limits_filters_and_checkpoints(
 
     calls: list[tuple[str, str]] = []
 
+    store = _MemoryStore()
+
     def handler(request: httpx.Request) -> httpx.Response:
+        assert store.active == 0, "DB transaction must not stay open during GitHub calls"
         calls.append((request.method, request.url.path))
         if request.method == "POST" and request.url.path == "/graphql":
             return httpx.Response(
@@ -178,10 +216,9 @@ def test_collect_linked_issues_enforces_limits_filters_and_checkpoints(
             base_url="https://api.github.com", transport=httpx.MockTransport(handler)
         ) as client:
             provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
-            store = _MemoryStore()
             use_case = CollectLinkedIssues(
                 provider=provider,
-                store=store,
+                uow=store.uow,
                 settings=LinkedIssuesSettings(max_count=3, max_body_bytes=8192),
             )
             description = "Refs #1 #2 #3 octo/secret#10 octo/gone#11 #4 #5 #6"
@@ -196,6 +233,7 @@ def test_collect_linked_issues_enforces_limits_filters_and_checkpoints(
         first, second = asyncio.run(scenario())
 
     assert first == second
+    assert store.commits == 1
     assert [(item.repository_full_name, item.number, item.source) for item in first] == [
         ("octo/app", 1, "closing_reference"),
         ("octo/app", 4, "description"),
@@ -229,7 +267,7 @@ def test_collect_linked_issues_propagates_rate_limit_via_vcs_failure_classificat
             base_url="https://api.github.com", transport=httpx.MockTransport(handler)
         ) as client:
             provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
-            use_case = CollectLinkedIssues(provider=provider, store=_MemoryStore())
+            use_case = CollectLinkedIssues(provider=provider, uow=_MemoryStore().uow)
             with pytest.raises(RunFailure) as exc_info:
                 await use_case.execute(RUN_ID, LOCATOR, "Refs #1", checkpoint=checkpoint)
             assert exc_info.value.error_code == "diff_fetch_failed"
@@ -266,7 +304,196 @@ def test_collect_linked_issues_skips_non_github_provider() -> None:
         origin_provider_installation_id=UUID(int=9),
         repository_external_id=101,
     )
-    use_case = CollectLinkedIssues(provider=_BoomProvider(), store=store)
+    use_case = CollectLinkedIssues(provider=_BoomProvider(), uow=store.uow)
     assert asyncio.run(use_case.execute(RUN_ID, gitlab, "Refs #1", checkpoint=checkpoint)) == ()
     assert store.loads == 0
     assert store.saves == 0
+
+
+@pytest.mark.parametrize("status", [301, 403, 404, 410, 451])
+def test_linked_issue_skips_inaccessible_or_moved_statuses(status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            return httpx.Response(200, json={"data": {}})
+        if request.url.path == "/repos/octo/app":
+            return httpx.Response(200, json={"private": False})
+        if request.url.path == "/repos/octo/app/issues/1":
+            return httpx.Response(status, json={"message": f"HTTP {status}"})
+        raise AssertionError(f"Unexpected request: {request.url.path}")
+
+    async def checkpoint() -> None:
+        return None
+
+    async def scenario() -> tuple[LinkedIssueSnapshotItem, ...]:
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com", transport=httpx.MockTransport(handler)
+        ) as client:
+            provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
+            return await CollectLinkedIssues(provider=provider, uow=_MemoryStore().uow).execute(
+                RUN_ID, LOCATOR, "Refs #1", checkpoint=checkpoint
+            )
+
+    assert asyncio.run(scenario()) == ()
+
+
+def test_linked_issue_403_rate_limit_is_not_skipped() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            return httpx.Response(200, json={"data": {}})
+        if request.url.path == "/repos/octo/app":
+            return httpx.Response(200, json={"private": False})
+        return httpx.Response(
+            403,
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893456000"},
+            json={"message": "API rate limit exceeded"},
+        )
+
+    async def checkpoint() -> None:
+        return None
+
+    async def scenario() -> None:
+        store = _MemoryStore()
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com", transport=httpx.MockTransport(handler)
+        ) as client:
+            provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
+            with pytest.raises(RunFailure) as exc_info:
+                await CollectLinkedIssues(provider=provider, uow=store.uow).execute(
+                    RUN_ID, LOCATOR, "Refs #1", checkpoint=checkpoint
+                )
+            assert exc_info.value.error_code == "diff_fetch_failed"
+            assert exc_info.value.retry_after is not None
+        assert store.saves == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("method", ["closing", "issue", "repo_private"])
+def test_token_provider_error_is_classified_as_run_failure(method: str) -> None:
+    class _FailingTokens:
+        async def get_installation_access_token(self, installation_external_id: int) -> str:
+            raise httpx.ConnectError("token service down")
+
+    async def checkpoint() -> None:
+        return None
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com",
+            transport=httpx.MockTransport(
+                lambda request: (_ for _ in ()).throw(AssertionError(request.url.path))
+            ),
+        ) as client:
+            provider = HttpGitHubLinkedIssuesProvider(
+                client=client, token_provider=_FailingTokens()
+            )
+            with pytest.raises(RunFailure) as exc_info:
+                if method == "closing":
+                    await provider.get_closing_issue_refs(LOCATOR, checkpoint=checkpoint)
+                elif method == "issue":
+                    await provider.get_linked_issue(
+                        LOCATOR,
+                        LinkedIssueRef("octo/app", 1, "description"),
+                        pr_is_private=False,
+                        checkpoint=checkpoint,
+                    )
+                else:
+                    await provider.get_repository_private(LOCATOR, checkpoint=checkpoint)
+            assert exc_info.value.error_code == "diff_fetch_failed"
+            assert "ConnectError" in str(exc_info.value)
+
+    asyncio.run(scenario())
+
+
+def test_graphql_rate_limited_fails_without_saving_snapshot_and_forbidden_skips() -> None:
+    def make_handler(error_type: str) -> Callable[[httpx.Request], httpx.Response]:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/graphql":
+                return httpx.Response(
+                    200,
+                    json={"errors": [{"type": error_type, "message": error_type}]},
+                )
+            return httpx.Response(200, json={"private": False})
+
+        return handler
+
+    async def checkpoint() -> None:
+        return None
+
+    async def scenario() -> None:
+        store_err = _MemoryStore()
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com",
+            transport=httpx.MockTransport(make_handler("RATE_LIMITED")),
+        ) as client:
+            provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
+            with pytest.raises(RunFailure) as exc_info:
+                await CollectLinkedIssues(provider=provider, uow=store_err.uow).execute(
+                    RUN_ID, LOCATOR, "", checkpoint=checkpoint
+                )
+            assert exc_info.value.error_code == "diff_fetch_failed"
+        assert store_err.saves == 0
+
+        for skip_type in ("FORBIDDEN", "NOT_FOUND"):
+            store_skip = _MemoryStore()
+            async with httpx.AsyncClient(
+                base_url="https://api.github.com",
+                transport=httpx.MockTransport(make_handler(skip_type)),
+            ) as client:
+                provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
+                result = await CollectLinkedIssues(provider=provider, uow=store_skip.uow).execute(
+                    RUN_ID, LOCATOR, "", checkpoint=checkpoint
+                )
+            assert result == ()
+            assert store_skip.saves == 1
+
+    asyncio.run(scenario())
+
+
+def test_parse_issue_refs_skips_comments_code_and_oversized_numbers() -> None:
+    description = (
+        "<!-- Refs #1 #2 #3 -->\n"
+        "```\nRefs #4 #5 #6\n```\n"
+        "Inline `#10` and `octo/other#11`.\n"
+        f"Huge #{'9' * 5000} and real Refs #7.\n"
+    )
+    assert parse_issue_refs(description, current_repo="octo/app") == (
+        LinkedIssueRef("octo/app", 7, "description"),
+    )
+
+    unclosed = "<!--" + " #1" * 20_000
+    started = time.monotonic()
+    assert parse_issue_refs(unclosed, current_repo="octo/app") == ()
+    assert time.monotonic() - started < 1.0
+
+
+def test_collect_linked_issues_caps_checked_candidates() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/graphql":
+            return httpx.Response(200, json={"data": {}})
+        if request.url.path == "/repos/octo/app":
+            return httpx.Response(200, json={"private": False})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    async def checkpoint() -> None:
+        return None
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com", transport=httpx.MockTransport(handler)
+        ) as client:
+            provider = HttpGitHubLinkedIssuesProvider(client=client, token_provider=_Tokens())
+            description = " ".join(f"#{n}" for n in range(1, 3001))
+            items = await CollectLinkedIssues(
+                provider=provider,
+                uow=_MemoryStore().uow,
+                settings=LinkedIssuesSettings(max_count=3),
+            ).execute(RUN_ID, LOCATOR, description, checkpoint=checkpoint)
+            assert items == ()
+
+    asyncio.run(scenario())
+    # 1 GraphQL + 1 visibility + max_count * 4 (12) issue checks = 14 requests.
+    assert len(calls) == 14

@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
 
+from app.common.application.unit_of_work import UnitOfWork
 from app.modules.reviews.application.check_runs import RunProviderCheckpoint
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
 
@@ -26,16 +27,21 @@ DEFAULT_MAX_LINKED_ISSUE_BODY_BYTES = 8192
 
 IssueSource = Literal["description", "closing_reference"]
 
+# Strip HTML comments and fenced/inline code before scanning prose so injected or quoted
+# references never occupy the capped candidate list. ``\Z`` avoids quadratic backtracking on
+# an unclosed delimiter.
+_NOT_PROSE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+
 # Combined scanner preserves source order and prevents URLs or cross-repo refs from
-# also matching as local ``#N`` references.
+# also matching as local ``#N`` references. Issue numbers are capped at 10 digits.
 _ISSUE_REF_PATTERN = re.compile(
     r"(?P<url>https?://(?:www\.)?github\.com/"
     r"(?P<url_owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/"
-    r"(?P<url_repo>[A-Za-z0-9._-]{1,100})/issues/(?P<url_num>[1-9][0-9]*)\b)"
+    r"(?P<url_repo>[A-Za-z0-9._-]{1,100})/issues/(?P<url_num>[1-9][0-9]{0,9})\b)"
     r"|(?P<other_url>https?://\S+)"
     r"|(?<![A-Za-z0-9_./-])(?P<cross_owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/"
-    r"(?P<cross_repo>[A-Za-z0-9._-]{1,100})#(?P<cross_num>[1-9][0-9]*)\b"
-    r"|(?<![A-Za-z0-9_./&#-])#(?P<local_num>[1-9][0-9]*)\b"
+    r"(?P<cross_repo>[A-Za-z0-9._-]{1,100})#(?P<cross_num>[1-9][0-9]{0,9})\b"
+    r"|(?<![A-Za-z0-9_./&#-])#(?P<local_num>[1-9][0-9]{0,9})\b"
 )
 
 
@@ -161,13 +167,18 @@ class LinkedIssuesStore(Protocol):
     ) -> tuple[LinkedIssueSnapshotItem, ...]: ...
 
 
+class LinkedIssuesUnitOfWork(UnitOfWork, Protocol):
+    @property
+    def linked_issues(self) -> LinkedIssuesStore: ...
+
+
 def parse_issue_refs(description: str | None, *, current_repo: str) -> tuple[LinkedIssueRef, ...]:
     """Parse unique GitHub issue references from a PR description in appearance order."""
     if not description:
         return ()
     refs: list[LinkedIssueRef] = []
     seen: set[tuple[str, int]] = set()
-    for match in _ISSUE_REF_PATTERN.finditer(description):
+    for match in _ISSUE_REF_PATTERN.finditer(_NOT_PROSE.sub(" ", description)):
         if match.group("other_url") is not None:
             continue
         if match.group("url") is not None:
@@ -229,12 +240,24 @@ class CollectLinkedIssues:
         self,
         *,
         provider: LinkedIssuesProvider,
-        store: LinkedIssuesStore,
+        uow: Callable[[], LinkedIssuesUnitOfWork],
         settings: LinkedIssuesSettings | None = None,
     ) -> None:
         self._provider = provider
-        self._store = store
+        self._uow = uow
         self._settings = settings or LinkedIssuesSettings()
+
+    async def _load(self, run_id: UUID) -> tuple[LinkedIssueSnapshotItem, ...] | None:
+        async with self._uow() as uow:
+            return await uow.linked_issues.load_linked_issues(run_id)
+
+    async def _save(
+        self, run_id: UUID, issues: tuple[LinkedIssueSnapshotItem, ...]
+    ) -> tuple[LinkedIssueSnapshotItem, ...]:
+        async with self._uow() as uow:
+            stored = await uow.linked_issues.save_linked_issues(run_id, issues)
+            await uow.commit()
+            return stored
 
     async def execute(
         self,
@@ -246,17 +269,17 @@ class CollectLinkedIssues:
     ) -> tuple[LinkedIssueSnapshotItem, ...]:
         if locator.provider != "github":
             return ()
-        existing = await self._store.load_linked_issues(run_id)
+        existing = await self._load(run_id)
         if existing is not None:
             return existing
         if self._settings.max_count == 0:
-            return await self._store.save_linked_issues(run_id, ())
+            return await self._save(run_id, ())
 
         closing_refs = await self._provider.get_closing_issue_refs(locator, checkpoint=checkpoint)
         description_refs = parse_issue_refs(description, current_repo=locator.repository_full_name)
         candidates = _deduplicate_refs(closing_refs, description_refs)
         if not candidates:
-            return await self._store.save_linked_issues(run_id, ())
+            return await self._save(run_id, ())
 
         pr_is_private = await self._provider.get_repository_private(locator, checkpoint=checkpoint)
         if pr_is_private is None:
@@ -265,10 +288,10 @@ class CollectLinkedIssues:
                 run_id,
                 locator.repository_full_name,
             )
-            return await self._store.save_linked_issues(run_id, ())
+            return await self._save(run_id, ())
 
         collected: list[LinkedIssueSnapshotItem] = []
-        for ref in candidates:
+        for ref in candidates[: self._settings.max_count * 4]:
             if len(collected) >= self._settings.max_count:
                 break
             item = await self._provider.get_linked_issue(
@@ -288,4 +311,4 @@ class CollectLinkedIssues:
                     source=item.source,
                 )
             )
-        return await self._store.save_linked_issues(run_id, tuple(collected))
+        return await self._save(run_id, tuple(collected))
