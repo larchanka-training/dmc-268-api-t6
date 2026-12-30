@@ -602,6 +602,57 @@ def test_settings_api_patch_without_rag_enabled_leaves_the_index_alone(
 
 
 @pytest.mark.integration
+def test_settings_api_patch_rag_off_preserves_branch_filter_and_severity_threshold(
+    rag_env: Env,
+) -> None:
+    url = f"/api/repos/{REPO_A}"
+
+    async def _read_row(factory: async_sessionmaker[AsyncSession]) -> tuple[list[str], str, bool]:
+        async with factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT branch_filter, severity_threshold::text, rag_enabled"
+                    " FROM repositories WHERE id = :id"
+                ),
+                {"id": REPO_A},
+            )
+            branch_filter, severity_threshold, rag_enabled = result.one()
+            return (list(branch_filter), str(severity_threshold), bool(rag_enabled))
+
+    with api(rag_env, AuthScope(42, (WS_A,))) as (client, factory):
+        _execute(factory, "UPDATE repositories SET rag_enabled = true WHERE id = :id", id=REPO_A)
+        index = _Index(factory, REPO_A, REPO_B)
+        asyncio.run(publish_index(index, REPO_A))
+        patched = client.patch(
+            url,
+            json={
+                "branchFilter": ["main", "release/*"],
+                "severityThreshold": "critical",
+                "ragEnabled": False,
+            },
+        )
+        detail = client.get(url).json()
+        row = asyncio.run(_read_row(factory))
+        purged = asyncio.run(_state(index, REPO_A))
+        asyncio.run(collect_garbage(index))
+        collected = asyncio.run(graph_rows(index, REPO_A))
+
+    assert patched.status_code == 200
+    assert patched.json()["branchFilter"] == ["main", "release/*"]
+    assert patched.json()["severityThreshold"] == "critical"
+    assert (patched.json()["ragEnabled"], patched.json()["ragIndex"]) == (False, DISABLED)
+    assert detail == patched.json()
+    assert row == (["main", "release/*"], "critical", False)
+    assert purged is not None
+    assert (purged.generation, purged.status, purged.purge_reason) == (
+        2,
+        IndexStatus.EMPTY,
+        PurgeReason.DISABLED,
+    )
+    assert collected == (0, 0, 0, 0)
+
+
+@pytest.mark.integration
 def test_settings_api_patch_rag_off_purges_nothing_in_another_workspace(rag_env: Env) -> None:
     with api(rag_env, AuthScope(42, (WS_A,))) as (client, factory):
         index = _Index(factory, REPO_A, REPO_B)
