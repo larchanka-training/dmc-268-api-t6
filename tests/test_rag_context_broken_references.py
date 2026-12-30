@@ -745,3 +745,65 @@ def test_a_broken_reference_is_each_method_that_reads_the_name_not_its_class() -
         ((LineRange(1, 1), LineRange(8, 9)), "rag_broken_reference"),
     ]
     assert (result.found, result.confirmed) == (1, 1)
+
+
+@pytest.mark.parametrize("error_reason", ["source_read_failed", "rag_limit"])
+def test_unreadable_broken_reference_base_definition_records_omission(error_reason: str) -> None:
+    from app.modules.reviews.application.ast_resolution import FileUnavailable
+    from app.modules.reviews.application.rag_context import _RevisionFiles
+
+    repository, diff_map = _removal("renamed_symbol")
+    original_text = _RevisionFiles.text
+    base_calls = 0
+
+    async def failing_base_text(self: _RevisionFiles, path: str) -> str | FileUnavailable:
+        nonlocal base_calls
+        if path == "pkg/store.py" and self._tree.revision == _BASE:
+            base_calls += 1
+            # Call 1 loads facts in _removed(); fail call 2 inside _Selection._definition().
+            if base_calls >= 2:
+                return FileUnavailable(error_reason)
+        return await original_text(self, path)
+
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(_RevisionFiles, "text", failing_base_text)
+        result = _select(repository, diff_map, _load_hints("pkg/view.py"))
+    finally:
+        mp.undo()
+
+    (place,) = result.places
+    assert place.source.path == "pkg/view.py"
+    assert place.source.reason == "rag_broken_reference"
+    assert place.definitions == ()
+    assert result.omissions == (RagOmission(error_reason, "pkg/store.py"),)
+    assert (result.found, result.confirmed, dict(result.dropped)) == (1, 1, {})
+
+
+def test_unreadable_broken_reference_base_definition_reaches_context_build_omissions() -> None:
+    from app.modules.reviews.application.ast_resolution import FileUnavailable
+    from app.modules.reviews.application.rag_context import _RevisionFiles
+    from app.modules.reviews.application.review_context import ContextOmission
+    from tests.test_rag_context_slot import _build
+
+    repository, diff_map = _removal("renamed_symbol")
+    original_text = _RevisionFiles.text
+    base_calls = 0
+
+    async def failing_base_text(self: _RevisionFiles, path: str) -> str | FileUnavailable:
+        nonlocal base_calls
+        if path == "pkg/store.py" and self._tree.revision == _BASE:
+            base_calls += 1
+            if base_calls >= 2:
+                return FileUnavailable("source_read_failed")
+        return await original_text(self, path)
+
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(_RevisionFiles, "text", failing_base_text)
+        payload = _build(repository, diff_map, _load_hints("pkg/view.py"))
+    finally:
+        mp.undo()
+
+    assert any(place.source.path == "pkg/view.py" for place in payload.retrieved)
+    assert ContextOmission("source_read_failed", "pkg/store.py") in payload.omissions
