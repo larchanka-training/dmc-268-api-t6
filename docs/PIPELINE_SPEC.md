@@ -221,8 +221,9 @@ LLM ReviewOutput. Технические drops (`unknown_path`, `line_absent`,
 фактический fitted context и manifest принятого вызова, legacy — mapping.
 В обоих ответах факт потери changed patch передаётся доверенным внутренним
 carrier, сохраняется после unwrap и обеих веток Reflection Pass; JSON/schema
-ответа модели не расширяются. Остальной полный #107/#130 (единый `FinalReviewResult`-DTO
-и общий run-owned `file_omissions`) не объявляется реализованным этим стыком.
+ответа модели не расширяются. Run-owned проекция `file_omissions` реализована (#236,
+`app/modules/reviews/application/file_omissions.py`) и сохраняется до любого раннего выхода;
+остальной полный #107 (единый `FinalReviewResult`-DTO) не объявляется реализованным этим стыком.
 Coverage понижается до summary/effort/verdict/body и сохранения
 postprocess outcome. Supported blocking/attention сохраняются при partial;
 пустые/info findings дают null. Complete допускается только без причин неполноты;
@@ -254,8 +255,7 @@ fallback/null, тогда как ранее опубликованное GitHub-
 Нового публичного coverage DTO, LLM-полей или result_id нет. Приватные
 `review_candidate_checkpoints` и `final_review_results` хранят данные для
 возобновления, публикации и recovery; они не добавляют публичных полей API.
-Полный #107 и общий run-owned file_omissions #130/#168 остаются целевыми,
-а не активированными #213.
+Run-owned проекция `file_omissions` реализована (#236); полный #107 остаётся целевым.
 Zero-LLM lifecycle none активен на snapshot path с #130 F5; legacy (≤ v3) для того же
 inventory по-прежнему вызывает модель. Zero-LLM no-text partial активен на snapshot path
 с #497 ч.3; legacy (≤ v3) публикует тот же набор как summary-only `no_reviewable_files`.

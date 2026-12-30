@@ -13,11 +13,12 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
+from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
@@ -33,6 +34,12 @@ from app.modules.reviews.application.diff_map import (
     diagnostic_text,
     has_reviewable_hunks,
     is_supported_path,
+)
+from app.modules.reviews.application.file_omissions import (
+    FileOmission,
+    FileOmissionReason,
+    RunDiffClassification,
+    classify_run_diff,
 )
 from app.modules.reviews.application.get_run_diff import DiffSnapshot, over_max_diff_lines
 from app.modules.reviews.application.policy_errors import PolicyError, PolicyErrorCode
@@ -108,31 +115,32 @@ _RAG_BUILD_FAILED = "context_build_failed"
 # Coverage exclusions whose text is withheld by policy (a mask, a built-in exclusion or the
 # generated marker): an anchor on such a file is ``ignored_file`` (CVS §6.2 pass 2). A
 # binary or empty file is excluded too, yet an anchor on it is not proven ignored.
-_IGNORED_FILE_REASONS = frozenset({"ignored", "generated"})
-_BINARY_FILE_REASONS = frozenset({"binary"})
+_IGNORED_FILE_REASONS = frozenset({FileOmissionReason.IGNORED_FILE, FileOmissionReason.GENERATED})
+_BINARY_FILE_REASONS = frozenset({FileOmissionReason.BINARY})
 
 
 def _service_excluded_names(
     stored: list[DiffSnapshot],
-    coverage: RunCoverage,
+    diff_map: DiffMap,
+    classification: RunDiffClassification,
     *,
-    reasons: frozenset[str] | None = None,
+    reasons: frozenset[FileOmissionReason] | None = None,
 ) -> frozenset[str]:
-    """Names of stored files that the service excluded, as the deny-set holds them.
+    """Names of stored files excluded in ``file_omissions``, as the deny-set holds them.
 
-    ``reasons`` keeps only the exclusions with one of these coverage reasons. The source
-    of a copy stays its own file: only the copy is withheld.
+    ``reasons`` keeps only the exclusions with one of these ``file_omissions`` reasons.
+    The source of a copy stays its own file: only the copy is withheld.
     """
     names: set[str] = set()
-    excluded = {
-        item.path for item in coverage.exclusions if reasons is None or item.reason in reasons
-    }
-    for item in stored:
-        if item.filename not in excluded:
+    for snapshot, file in zip(stored, diff_map.files, strict=True):
+        omission = classification.file_omissions.get(file.file_id)
+        if omission is None or omission.classification != "excluded":
             continue
-        names.add(item.filename)
-        if item.previous_filename is not None and item.status != "copied":
-            names.add(item.previous_filename)
+        if reasons is not None and omission.reason not in reasons:
+            continue
+        names.add(snapshot.filename)
+        if snapshot.previous_filename is not None and snapshot.status != "copied":
+            names.add(snapshot.previous_filename)
     return frozenset(name for name in names if is_supported_path(name))
 
 
@@ -426,6 +434,7 @@ class ReviewContextStage:
         self._denied_paths: frozenset[str] = frozenset()
         self._ignored_file_paths: frozenset[str] = frozenset()
         self._binary_file_paths: frozenset[str] = frozenset()
+        self._file_omissions: Mapping[str, FileOmission] = MappingProxyType({})
         self._snapshot: PolicySnapshot | None = None
         # The snapshot the review is given; None on the legacy path.
         self._snapshot_for_llm: PolicySnapshot | None = None
@@ -460,6 +469,11 @@ class ReviewContextStage:
     def binary_file_paths(self) -> frozenset[str]:
         """Names of proven binary changed files that policy masks did not ignore."""
         return self._binary_file_paths
+
+    @property
+    def file_omissions(self) -> Mapping[str, FileOmission]:
+        """Immutable run-owned ``file_omissions[file_id]`` classification (#236)."""
+        return self._file_omissions
 
     @property
     def diff_old_sha(self) -> str | None:
@@ -576,6 +590,7 @@ class ReviewContextStage:
         self._denied_paths = frozenset()
         self._ignored_file_paths = frozenset()
         self._binary_file_paths = frozenset()
+        self._file_omissions = MappingProxyType({})
         self._diff_old_sha = None
         self._head_sha = None
         self._pr_base_sha = None
@@ -640,8 +655,14 @@ class ReviewContextStage:
         )
         # The snapshot path counts an unsupported path and an unresolved identity as
         # technical skips; a legacy run keeps them incomplete (#130 F5, TL-Q3).
+        classification = classify_run_diff(stored, diff_map, run_id=str(run_id), ignore=ignore)
+        self._file_omissions = classification.file_omissions
         coverage = project_run_coverage(
-            stored, diff_map, ignore=ignore, snapshot_path=self._snapshot_for_llm is not None
+            stored,
+            diff_map,
+            ignore=ignore,
+            snapshot_path=self._snapshot_for_llm is not None,
+            classification=classification,
         )
         # Coverage keeps this ignore. The deny-set below also names binary and generated
         # files so an import of them is withheld; classifying with that set would report
@@ -650,16 +671,18 @@ class ReviewContextStage:
         # A file the service stored as binary or generated is an exclusion for every
         # consumer, also when an allowed file imports it: its names join the deny-set.
         ignore = replace(
-            ignore, denied_paths=ignore.denied_paths | _service_excluded_names(stored, coverage)
+            ignore,
+            denied_paths=ignore.denied_paths
+            | _service_excluded_names(stored, diff_map, classification),
         )
         self._denied_paths = ignore.denied_paths
-        # Only coverage proves an ignored file: the deny-set also holds binary and empty
-        # names and every name of a file whose identity is unresolved.
+        # Only file_omissions proves an ignored file: the deny-set also holds binary and
+        # empty names and every name of a file whose identity is unresolved.
         self._ignored_file_paths = _service_excluded_names(
-            stored, coverage, reasons=_IGNORED_FILE_REASONS
+            stored, diff_map, classification, reasons=_IGNORED_FILE_REASONS
         )
         self._binary_file_paths = _service_excluded_names(
-            stored, coverage, reasons=_BINARY_FILE_REASONS
+            stored, diff_map, classification, reasons=_BINARY_FILE_REASONS
         )
         # The effective exclusion: a mask of the repository, a built-in exclusion of any
         # name of the file, or a binary file. Decided here, so a skip never depends on the
@@ -673,6 +696,7 @@ class ReviewContextStage:
                 digest=diff_map.digest,
                 files=len(diff_map.files),
                 coverage=coverage,
+                classification=classification,
             )
             raise RunSkipped("all_changes_ignored")
         if (
@@ -734,7 +758,10 @@ class ReviewContextStage:
                     )
                 step.response = context_summary(
                     diff_map, payload, pr_base_sha=self._pr_base_sha
-                ) | {"coverage": coverage.to_json()}
+                ) | {
+                    "coverage": coverage.to_json(),
+                    "file_omissions": classification.to_wire(),
+                }
             except (PolicyError, RunCancelled, RequiredSourceUnavailable):
                 # Policy and required source failures stop even optional enrichment.
                 raise
@@ -761,6 +788,7 @@ class ReviewContextStage:
                 step.response = {
                     "error": error_payload,
                     "coverage": coverage.to_json(),
+                    "file_omissions": classification.to_wire(),
                     "diff": _with_live_base(
                         {"digest": diff_map.digest, "diff_old_sha": diff_map.diff_old_sha},
                         self._pr_base_sha,
@@ -880,17 +908,22 @@ class ReviewContextStage:
         """
 
         def summarize(rows: list[DiffSnapshot]) -> dict[str, Any]:
+            row_classification = classify_run_diff(
+                rows, diff_map, run_id=str(run_id), ignore=ignore
+            )
             coverage = project_run_coverage(
                 rows,
                 diff_map,
                 ignore=ignore,
                 snapshot_path=self._snapshot_for_llm is not None,
+                classification=row_classification,
             )
             return self._nothing_to_review_response(
                 ContextStatus.NO_REVIEWABLE_TEXT,
                 digest=diff_map.digest,
                 files=len(diff_map.files),
                 coverage=coverage,
+                classification=row_classification,
                 diff_map=diff_map,
                 ignored_files=sum(coverage.exclusion_counts.values()),
             )
@@ -924,12 +957,16 @@ class ReviewContextStage:
             raise RuntimeError("summary-only stop requires a payloads store")
 
         def summarize(rows: list[DiffSnapshot]) -> dict[str, Any]:
+            row_classification = classify_run_diff(
+                rows, diff_map, run_id=str(run_id), ignore=ignore
+            )
             marked = coverage_published_for_summary_only(
                 project_run_coverage(
                     rows,
                     diff_map,
                     ignore=ignore,
                     snapshot_path=self._snapshot_for_llm is not None,
+                    classification=row_classification,
                 )
             )
             return self._nothing_to_review_response(
@@ -937,6 +974,7 @@ class ReviewContextStage:
                 digest=diff_map.digest,
                 files=len(diff_map.files),
                 coverage=marked,
+                classification=row_classification,
                 diff_map=diff_map,
                 ignored_files=sum(marked.exclusion_counts.values()),
                 reason=reason,
@@ -956,6 +994,7 @@ class ReviewContextStage:
         digest: str | None,
         files: int,
         coverage: RunCoverage | None = None,
+        classification: RunDiffClassification | None = None,
         diff_map: DiffMap | None = None,
         ignored_files: int | None = None,
         reason: str | None = None,
@@ -979,6 +1018,7 @@ class ReviewContextStage:
             "diff": _with_live_base(known, self._pr_base_sha),
             "ignored_files": files if ignored_files is None else ignored_files,
             "blocks": [],
+            "file_omissions": {} if classification is None else classification.to_wire(),
         }
         if summary_only_stop:
             response["summary_only_stop"] = True
@@ -996,6 +1036,7 @@ class ReviewContextStage:
         digest: str | None,
         files: int,
         coverage: RunCoverage | None = None,
+        classification: RunDiffClassification | None = None,
         diff_map: DiffMap | None = None,
         ignored_files: int | None = None,
         reason: str | None = None,
@@ -1006,6 +1047,7 @@ class ReviewContextStage:
             digest=digest,
             files=files,
             coverage=coverage,
+            classification=classification,
             diff_map=diff_map,
             ignored_files=ignored_files,
             reason=reason,

@@ -1570,7 +1570,7 @@ class FileDiff(BaseModel):
     tokens_est: int
 ```
 
-Отдельная immutable классификация принадлежит run, не VCS DiffMap (цель #107):
+Отдельная immutable классификация принадлежит run, не VCS DiffMap (`app/modules/reviews/application/file_omissions.py`, #236; сохраняется в `context.build` и, где записывается, `context_payloads`):
 
 ```python
 class FileOmission(BaseModel):
@@ -1959,7 +1959,7 @@ push и сверка с HEAD, а задание будит leader-рассылк
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
+- run-owned проекция `file_omissions` реализована (#236, `FileOmission`/`RunDiffClassification`); полный #107 (поля `FinalReviewResult` и отдельные таблицы результата) остаётся целевым.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 

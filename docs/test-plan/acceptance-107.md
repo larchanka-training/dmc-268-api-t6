@@ -103,8 +103,9 @@ Snapshot-путь выбирается по закреплённому v4, v5, v
 фактический fitted context и manifest принятого вызова, legacy — mapping.
 В обоих ответах факт потери changed patch передаётся доверенным внутренним
 carrier, сохраняется после unwrap и обеих веток Reflection Pass; JSON/schema
-ответа модели не расширяются. Остальной полный #107/#130 (единый `FinalReviewResult`-DTO
-и общий run-owned `file_omissions`) не объявляется реализованным этим стыком.
+ответа модели не расширяются. Run-owned проекция `file_omissions` реализована (#236,
+`app/modules/reviews/application/file_omissions.py`) и сохраняется до любого раннего выхода;
+остальной полный #107 (единый `FinalReviewResult`-DTO) не объявляется реализованным этим стыком.
 Все поверхности строятся после этого понижения; supported risk сохраняется.
 
 Независимая защита внешнего сравнения исходных файлов с `ReviewReply.context`

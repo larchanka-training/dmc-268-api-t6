@@ -1495,7 +1495,7 @@ Legacy missing_patch нельзя повышать по одному empty SHA: 
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
+- run-owned проекция `file_omissions` реализована (#236, `app/modules/reviews/application/file_omissions.py`: `FileOmission`/`RunDiffClassification`) и сохраняется в `context.build` / `context_payloads` до любого раннего выхода; полный #107 (поля `FinalReviewResult` и отдельные таблицы результата) остаётся целевым.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 
@@ -1690,11 +1690,13 @@ hunks, невозможная нулевая координата существ
 `collapsed` допускает получение patch этой же версии, если это поддерживается
 провайдером; `too_large` не считается автоматически восстановимым.
 **Окончательная классификация файла run (цель #107, редакция #175).**
-Единое поле причины — `file_omissions[file_id].reason` в сохранённом снимке run;
+Единое поле причины — `file_omissions[file_id].reason` в сохранённом снимке run (`context.build` и, где записывается, `context_payloads`);
 запись также содержит `class=excluded|technical|incomplete`. Она immutable после
-сборки и вычисляется по порядку §2.2. Общий run-owned projection остаётся целью #130/#168; ограниченная внутренняя
-проекция #213 использует существующие snapshots/actions и валидированный marker
-`empty_file` (§8.3), не выдаёт себя за эту будущую модель.
+сборки и вычисляется по порядку §2.2 модулем
+`app/modules/reviews/application/file_omissions.py` (`FileOmission`, `RunDiffClassification`, #236).
+Внутренняя проекция `coverage` (`coverage.reasons`, `coverage.exclusions`) и проверка
+`ignored_file`/`binary` у якорей строятся из `file_omissions`, сохраняя валидированный marker
+`empty_file` (§8.3).
 `DiffFile.omission_reason` остаётся фактом VCS (`unsupported_path` или
 `identity_unresolved`), а patch_state и исходные flags не смешиваются с ignore.
 Изменение политики не меняет VCS DiffMap/digest. Coverage/UI и ветка none читают
@@ -1736,8 +1738,7 @@ symlink/gitlink или конфликт размера не доказывают
 только диагностика, не proof empty_file или чистого rename/mode-only/T.
 Validated empty_file хранится в текущем omission_reason после миграции §8.3;
 reload проверяет durable поля, включая `previous_filename is None`, не повышает
-legacy missing_patch по SHA. Целевой
-`file_omissions` остаётся отдельной будущей run-классификацией. Решения для
+legacy missing_patch по SHA. Решения для
 rename/mode-only/deleted/oversized binary — §2.2, пользовательские причины — PIPELINE_SPEC §2;
 для них proof не расширяется и новых запросов нет.
 

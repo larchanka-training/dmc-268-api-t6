@@ -38,6 +38,7 @@ from app.modules.reviews.application.coverage_schema import (
     read_coverage_items,
 )
 from app.modules.reviews.application.diff_map import DiffMap
+from app.modules.reviews.application.file_omissions import RunDiffClassification
 from app.modules.reviews.application.get_run_diff import DiffSnapshot
 from app.modules.reviews.application.review_ignore import IgnoreResult
 
@@ -71,6 +72,7 @@ def project_run_coverage(
     *,
     ignore: IgnoreResult | None = None,
     snapshot_path: bool = False,
+    classification: RunDiffClassification | None = None,
 ) -> RunCoverage:
     """Classify every stored file of the attempt under its effective policy."""
     return _project_run_coverage_with_digest(
@@ -79,6 +81,7 @@ def project_run_coverage(
         snapshot_digest=snapshot_coverage_digest(snapshots),
         ignore=ignore,
         snapshot_path=snapshot_path,
+        classification=classification,
     )
 
 

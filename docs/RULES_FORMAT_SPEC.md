@@ -1422,7 +1422,7 @@ adversarial corpus для review/conventions/verifier/repair/cache измеря�
 Не объявлено реализованным в #213:
 
 - нового публичного coverage DTO, LLM-полей, `result_id` или таблиц результата нет;
-- полный #107 и общий run-owned `file_omissions` #130/#168 остаются целевыми, а не активированными #213.
+- run-owned проекция `file_omissions` реализована (#236, `FileOmission`/`RunDiffClassification`); полный #107 остаётся целевым.
 
 Всё перечисленное — канон в [PIPELINE_SPEC §2](PIPELINE_SPEC.md#2-фазы-внутри-running-и-трейс-run_actions); здесь не дублируется.
 

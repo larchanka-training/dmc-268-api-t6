@@ -523,6 +523,7 @@ def _legacy_responses(snapshot: PolicySnapshot) -> list[tuple[str, Any]]:
                 },
                 "reviewable_lines": 1,
                 "ignored_files": 0,
+                "file_omissions": {},
                 "levels_present": ["L1", "L3"],
                 "blocks_by_level": {"L1": 1, "L3": 1},
                 "tokens_by_level": {"L1": 15, "L3": 34},
