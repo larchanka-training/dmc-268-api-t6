@@ -26,7 +26,9 @@
 # the run budget, so hung clients fail their checks and the run still prints its summary before the
 # command_timeout of the workflow (20 min); past it the SSH step is killed and the report is lost.
 # Only the drops of the scratch database and the check that it is gone run past the budget: at most
-# four calls of 70 s, so the run ends within 15 + 4.7 min.
+# four calls of 70 s (60 s + 10 s --kill-after). The last call inside the budget may also take up to
+# 10 s --kill-after past RUN_DEADLINE, so the run ends within 900 + 10 + 4 * 70 = 1190 s (< 20 min
+# command_timeout).
 set -euo pipefail
 set +o xtrace
 
@@ -129,10 +131,21 @@ trap cleanup EXIT
 # Runs a command with a time limit and reports a timeout as an error line. --kill-after: a client
 # that ignores TERM.
 bounded() {
-  local seconds="$1" status=0
+  local seconds="$1" started status=0 elapsed
   shift
+  started=$(now)
   timeout --kill-after=10 "${seconds}" "$@" || status=$?
-  if ((status == 124 || status == 137)); then echo "error: timed out after ${seconds} s" >&2; fi
+  elapsed=$(($(now) - started))
+  if ((status == 124)); then
+    echo "error: timed out after ${seconds} s" >&2
+  elif ((status == 137)); then
+    # Exit 137 can also come from the client itself (for example OOM kill inside docker exec).
+    if ((elapsed >= seconds)); then
+      echo "error: timed out after ${seconds} s (killed, exit 137)" >&2
+    else
+      echo "error: killed before ${seconds} s timeout (exit 137)" >&2
+    fi
+  fi
   return "${status}"
 }
 # The same, with the limit cut to what is left of the run budget; nothing runs once it is spent.
@@ -163,6 +176,11 @@ error_line() {
 # stderr of docker: in the output of psql or pg_restore a later line may quote row content.
 stderr_error_line() {
   grep -m 1 -E "${ERROR_LINE_RE}" "${STDERR_FILE}" || printf '(output hidden)'
+}
+# First stderr line from psql, skipping only docker CLI's config-file warning.
+# psql WARNING lines are kept so a warning before ERROR: still fails DENIED_RE.
+psql_first_stderr_line() {
+  grep -v '^WARNING: Error loading config file: ' "${STDERR_FILE}" | head -n 1 || true
 }
 psql_app() {
   limited 60 docker exec -i "${POSTGRES_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 \
@@ -260,7 +278,7 @@ down_targets() {
   done <<<"$1"
   if ((${#names[@]} > 0)); then printf '%s\n' "${names[@]}" | sort -u | paste -sd, -; fi
 }
-if targets="$(promql 'up' 2>&1)"; then
+if targets="$(promql 'up' 2>"${STDERR_FILE}")"; then
   printf '%s\n' "${targets}"
   down="$(down_targets "${targets}")"
   total="$(grep -cE '=> [01] @' <<<"${targets}" || true)"
@@ -269,7 +287,7 @@ if targets="$(promql 'up' 2>&1)"; then
   prod_problem=""
   if [[ -n "$(setting PROD_API_NETWORK)" ]]; then
     prod_query='up{environment="prod", job=~"postgres|redis|rabbitmq|rabbitmq-queues"}'
-    if prod_targets="$(promql "${prod_query}" 2>&1)"; then
+    if prod_targets="$(promql "${prod_query}" 2>"${STDERR_FILE}")"; then
       printf '%s\n' "${prod_targets}"
       prod_up="$(grep -cE '=> 1 @' <<<"${prod_targets}" || true)"
       prod_total="$(grep -cE '=> [01] @' <<<"${prod_targets}" || true)"
@@ -279,7 +297,7 @@ if targets="$(promql 'up' 2>&1)"; then
         if [[ -n "${prod_down}" ]]; then prod_problem+=" (down: ${prod_down})"; fi
       fi
     else
-      prod_problem="promtool failed for the prod stores: $(error_line "${prod_targets}")"
+      prod_problem="promtool failed for the prod stores: $(stderr_error_line)"
     fi
   fi
   if [[ "${total}" -eq 0 ]]; then
@@ -292,7 +310,7 @@ if targets="$(promql 'up' 2>&1)"; then
     record OK "prometheus targets" "${total} up"
   fi
 else
-  record FAIL "prometheus targets" "promtool failed: $(error_line "${targets}")"
+  record FAIL "prometheus targets" "promtool failed: $(stderr_error_line)"
 fi
 
 section "Dashboard data (DoD: LLM latency, queue size, RPS)"
@@ -304,7 +322,7 @@ elif llm="$(psql_role grafana_reader "${GRAFANA_DB_PASSWORD}" -F ' ' -c \
   "SELECT count(duration_ms),
           coalesce(round((percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) / 1000.0)::numeric, 1), 0),
           coalesce(round((percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) / 1000.0)::numeric, 1), 0)
-     FROM run_actions WHERE tool = 'llm.call' AND started_at > now() - interval '24 hours'" 2>&1)" \
+     FROM run_actions WHERE tool = 'llm.call' AND started_at > now() - interval '24 hours'" 2>"${STDERR_FILE}")" \
   && [[ "${llm}" =~ ^([0-9]+)\ ([0-9.]+)\ ([0-9.]+)$ ]]; then
   calls="${BASH_REMATCH[1]}" p50="${BASH_REMATCH[2]}" p95="${BASH_REMATCH[3]}"
   echo "LLM calls, 24 h (as grafana_reader): ${calls}, p50 ${p50} s, p95 ${p95} s"
@@ -314,12 +332,12 @@ elif llm="$(psql_role grafana_reader "${GRAFANA_DB_PASSWORD}" -F ' ' -c \
     record FAIL "LLM latency (Grafana source)" "no llm.call in 24 h: the panels are empty; run a review, then rerun"
   fi
 else
-  echo "LLM query as grafana_reader: $(error_line "${llm}")"
+  echo "LLM query as grafana_reader: $(stderr_error_line)"
   record FAIL "LLM latency (Grafana source)" "query as grafana_reader failed"
 fi
 # The queues of the review pipeline, as in the queue alerts (alerts.yml). The run checks staging,
 # the environment the dashboard opens with: prod series carry environment="prod".
-if queues="$(promql 'sum by (queue) (rabbitmq_detailed_queue_messages_ready{queue=~"review\\.run\\..+|review\\.publish", environment="staging"})' 2>&1)"; then
+if queues="$(promql 'sum by (queue) (rabbitmq_detailed_queue_messages_ready{queue=~"review\\.run\\..+|review\\.publish", environment="staging"})' 2>"${STDERR_FILE}")"; then
   printf 'Ready messages in the review queues:\n%s\n' "${queues}"
   if grep -q 'queue="review\.publish"' <<<"${queues}" && grep -q 'queue="review\.run\.' <<<"${queues}"; then
     record OK "queue size (RabbitMQ)" "$(grep -c 'queue=' <<<"${queues}") review queues reported"
@@ -327,14 +345,14 @@ if queues="$(promql 'sum by (queue) (rabbitmq_detailed_queue_messages_ready{queu
     record FAIL "queue size (RabbitMQ)" "no series for review.run.* and review.publish"
   fi
 else
-  record FAIL "queue size (RabbitMQ)" "promtool failed: $(error_line "${queues}")"
+  record FAIL "queue size (RabbitMQ)" "promtool failed: $(stderr_error_line)"
 fi
 if [[ "${DEPLOY_MODE}" != edge ]]; then
   record SKIP "RPS (edge proxy)" "no edge proxy in deploy mode ${DEPLOY_MODE}"
 # The selector of the RPS panels: per_host of Caddy puts requests with an unknown Host (scanners
 # hitting the IP) into _other, which the dashboard does not show; environment="staging" as in the
 # dashboard with its default environment.
-elif rps="$(promql 'sum by (host) (rate(caddy_http_request_duration_seconds_count{host!="_other", environment="staging"}[5m]))' 2>&1)"; then
+elif rps="$(promql 'sum by (host) (rate(caddy_http_request_duration_seconds_count{host!="_other", environment="staging"}[5m]))' 2>"${STDERR_FILE}")"; then
   printf 'Requests per second by host (5m):\n%s\n' "${rps}"
   hosts="$(grep -c 'host=' <<<"${rps}" || true)"
   # Requests count only on the hosts of the application, as in ApiHigh5xxRate (alerts.yml): the
@@ -351,12 +369,12 @@ elif rps="$(promql 'sum by (host) (rate(caddy_http_request_duration_seconds_coun
   if ((hosts == 0)); then
     record FAIL "RPS (edge proxy)" "no caddy_http_request_duration_seconds_count series of an application host"
   elif [[ -z "${active}" ]]; then
-    record FAIL "RPS (edge proxy)" "no requests to staging-api or staging-ui in 5 min: open the app, then rerun"
+    record FAIL "RPS (edge proxy)" "no requests to staging-api or staging-ui in 5 min: check Caddy and blackbox probes, then rerun"
   else
     record OK "RPS (edge proxy)" "requests in 5 min on ${active}"
   fi
 else
-  record FAIL "RPS (edge proxy)" "promtool failed: $(error_line "${rps}")"
+  record FAIL "RPS (edge proxy)" "promtool failed: $(stderr_error_line)"
 fi
 
 section "Monitoring roles cannot read trace bodies, reviews or diffs"
@@ -367,23 +385,23 @@ if [[ -n "${POSTGRES_PROBLEM}" ]]; then
 else
   for role in grafana_reader metrics_exporter; do
     if [[ "${role}" == grafana_reader ]]; then password="${GRAFANA_DB_PASSWORD}"; else password="${PG_EXPORTER_PASSWORD}"; fi
-    if out="$(psql_role "${role}" "${password}" -c 'SELECT count(run_id) FROM run_actions' 2>&1)" \
+    if out="$(psql_role "${role}" "${password}" -c 'SELECT count(run_id) FROM run_actions' 2>"${STDERR_FILE}")" \
       && [[ "${out}" =~ ^[0-9]+$ ]]; then
       echo "${role}: SELECT count(run_id) FROM run_actions -> ${out}"
     else
-      echo "${role}: SELECT count(run_id) FROM run_actions -> $(error_line "${out}")"
+      echo "${role}: SELECT count(run_id) FROM run_actions -> $(stderr_error_line)"
       isolation+=("${role} cannot read its metadata columns")
     fi
     for query in "SELECT request FROM run_actions LIMIT 1" "SELECT review_body FROM runs LIMIT 1"; do
-      # Denied only by the exit code and the error psql prints for a missing grant. The output of a
-      # query that succeeded is row content and never printed: the run log is public.
-      if out="$(psql_role "${role}" "${password}" -c "${query}" 2>&1)"; then
+      # Denied only by the exit code and the error psql prints for a missing grant. stdout is
+      # discarded so row content can never reach a variable or the public run log.
+      if psql_role "${role}" "${password}" -c "${query}" >/dev/null 2>"${STDERR_FILE}"; then
         echo "${role}: ${query} -> NOT DENIED (output hidden)"
         isolation+=("${role}: ${query%% FROM*} readable")
-      elif [[ "$(head -n 1 <<<"${out}")" =~ ${DENIED_RE} ]]; then
-        echo "${role}: ${query} -> $(head -n 1 <<<"${out}")"
+      elif first_err="$(psql_first_stderr_line)" && [[ "${first_err}" =~ ${DENIED_RE} ]]; then
+        echo "${role}: ${query} -> ${first_err}"
       else
-        echo "${role}: ${query} -> $(error_line "${out}")"
+        echo "${role}: ${query} -> $(stderr_error_line)"
         isolation+=("${role}: ${query%% FROM*} failed without permission denied")
       fi
     done
@@ -432,7 +450,7 @@ section "Restore drill: newest dump into the scratch database ${DRILL_DB} (MONIT
 # --force: a session left by a cancelled run would otherwise keep the database. Outside the run
 # budget: the scratch database must not stay because the budget is spent.
 drop_drill() {
-  bounded 60 docker exec "${POSTGRES_CONTAINER}" dropdb -U "${POSTGRES_USER}" --force --if-exists "${DRILL_DB}" 2>&1
+  bounded 60 docker exec "${POSTGRES_CONTAINER}" dropdb -U "${POSTGRES_USER}" --force --if-exists "${DRILL_DB}"
 }
 if [[ -n "${POSTGRES_PROBLEM}" ]]; then
   record FAIL "restore drill" "${POSTGRES_PROBLEM}"
@@ -441,23 +459,30 @@ elif [[ -n "${newest}" ]]; then
   dump="${BACKUP_DIR}/${newest}"
   restore_error=""
   DRILL_STARTED=1
-  if ! out="$(drop_drill)"; then
-    restore_error="dropdb of a previous drill failed: $(error_line "${out}")"
-  elif ! out="$(limited 60 docker exec "${POSTGRES_CONTAINER}" createdb -U "${POSTGRES_USER}" -O "${POSTGRES_USER}" "${DRILL_DB}" 2>&1)"; then
-    restore_error="createdb failed: $(error_line "${out}")"
-  elif ! out="$(limited 300 docker exec -i "${POSTGRES_CONTAINER}" pg_restore -U "${POSTGRES_USER}" -d "${DRILL_DB}" \
-    --no-owner --role="${POSTGRES_USER}" --exit-on-error --single-transaction <"${dump}" 2>&1)"; then
+  if ! drop_drill >/dev/null 2>"${STDERR_FILE}"; then
+    restore_error="dropdb of a previous drill failed: $(stderr_error_line)"
+  elif ! limited 60 docker exec "${POSTGRES_CONTAINER}" createdb -U "${POSTGRES_USER}" -O "${POSTGRES_USER}" "${DRILL_DB}" >/dev/null 2>"${STDERR_FILE}"; then
+    restore_error="createdb failed: $(stderr_error_line)"
+  elif ! limited 300 docker exec -i "${POSTGRES_CONTAINER}" pg_restore -U "${POSTGRES_USER}" -d "${DRILL_DB}" \
+    --no-owner --role="${POSTGRES_USER}" --exit-on-error --single-transaction <"${dump}" >/dev/null 2>"${STDERR_FILE}"; then
     # Only the error line: its DETAIL may quote a row of the dump.
-    restore_error="pg_restore of ${newest} failed: $(grep -m 1 -E '^(pg_restore: )?error:' <<<"${out}" || echo '(output hidden)')"
+    restore_error="pg_restore of ${newest} failed: $(grep -m 1 -E '^(pg_restore: )?error:' "${STDERR_FILE}" || echo '(output hidden)')"
   fi
   if [[ -n "${restore_error}" ]]; then
     echo "${restore_error}"
     record FAIL "restore drill" "${restore_error}"
   else
-    restored_rev="$(psql_app -d "${DRILL_DB}" -c 'SELECT version_num FROM alembic_version' 2>&1 || true)"
-    live_rev="$(psql_app -d "${POSTGRES_DB}" -c 'SELECT version_num FROM alembic_version' 2>&1 || true)"
-    tables="$(psql_app -d "${DRILL_DB}" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" 2>&1 || true)"
-    runs="$(psql_app -d "${DRILL_DB}" -c 'SELECT count(*) FROM runs' 2>&1 || true)"
+    restored_rev="" restored_rev_err="" live_rev="" tables="" tables_err="" runs="" runs_err=""
+    if ! restored_rev="$(psql_app -d "${DRILL_DB}" -c 'SELECT version_num FROM alembic_version' 2>"${STDERR_FILE}")"; then
+      restored_rev_err="$(stderr_error_line)"
+    fi
+    live_rev="$(psql_app -d "${POSTGRES_DB}" -c 'SELECT version_num FROM alembic_version' 2>"${STDERR_FILE}")" || true
+    if ! tables="$(psql_app -d "${DRILL_DB}" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" 2>"${STDERR_FILE}")"; then
+      tables_err="$(stderr_error_line)"
+    fi
+    if ! runs="$(psql_app -d "${DRILL_DB}" -c 'SELECT count(*) FROM runs' 2>"${STDERR_FILE}")"; then
+      runs_err="$(stderr_error_line)"
+    fi
     revision='^[0-9a-z_]+$'
     if [[ ! "${live_rev}" =~ ${revision} ]]; then live_rev=""; fi
     if [[ "${restored_rev}" =~ ${revision} && "${tables}" =~ ^[0-9]+$ && "${tables}" -gt 0 && "${runs}" =~ ^[0-9]+$ ]]; then
@@ -470,19 +495,23 @@ elif [[ -n "${newest}" ]]; then
       fi
       record OK "restore drill" "${newest} -> revision ${restored_rev}${note}, ${tables} tables, ${runs} runs"
     else
-      echo "restored database: revision $(error_line "${restored_rev}"), tables $(error_line "${tables}")"
+      echo "restored database: revision ${restored_rev_err:-$(error_line "${restored_rev}")}, tables ${tables_err:-$(error_line "${tables}")}, runs ${runs_err:-$(error_line "${runs}")}"
       record FAIL "restore drill" "restored database has no alembic revision, tables or runs"
     fi
   fi
-  left=""
-  if out="$(drop_drill)" \
-    && left="$(bounded 60 docker exec -i "${POSTGRES_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 \
-      -U "${POSTGRES_USER}" -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = '${DRILL_DB}'" 2>&1)" \
-    && [[ "${left}" == 0 ]]; then
+  left="" cleanup_err=""
+  if ! drop_drill >/dev/null 2>"${STDERR_FILE}"; then
+    cleanup_err="$(stderr_error_line)"
+  elif ! left="$(bounded 60 docker exec -i "${POSTGRES_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 \
+    -U "${POSTGRES_USER}" -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = '${DRILL_DB}'" 2>"${STDERR_FILE}")"; then
+    cleanup_err="$(stderr_error_line)"
+  fi
+  if [[ -z "${cleanup_err}" && "${left}" == 0 ]]; then
+    DRILL_STARTED=""
     echo "scratch database ${DRILL_DB} dropped"
     record OK "scratch db cleanup" "${DRILL_DB} dropped, absent from pg_database"
   else
-    echo "scratch database ${DRILL_DB} was not dropped: $(error_line "${out}${left:-}")"
+    echo "scratch database ${DRILL_DB} was not dropped: ${cleanup_err:-$(error_line "${left}")}"
     record FAIL "scratch db cleanup" "${DRILL_DB} is left on the host: dropdb --force ${DRILL_DB}"
   fi
 else
@@ -496,7 +525,7 @@ section "Test alert to the team chat"
 # "<requests> <failed requests>"; a failed read returns non-zero instead of zeros.
 telegram_requests() {
   local metrics
-  metrics="$(limited 30 "${COMPOSE[@]}" exec -T alertmanager wget -qO- http://localhost:9093/metrics 2>&1)" || return 1
+  metrics="$(limited 30 "${COMPOSE[@]}" exec -T alertmanager wget -qO- http://localhost:9093/metrics 2>"${STDERR_FILE}")" || return 1
   awk '
     index($0, "alertmanager_notification_requests_total{integration=\"telegram\"") == 1 { total += $2 }
     index($0, "alertmanager_notification_requests_failed_total{integration=\"telegram\"") == 1 { failed += $2 }
@@ -507,27 +536,38 @@ if [[ "${SEND_TEST_ALERT}" != 1 ]]; then
   record SKIP "test alert" "SEND_TEST_ALERT is not 1"
 elif ! grep -q 'telegram_configs' "${MONITORING_DIR}/alertmanager/alertmanager.yml" 2>/dev/null; then
   record FAIL "test alert" "Telegram is not configured (ALERT_TELEGRAM_BOT_TOKEN, ALERT_TELEGRAM_CHAT_ID)"
+elif (($(now) >= RUN_DEADLINE)); then
+  record FAIL "test alert" "the time budget of the run (${RUN_BUDGET_SECONDS} s) is spent"
 elif ! before="$(telegram_requests)"; then
-  record FAIL "test alert" "cannot read the metrics of Alertmanager"
+  if (($(now) >= RUN_DEADLINE)); then
+    record FAIL "test alert" "the time budget of the run (${RUN_BUDGET_SECONDS} s) is spent"
+  else
+    record FAIL "test alert" "cannot read the metrics of Alertmanager"
+  fi
 else
   read -r total_before failed_before <<<"${before}"
   # kind=event: the receiver without RESOLVED, so the chat gets one message. run_id makes it a new
   # alert: with the labels of a previous run it would only refresh that one and send nothing.
   # Without an end time Alertmanager resolves it after resolve_timeout (5 min). Values in double
   # quotes: the matcher parser of amtool rejects spaces and ':' in bare values.
-  if ! out="$(limited 60 "${COMPOSE[@]}" exec -T alertmanager amtool alert add MonitoringAcceptanceTest \
+  if ! limited 60 "${COMPOSE[@]}" exec -T alertmanager amtool alert add MonitoringAcceptanceTest \
     severity=info kind=event environment=staging "run_id=${RUN_ID}" \
     "--annotation=summary=\"Test alert of the monitoring acceptance run, no action needed\"" \
     "--annotation=description=\"${RUN_URL}\"" \
-    --alertmanager.url=http://localhost:9093 2>&1)"; then
-    record FAIL "test alert" "amtool alert add failed: $(error_line "${out}")"
+    --alertmanager.url=http://localhost:9093 >/dev/null 2>"${STDERR_FILE}"; then
+    record FAIL "test alert" "amtool alert add failed: $(stderr_error_line)"
   else
     echo "alert MonitoringAcceptanceTest (run_id ${RUN_ID}) sent to Alertmanager, waiting for Telegram"
     started=$(now)
     deadline=$((started + ALERT_DELIVERY_TIMEOUT_SECONDS))
-    if ((deadline > RUN_DEADLINE)); then deadline="${RUN_DEADLINE}"; fi
+    budget_capped=0
+    if ((deadline >= RUN_DEADLINE)); then
+      deadline="${RUN_DEADLINE}"
+      budget_capped=1
+    fi
     total="${total_before}" failed="${failed_before}" reads_ok=0 reads_failed=0
     while :; do
+      if (($(now) >= RUN_DEADLINE)); then break; fi
       # One line per read: the SSH session of the workflow sends no keepalive, and a quiet
       # connection could be dropped during the wait.
       if current="$(telegram_requests)"; then
@@ -543,16 +583,23 @@ else
       (($(now) < deadline)) || break
       sleep "${ALERT_POLL_SECONDS}"
     done
+    elapsed=$(($(now) - started))
     echo "telegram requests: ${total_before} -> ${total}, failed ${failed_before} -> ${failed}, unreadable metric reads ${reads_failed}"
     # The counters cover every notification to Telegram, not only this alert (docs/MONITORING.md §10).
     if (((total - total_before) - (failed - failed_before) > 0)); then
       record OK "test alert" "a notification to Telegram was accepted after the test alert"
     elif ((failed > failed_before)); then
       record FAIL "test alert" "every request to Telegram failed (token, chat id, network): docker compose logs alertmanager"
+    elif ((budget_capped && $(now) >= RUN_DEADLINE)); then
+      if ((reads_ok == 0)); then
+        record FAIL "test alert" "the time budget of the run (${RUN_BUDGET_SECONDS} s) is spent (test alert sent; ${reads_failed} unreadable metric reads)"
+      else
+        record FAIL "test alert" "no request to Telegram before the time budget of the run (${RUN_BUDGET_SECONDS} s) is spent (${elapsed} s)"
+      fi
     elif ((reads_ok == 0)); then
       record FAIL "test alert" "cannot read the metrics of Alertmanager during the wait (${reads_failed} reads)"
     else
-      record FAIL "test alert" "no request to Telegram within $(($(now) - started)) s"
+      record FAIL "test alert" "no request to Telegram within ${elapsed} s"
     fi
   fi
 fi

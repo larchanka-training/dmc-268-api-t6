@@ -239,8 +239,10 @@ jobs:
           debug: false
           capture_stdout: true
           # acceptance.sh fits its client calls and the alert wait into 15 min (RUN_BUDGET_SECONDS),
-          # plus at most 4.7 min to drop the scratch database and check that it is gone. Past command_timeout the
-          # action writes no stdout output, and the whole report is lost.
+          # plus up to 10 s --kill-after on the last call inside the budget and at most 4 calls of
+          # 70 s (60 s + 10 s --kill-after) to drop the scratch database and check that it is gone
+          # (900 + 10 + 4 * 70 = 1190 s <= 1200 s). Past command_timeout the action writes no stdout
+          # output, and the whole report is lost.
           command_timeout: 20m
           envs: MONITORING_DIR,API_DIR,SEND_TEST_ALERT,RUN_URL,RUN_ID
           script: |
