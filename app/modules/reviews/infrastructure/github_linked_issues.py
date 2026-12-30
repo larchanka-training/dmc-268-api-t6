@@ -84,6 +84,62 @@ def _is_skip_status(exc: httpx.HTTPError) -> bool:
     return exc.response.status_code in {403, 404}
 
 
+def _http_status_label(exc: httpx.HTTPError) -> int | str:
+    return exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "error"
+
+
+def _parse_closing_issue_nodes(
+    payload: object, locator: PullRequestLocator
+) -> tuple[LinkedIssueRef, ...]:
+    if not isinstance(payload, dict) or payload.get("errors"):
+        _LOGGER.warning(
+            "Skipping closingIssuesReferences for %s#%s: GraphQL returned errors",
+            locator.repository_full_name,
+            locator.number,
+        )
+        return ()
+    nodes: object = payload.get("data")
+    for key in ("repository", "pullRequest", "closingIssuesReferences", "nodes"):
+        nodes = nodes.get(key) if isinstance(nodes, dict) else None
+    if not isinstance(nodes, list):
+        return ()
+    refs: list[LinkedIssueRef] = []
+    for raw in nodes:
+        if isinstance(raw, dict):
+            node = _GraphQLIssueNode.model_validate(raw)
+            refs.append(
+                LinkedIssueRef(node.repository.nameWithOwner, node.number, "closing_reference")
+            )
+    return tuple(refs)
+
+
+def _parse_linked_issue(raw: object, ref: LinkedIssueRef) -> LinkedIssueSnapshotItem | None:
+    if not isinstance(raw, dict):
+        _LOGGER.warning(
+            "Skipping linked issue %s#%s: malformed response",
+            ref.repository_full_name,
+            ref.number,
+        )
+        return None
+    if raw.get("pull_request") is not None:
+        _LOGGER.info(
+            "Skipping %s#%s: linked reference is a pull request, not an issue",
+            ref.repository_full_name,
+            ref.number,
+        )
+        return None
+    issue = _GitHubIssue.model_validate(raw)
+    return LinkedIssueSnapshotItem(
+        repository_full_name=ref.repository_full_name,
+        number=issue.number,
+        title=issue.title,
+        body=issue.body or "",
+        truncated=False,
+        url=issue.html_url,
+        source=ref.source,
+    )
+
+
 class HttpGitHubLinkedIssuesProvider:
     """Fetch closing issue references and issue bodies using the PR's GitHub App token."""
 
@@ -126,34 +182,39 @@ class HttpGitHubLinkedIssuesProvider:
                     "Skipping closingIssuesReferences for %s#%s: HTTP %s",
                     locator.repository_full_name,
                     locator.number,
-                    exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "error",
+                    _http_status_label(exc),
                 )
                 return ()
             raise classify_vcs_error(exc, body=plain_error_body(exc)) from exc
-        payload = response.json()
-        if not isinstance(payload, dict) or payload.get("errors"):
+        return _parse_closing_issue_nodes(response.json(), locator)
+
+    async def _is_cross_repo_visible(
+        self,
+        locator: PullRequestLocator,
+        ref: LinkedIssueRef,
+        *,
+        pr_is_private: bool,
+        checkpoint: RunProviderCheckpoint,
+    ) -> bool:
+        if ref.repository_full_name.casefold() == locator.repository_full_name.casefold():
+            return True
+        target_private = await self._fetch_repo_private(
+            locator.installation_external_id,
+            ref.repository_full_name,
+            checkpoint=checkpoint,
+        )
+        if target_private is None:
+            return False
+        if target_private and not pr_is_private:
             _LOGGER.warning(
-                "Skipping closingIssuesReferences for %s#%s: GraphQL returned errors",
+                "Skipping private linked issue %s#%s for public PR %s#%s",
+                ref.repository_full_name,
+                ref.number,
                 locator.repository_full_name,
                 locator.number,
             )
-            return ()
-        data = payload.get("data")
-        repo = data.get("repository") if isinstance(data, dict) else None
-        pr = repo.get("pullRequest") if isinstance(repo, dict) else None
-        closing = pr.get("closingIssuesReferences") if isinstance(pr, dict) else None
-        nodes = closing.get("nodes") if isinstance(closing, dict) else None
-        if not isinstance(nodes, list):
-            return ()
-        refs: list[LinkedIssueRef] = []
-        for raw in nodes:
-            if not isinstance(raw, dict):
-                continue
-            node = _GraphQLIssueNode.model_validate(raw)
-            refs.append(
-                LinkedIssueRef(node.repository.nameWithOwner, node.number, "closing_reference")
-            )
-        return tuple(refs)
+            return False
+        return True
 
     async def get_linked_issue(
         self,
@@ -168,23 +229,11 @@ class HttpGitHubLinkedIssuesProvider:
         except ValueError:
             _LOGGER.warning("Skipping invalid linked issue repository %s", ref.repository_full_name)
             return None
-        if ref.repository_full_name.casefold() != locator.repository_full_name.casefold():
-            target_private = await self._fetch_repo_private(
-                locator.installation_external_id,
-                ref.repository_full_name,
-                checkpoint=checkpoint,
-            )
-            if target_private is None:
-                return None
-            if target_private and not pr_is_private:
-                _LOGGER.warning(
-                    "Skipping private linked issue %s#%s for public PR %s#%s",
-                    ref.repository_full_name,
-                    ref.number,
-                    locator.repository_full_name,
-                    locator.number,
-                )
-                return None
+        visible = await self._is_cross_repo_visible(
+            locator, ref, pr_is_private=pr_is_private, checkpoint=checkpoint
+        )
+        if not visible:
+            return None
         await checkpoint()
         token = await self._tokens.get_installation_access_token(locator.installation_external_id)
         await checkpoint()
@@ -201,35 +250,11 @@ class HttpGitHubLinkedIssuesProvider:
                     "Skipping linked issue %s#%s: HTTP %s",
                     ref.repository_full_name,
                     ref.number,
-                    exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "error",
+                    _http_status_label(exc),
                 )
                 return None
             raise classify_vcs_error(exc, body=plain_error_body(exc)) from exc
-        raw = response.json()
-        if not isinstance(raw, dict):
-            _LOGGER.warning(
-                "Skipping linked issue %s#%s: malformed response",
-                ref.repository_full_name,
-                ref.number,
-            )
-            return None
-        if "pull_request" in raw and raw["pull_request"] is not None:
-            _LOGGER.info(
-                "Skipping %s#%s: linked reference is a pull request, not an issue",
-                ref.repository_full_name,
-                ref.number,
-            )
-            return None
-        issue = _GitHubIssue.model_validate(raw)
-        return LinkedIssueSnapshotItem(
-            repository_full_name=ref.repository_full_name,
-            number=issue.number,
-            title=issue.title,
-            body=issue.body or "",
-            truncated=False,
-            url=issue.html_url,
-            source=ref.source,
-        )
+        return _parse_linked_issue(response.json(), ref)
 
     async def _fetch_repo_private(
         self,
@@ -254,7 +279,7 @@ class HttpGitHubLinkedIssuesProvider:
                 _LOGGER.info(
                     "Skipping inaccessible repository %s: HTTP %s",
                     repository_full_name,
-                    exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "error",
+                    _http_status_label(exc),
                 )
                 return None
             raise classify_vcs_error(exc, body=plain_error_body(exc)) from exc
