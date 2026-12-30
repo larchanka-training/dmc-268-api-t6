@@ -126,6 +126,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "integration: requires an explicitly configured disposable PostgreSQL database",
+    "security: security and prompt-injection tests (#307)",
 ]
 
 # Skylos quality gate (#263): scripts/skylos_quality.sh, CI job `Skylos quality`, docs/CICD.md.

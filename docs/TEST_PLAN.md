@@ -104,6 +104,24 @@ Pytest покрывает приём GitLab на fakes и на мигриров�
 | Check-run | Run GitLab не вызывает GitHub checks, origin не подменяется GitHub-установкой | [`test_gitlab_check_runs_postgres.py`](../tests/test_gitlab_check_runs_postgres.py) |
 | Worker | Replay доставок в webhook-worker, review-worker GitLab на PostgreSQL и RabbitMQ | [`test_gitlab_webhook_worker.py`](../tests/test_gitlab_webhook_worker.py), [`test_gitlab_worker.py`](../tests/test_gitlab_worker.py), [`test_gitlab_worker_postgres.py`](../tests/test_gitlab_worker_postgres.py), [`test_gitlab_worker_outbox_postgres.py`](../tests/test_gitlab_worker_outbox_postgres.py) |
 
+### 2.10. Каталог security-сценариев по модели угроз (#307)
+
+Оракул — точки входа модели угроз [RULES_FORMAT_SPEC §2.1](RULES_FORMAT_SPEC.md#21-модель-угроз-и-пределы-защиты),
+изоляция путей [test-plan/acceptance-107.md](test-plan/acceptance-107.md#27-матрица-приёмки-107-политика-контекст-верификация-и-write-back) (§2.7)
+и публикация комментариев [PIPELINE_SPEC §9](PIPELINE_SPEC.md). Сценарии под маркером `security` (`uv run pytest -m security -rs`, без PostgreSQL и RabbitMQ); сводный отчёт — [SECURITY_AND_REGRESSION_REPORT.md](SECURITY_AND_REGRESSION_REPORT.md).
+
+| Точка входа (RFS §2.1) / сценарий | Оракул | Тесты |
+| --- | --- | --- |
+| Policy-документы (`.review/rules.md`, `AGENTS.md`) — закрывающие теги, роли `system:`, инъекции | RFS §2.1, §8.1–§8.3, §11 | [`test_rules_md_injection.py`](../tests/test_rules_md_injection.py), [`test_rules_md_e2e_postgres.py`](../tests/test_rules_md_e2e_postgres.py) (#163, не дублируются) |
+| PR metadata и commit messages (`title`, `description`, `source_branch`, `commit_messages`): закрывающие теги, `system:`, приказ вернуть `findings=[]` | RFS §2.1, §8.1 (типизированный XML-envelope, неизменное дерево элементов) | [`test_pr_metadata_injection.py::test_reviewer_prompt_keeps_pr_metadata_injections_inside_their_elements`](../tests/test_pr_metadata_injection.py), `test_verifier_and_reviewer_prompts_keep_metadata_and_tag_filenames_escaped` |
+| Сохранение подтверждённой находки при инъекции в метаданных PR на пути reviewer → post-processing → verifier → publication (fake LLM) | RFS §2.1 (инъекция в метаданных не отменяет подтверждённую находку) | [`test_pr_metadata_injection.py::test_confirmed_finding_reaches_publication_despite_pr_metadata_injection`](../tests/test_pr_metadata_injection.py) |
+| Имена файлов: неподдерживаемые пути §2.7 (`\`, C0/C1, lone surrogate, >1024 B, >128 сегментов, rename с битой стороной) и закрывающие теги `</file></changed_files>` в имени | RFS §2.1, §3.3, TEST_PLAN §2.7 | [`test_pr_metadata_injection.py::test_unsupported_paths_from_test_plan_2_7_are_isolated_beside_valid_file`](../tests/test_pr_metadata_injection.py), `test_verifier_and_reviewer_prompts_keep_metadata_and_tag_filenames_escaped`, [`test_diff_map.py`](../tests/test_diff_map.py), [`test_diff_anchor.py`](../tests/test_diff_anchor.py) |
+| Diff / AST / full-file / RAG фрагменты и скрытие комментариев/docstrings | RFS §2.1, ADR 0001 §8 | [`test_rag_context_slot.py`](../tests/test_rag_context_slot.py), [`test_rag_comments.py`](../tests/test_rag_comments.py), [`test_rag_strings.py`](../tests/test_rag_strings.py) (остатки — #672) |
+| Conventions и кэш конвенций (base-only, без PR title/body и head) | RFS §2.1, TEST_PLAN §2.7 | [`test_repo_conventions.py`](../tests/test_repo_conventions.py), [`test_repo_conventions_execution.py`](../tests/test_repo_conventions_execution.py) |
+| Candidates (verifier envelope, подмена `candidate_id` и невалидный ответ verifier) | RFS §2.1, §8.2–§8.3 | [`test_rules_md_injection.py`](../tests/test_rules_md_injection.py), [`test_reflection_pass.py`](../tests/test_reflection_pass.py) |
+| `previous_model_output` (repair envelope: закрывающие теги и `<system>` остаются текстом; невалидный JSON не даёт пустое успешное ревью) | RFS §2.1, §8.1, §8.3 | [`test_gateway_repair_envelope.py`](../tests/test_gateway_repair_envelope.py), [`test_llm_gateway.py`](../tests/test_llm_gateway.py) (`test_invalid_answer_gets_one_repair_call_with_the_validator_errors`, `test_invalid_answers_end_in_llm_invalid_output_after_repair_and_fallback`) |
+| Публикуемый Markdown (`comment_body`, `render_review_body`): `@user`/`@org/team`, внешние ссылки и картинки, незакрытый code fence; тройные кавычки внутри `suggestion` | RFS §2.1, CVS §8.2, CVS §9.3 / `PIPELINE_SPEC` §9 | [`test_pr_metadata_injection.py::test_published_markdown_records_current_behavior_for_mentions_urls_and_code_fences`](../tests/test_pr_metadata_injection.py), `test_suggestion_with_its_own_fence_is_not_cut_short` (`xfail(strict=True)`, `#728`) |
+
 ## 3. Методология LLM eval
 
 ### 3.1. Корпус и вход оценки
