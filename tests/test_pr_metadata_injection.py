@@ -52,7 +52,7 @@ from app.modules.reviews.application.vcs_diff import (
     VcsPullRequest,
 )
 from tests.findings_post_processor_fakes import _added_file_diff_map
-from tests.test_rules_md_injection import (
+from tests.rules_md_injection_fakes import (
     BENIGN_RULES,
     DEFECT_LINE,
     DIFF,
