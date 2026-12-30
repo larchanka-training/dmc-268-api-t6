@@ -193,24 +193,26 @@ async def _run_main_worker(
         statuses = [
             str(await session.scalar(text("SELECT state FROM runs WHERE id = :id"), {"id": run_id}))
         ]
-    worker = asyncio.create_task(
-        run_worker(
-            settings,
-            delays=SHORT_DELAYS,
-            github_transport=httpx.MockTransport(github),
-            llm_transport=httpx.MockTransport(llm),
-        )
-    )
     try:
         async with listen(env) as events:
             async with amqp_channels(env.rabbitmq_url or "", SHORT_DELAYS) as channels:
                 await publish_run(channels, factory, run_id)
-            state = await wait_for_state(factory, run_id, *states)
-            # The check-run and the ack follow the last commit.
-            await asyncio.sleep(0.5)
+            worker = asyncio.create_task(
+                run_worker(
+                    settings,
+                    delays=SHORT_DELAYS,
+                    github_transport=httpx.MockTransport(github),
+                    llm_transport=httpx.MockTransport(llm),
+                )
+            )
+            try:
+                state = await wait_for_state(factory, run_id, *states)
+                # The check-run and the ack follow the last commit.
+                await asyncio.sleep(0.5)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
     finally:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
         await engine.dispose()
     statuses += [event["status"] for event in events if event["run_id"] == str(run_id)]
     return run_id, state, statuses
@@ -360,18 +362,19 @@ def test_main_worker_survives_real_closed_channel_ack_and_processes_next_run(
             return github(request)
 
         monkeypatch.setattr(aio_pika.IncomingMessage, "ack", break_first_ack)
-        task = asyncio.create_task(
-            run_worker(
-                _main_settings(env, LLM_ENV),
-                stop=stop,
-                delays=SHORT_DELAYS,
-                github_transport=httpx.MockTransport(github_response),
-                llm_transport=httpx.MockTransport(llm),
-            )
-        )
+        task: asyncio.Task[None] | None = None
         try:
             async with asyncio.timeout(20):
                 async with amqp_channels(env.rabbitmq_url, SHORT_DELAYS) as channels:
+                    task = asyncio.create_task(
+                        run_worker(
+                            _main_settings(env, LLM_ENV),
+                            stop=stop,
+                            delays=SHORT_DELAYS,
+                            github_transport=httpx.MockTransport(github_response),
+                            llm_transport=httpx.MockTransport(llm),
+                        )
+                    )
                     await publish_run(channels, factory, first)
                     await failed.wait()
                     assert not task.done()
@@ -393,11 +396,12 @@ def test_main_worker_survives_real_closed_channel_ack_and_processes_next_run(
                     assert restored.declaration_result.consumer_count == 1
                     assert not task.done()
                     assert len(errors) == 1 and len(github.reviews) == 2
-                stop.set()
-                await task
+                    stop.set()
+                    await task
         finally:
             stop.set()
-            await asyncio.gather(task, return_exceptions=True)
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
             await engine.dispose()
 
     asyncio.run(scenario())

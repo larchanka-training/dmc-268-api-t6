@@ -246,6 +246,8 @@ def test_public_worker_installed_gitlab_run_uses_shared_models_and_publisher(
                 from tests.worker_queue_postgres import _APP_PEM
 
                 env.update({"GITHUB_APP_ID": "1", "GITHUB_APP_PRIVATE_KEY": _APP_PEM})
+            async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
+                await publish_run(channels, fixture.sessions, seeded.run_id)
             worker = asyncio.create_task(
                 run_worker(
                     WorkerSettings.from_environment(env),
@@ -256,8 +258,6 @@ def test_public_worker_installed_gitlab_run_uses_shared_models_and_publisher(
                 )
             )
             try:
-                async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
-                    await publish_run(channels, fixture.sessions, seeded.run_id)
                 state = await wait_for_state(fixture.sessions, seeded.run_id, "succeeded", "failed")
                 assert state == (
                     ("succeeded", 1, None) if model_configured else ("failed", 3, "llm_unavailable")
@@ -492,6 +492,8 @@ def test_public_worker_fails_a_gitlab_run_on_an_invalid_rules_md_without_llm(
                 gh_calls.append(str(request.url))
                 raise AssertionError("GitLab must never call GitHub")
 
+            async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
+                await publish_run(channels, fixture.sessions, seeded.run_id)
             worker = asyncio.create_task(
                 run_worker(
                     WorkerSettings.from_environment(
@@ -504,8 +506,6 @@ def test_public_worker_fails_a_gitlab_run_on_an_invalid_rules_md_without_llm(
                 )
             )
             try:
-                async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
-                    await publish_run(channels, fixture.sessions, seeded.run_id)
                 state = await wait_for_state(fixture.sessions, seeded.run_id, "succeeded", "failed")
                 # §9: failed at once, no retry.
                 assert state == ("failed", 1, "policy_ignore_block_unclosed")

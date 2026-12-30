@@ -248,11 +248,11 @@ def test_actual_worker_rejects_forged_gitlab_pointer_before_claim(
                 provider_calls.append(claimed.run_id)
                 raise AssertionError("forged pointer must not construct a provider")
 
-            worker = asyncio.create_task(
-                run_worker(settings, delays=SHORT_DELAYS, provider_factory=provider)
-            )
-            try:
-                async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
+            async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
+                worker = asyncio.create_task(
+                    run_worker(settings, delays=SHORT_DELAYS, provider_factory=provider)
+                )
+                try:
                     probe = await channels.connection.channel(publisher_confirms=True)
                     try:
                         async with asyncio.timeout(20):
@@ -314,13 +314,13 @@ def test_actual_worker_rejects_forged_gitlab_pointer_before_claim(
                             )
                     finally:
                         await probe.close()
-            finally:
-                worker.cancel()
-                results = await asyncio.wait_for(
-                    asyncio.gather(worker, return_exceptions=True),
-                    timeout=5,
-                )
-                assert isinstance(results[0], asyncio.CancelledError)
+                finally:
+                    worker.cancel()
+                    results = await asyncio.wait_for(
+                        asyncio.gather(worker, return_exceptions=True),
+                        timeout=5,
+                    )
+                    assert isinstance(results[0], asyncio.CancelledError)
 
     asyncio.run(scenario())
 
