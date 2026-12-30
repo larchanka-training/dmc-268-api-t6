@@ -318,3 +318,18 @@ def test_staging_stores_have_distinct_digests() -> None:
 
     assert all(pin is not None for pin in pins)
     assert len({pin.group(1) for pin in pins if pin is not None}) == len(STORE_MAJORS)
+
+
+def test_local_compose_exposes_ui_proxy_and_env_example_quickstart_vars() -> None:
+    ui_block = _service_block(LOCAL_COMPOSE, "ui")
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert "API_UPSTREAM: http://backend:8000" in ui_block
+    assert '"127.0.0.1:${UI_PORT:-8080}:8080"' in ui_block
+    assert re.search(
+        r"^      backend:\n        condition: service_healthy$",
+        ui_block,
+        re.MULTILINE,
+    )
+    assert "UI_PORT=8080" in env_example
+    assert "DEMO_SEED_GITHUB_USER_ID=" in env_example

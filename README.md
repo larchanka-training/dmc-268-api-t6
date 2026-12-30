@@ -13,22 +13,41 @@ uv sync
 
 ## Run
 
-Docker, one step:
+Docker, one step (full stack including the UI):
 
 ```bash
+cp .env.example .env
 docker compose up --build --wait
 ```
 
 It starts PostgreSQL, RabbitMQ and Redis; then the one-shot `bootstrap` service applies the
 migrations (`alembic upgrade head`), seeds the review prompts (`app.bootstrap.seed_prompts`), and
 seeds local-only idempotent demo data (`app.bootstrap.seed_demo`, gated by
-`DEMO_SEED_ENABLED=1`); `backend` and the review `worker` start only after it has completed.
+`DEMO_SEED_ENABLED=1`); `backend` and the review `worker` start only after it has completed, and
+`ui` starts once `backend` is healthy.
+
+The stack starts and becomes `healthy` with zero GitHub or LLM secrets: open
+`http://localhost:8080/` for the UI HTML, and `GET http://localhost:8080/api/runs` without a token
+returns the API's JSON `401` (`Bearer access token required`), not `index.html`. Without
+`LLM_MODEL` / `LLM_API_KEYS`, review runs fail with `llm_unavailable`; without GitHub App OAuth
+credentials (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `VITE_GITHUB_CLIENT_ID`), the sign-in
+button stays disabled and GitHub sign-in will not work. Without `GITHUB_WEBHOOK_SECRET`,
+`POST http://localhost:8000/webhooks/github` answers `503`; with a local secret set,
+`uv run python scripts/webhook_smoke.py --url http://localhost:8000/webhooks/github` exits `0`.
+
+`ui` builds from `UI_BUILD_CONTEXT`, defaulting to the public UI repository
+(`https://github.com/larchanka-training/dmc-268-ui-t6.git#main`, avoiding GHCR login and
+staging-baked App values); set `UI_BUILD_CONTEXT=../dmc-268-ui-t6` in `.env` to build a local UI
+checkout. `ui`, `rabbitmq` and `redis` bind `127.0.0.1` by default, while `backend` and `postgres`
+bind `${BACKEND_PORT:-8000}:8000` and `${POSTGRES_PORT:-5432}:5432` (set
+`POSTGRES_PORT=127.0.0.1:5432` to restrict Postgres to loopback).
 
 To reset local state including seeded demo data, run `docker compose down -v`. Set
-`DEMO_SEED_GITHUB_USER_ID=<your-github-user-id>` to also grant your logged-in user access to the
-demo workspace and repositories in the UI/API (GitHub OAuth sign-in replaces user grants from
-GitHub, so re-run `DEMO_SEED_GITHUB_USER_ID=<id> docker compose run --rm bootstrap` after signing in
-if you want demo visibility restored). `--wait` returns when every service is healthy. If a
+`DEMO_SEED_GITHUB_USER_ID=<your-github-user-id>` (present in `.env.example`) to also grant your
+logged-in user access to the demo workspace and repositories in the UI/API (GitHub OAuth sign-in
+replaces user grants from GitHub, so re-run `DEMO_SEED_GITHUB_USER_ID=<id> docker compose run --rm
+bootstrap` after signing in if you want demo visibility restored). `--wait` returns when every
+service is healthy. If a
 migration fails, the command fails and new `backend` and `worker` containers are not started,
 so a fresh stack without the schema never looks healthy. Containers that were already running
 keep running: there the exit code of `up` is the only signal. `Can't locate revision` from
@@ -46,6 +65,7 @@ unlike `--build`, needs no access to the registry.
 
 | Service | What it runs | From the host |
 |---|---|---|
+| `ui` | dashboard (nginx, proxies `/api/*` to `backend:8000`) | `http://localhost:8080` (`127.0.0.1`) |
 | `backend` | API, `uvicorn app.main:app` | `http://localhost:8000`, `http://localhost:8000/healthcheck` |
 | `worker` | review worker, `python -m app.worker`: consumes the review queues | — |
 | `bootstrap` | migrations, prompt seed, local demo seed, exits when done | — |
