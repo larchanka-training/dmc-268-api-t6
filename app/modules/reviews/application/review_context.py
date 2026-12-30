@@ -278,6 +278,10 @@ class RagStats:
         return self.confirmed + sum(self.dropped.values())
 
 
+def _rag_slot_error(exc: Exception) -> RagStats:
+    return RagStats(error_type=type(exc).__name__, error_message=REDACTED_STEP_ERROR_MESSAGE)
+
+
 @dataclass(frozen=True)
 class ReviewContextPayload:
     status: ContextStatus
@@ -823,9 +827,7 @@ class BuildReviewContext:
             # Optional like the other levels: the slot stays empty, L2 and L3 go on.
             _LOGGER.warning("RAG slot failed head_sha=%s", state.diff_map.head_sha, exc_info=True)
             state.record_degraded(exc)
-            return None, RagStats(
-                error_type=type(exc).__name__, error_message=REDACTED_STEP_ERROR_MESSAGE
-            )
+            return None, _rag_slot_error(exc)
         return candidates, None
 
     def _add_l2_l3_blocks(
