@@ -21,9 +21,10 @@ docker compose up -d --build
 ```
 
 This starts `postgres`, `rabbitmq` and `redis`, runs the one-shot `bootstrap`
-(migrations and the prompt seed) and then starts `backend` (port
-`${BACKEND_PORT:-8000}`, from `docker-compose.yml` on `main`) and `worker`;
-every long-running service has a healthcheck. `webhook-worker` starts only with
+(migrations, the prompt seed and local demo seed) and then starts `backend` (port
+`${BACKEND_PORT:-8000}`, from `docker-compose.yml` on `main`), `worker`, and `ui`
+(port `${UI_PORT:-8080}`, proxying `/api/*` to `backend`); every long-running
+service has a healthcheck. `webhook-worker` starts only with
 `--profile webhooks`. Do not run the app locally with `uv run uvicorn` for this
 workflow — the point is to exercise the same container image and network path
 CI/prod use.

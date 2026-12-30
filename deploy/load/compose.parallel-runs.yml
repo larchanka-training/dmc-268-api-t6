@@ -13,6 +13,11 @@
 # a developer's environment cannot route this stack to the real GitHub or a paid model. Paths are
 # relative to the first -f file (the repository root).
 services:
+  # The load run does not use the UI: under a profile the driver never enables, compose neither
+  # builds nor starts it, so it cannot take a developer's port 8080.
+  ui:
+    profiles: ["ui"]
+
   stub:
     build: .
     command:

@@ -30,10 +30,11 @@ The stack starts and becomes `healthy` with zero GitHub or LLM secrets: open
 `http://localhost:8080/` for the UI HTML, and `GET http://localhost:8080/api/runs` without a token
 returns the API's JSON `401` (`Bearer access token required`), not `index.html`. Without
 `LLM_MODEL` / `LLM_API_KEYS`, review runs fail with `llm_unavailable`; without GitHub App OAuth
-credentials (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `VITE_GITHUB_CLIENT_ID`), the sign-in
-button stays disabled and GitHub sign-in will not work. Without `GITHUB_WEBHOOK_SECRET`,
-`POST http://localhost:8000/webhooks/github` answers `503`; with a local secret set,
-`uv run python scripts/webhook_smoke.py --url http://localhost:8000/webhooks/github` exits `0`.
+credentials (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `VITE_GITHUB_CLIENT_ID`) and `AUTH_JWT_*`
+keys (see [Local auth keys](#local-auth-keys)), the sign-in button stays disabled or sign-in
+answers `503`. Without `GITHUB_WEBHOOK_SECRET`, `POST http://localhost:8000/webhooks/github`
+answers `503`; after setting a local secret in `.env` and re-running `docker compose up --wait`,
+`uv run --env-file .env python scripts/webhook_smoke.py` exits `0`.
 
 `ui` builds from `UI_BUILD_CONTEXT`, defaulting to the public UI repository
 (`https://github.com/larchanka-training/dmc-268-ui-t6.git#main`, avoiding GHCR login and
