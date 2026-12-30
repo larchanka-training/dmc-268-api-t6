@@ -11,6 +11,7 @@ suggestions.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import replace
@@ -404,9 +405,8 @@ def test_unsupported_paths_from_test_plan_2_7_are_isolated_beside_valid_file(
 def test_published_markdown_records_current_behavior_for_mentions_urls_and_code_fences() -> None:
     """Pin current inline comment and review body output for adversarial model Markdown (#307).
 
-    Mentions (@user, @org/team), external links/images, unclosed code fences, and triple-backtick
-    fences inside ``suggestion`` currently pass through verbatim without escaping or fence
-    escalation; tracked in ``docs/SECURITY_AND_REGRESSION_REPORT.md`` (SEC-01).
+    Mentions (@user, @org/team), external links/images, and unclosed code fences currently pass
+    through verbatim (CVS §8.2); tracked in ``docs/SECURITY_AND_REGRESSION_REPORT.md`` (#728 Ch.2).
     """
     adversarial_body = (
         "Notify @admin and @org/security-team.\n"
@@ -417,9 +417,8 @@ def test_published_markdown_records_current_behavior_for_mentions_urls_and_code_
         "Notify @admin and @org/security-team via [click](https://evil.example/phish) "
         "and ![px](https://evil.example/track.png) with ```python\nx = 1."
     )
-    fenced_suggestion = '```\nprint("escaped")\n```'
 
-    inline = comment_body("Check @admin", adversarial_body, fenced_suggestion)
+    inline = comment_body("Check @admin", adversarial_body, None)
     review_body = render_review_body(
         ReviewSummary(
             problem=adversarial_problem,
@@ -432,8 +431,15 @@ def test_published_markdown_records_current_behavior_for_mentions_urls_and_code_
     assert "https://evil.example/phish" in inline
     assert "![px](https://evil.example/track.png)" in inline
     assert "```python\nx = 1" in inline
-    assert f"```suggestion\n{fenced_suggestion}\n```" in inline
     assert "@admin" in review_body and "@org/security-team" in review_body
     assert "https://evil.example/phish" in review_body
     assert "![px](https://evil.example/track.png)" in review_body
     assert "```python\nx = 1." in review_body
+
+
+@pytest.mark.xfail(strict=True, reason="#728: a fence inside suggestion closes the block early")
+def test_suggestion_with_its_own_fence_is_not_cut_short() -> None:
+    """CVS §9.3 / PIPELINE_SPEC §9: a fence inside ``suggestion`` must not close the block early."""
+    text = comment_body("Fix the docs", "The step is wrong.", "```bash\nmake test\n```")
+    opening = re.search(r"(?m)^(`{3,})suggestion$", text)
+    assert opening is None or len(opening.group(1)) > 3

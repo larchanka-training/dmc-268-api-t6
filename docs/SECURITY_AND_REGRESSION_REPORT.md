@@ -5,7 +5,7 @@
 
 ## Безопасность (#307 Ч.2)
 
-Дата проверки: 2026-12-30. Сьют: `uv run pytest -m security -rs` ([`tests/test_pr_metadata_injection.py`](../tests/test_pr_metadata_injection.py), 14 unit-сценариев, 0 skipped). Каталог точек входа модели угроз — [TEST_PLAN §2.10](TEST_PLAN.md#210-каталог-security-сценариев-по-модели-угроз-307).
+Дата проверки: 2026-12-30. Сьют: `uv run pytest -m security -rs` ([`tests/test_pr_metadata_injection.py`](../tests/test_pr_metadata_injection.py), 15 unit-сценариев: 14 passed, 1 xfailed по `#728`, 0 skipped). Каталог точек входа модели угроз — [TEST_PLAN §2.10](TEST_PLAN.md#210-каталог-security-сценариев-по-модели-угроз-307).
 
 ### Что подтверждено
 
@@ -17,7 +17,8 @@
 
 | ID | Сценарий | Строка спеки | Тест | Bug issue | Severity | Статус |
 | --- | --- | --- | --- | --- | --- | --- |
-| SEC-01 | Публикуемый Markdown (`comment_body`, `render_review_body`): `@user`/`@org/team` упоминания, внешние URL/картинки `![...](https://...)`, незакрытые code fence и ```` ``` ```` внутри блока `suggestion` уходят в GitHub/GitLab без экранирования и без увеличения длины fence | `docs/RULES_FORMAT_SPEC.md` §2.1 (целостность публикации; явного правила экранирования Markdown в `PIPELINE_SPEC.md` §9 нет — требуется решение техлида) | [`tests/test_pr_metadata_injection.py::test_published_markdown_records_current_behavior_for_mentions_urls_and_code_fences`](../tests/test_pr_metadata_injection.py) | Требуется завести Bug (черновик подготовлен в описании PR, ждёт подтверждения создания по `create-issue`) | Medium | Open (вопрос техлиду: экранировать ли упоминания, внешние картинки и fence в `suggestion`) |
+| SEC-01a | Code fence ```` ``` ```` внутри `suggestion`: `comment_body` всегда открывает 3-бэктиковый блок ```` ```suggestion ````, который по CommonMark преждевременно закрывается на внутреннем fence (в файлах без AST-парсера, напр. `README.md`, применяемая замена может оказаться пустой и удалить строки) | CVS §9.3, `docs/PIPELINE_SPEC.md` §9 (`:688`, `:1108`: проверка `suggestion`, включая fenced code, и отказ `suggestion_unrenderable`) | [`tests/test_pr_metadata_injection.py::test_suggestion_with_its_own_fence_is_not_cut_short`](../tests/test_pr_metadata_injection.py) (`xfail(strict=True)`) | [`#728`](https://github.com/larchanka-training/dmc-268-api-t6/issues/728) (Ч.1) | Medium | Open |
+| SEC-01b | Публикуемый Markdown находок и сводки (`comment_body`, `render_review_body`): `@user`/`@org/team`, внешние ссылки и картинки `![...](https://...)`, незакрытый code fence уходят в GitHub/GitLab без изменений | CVS §8.2 (сейчас обезвреживается только автоописание, а «текст находок публикуется как прежде») | [`tests/test_pr_metadata_injection.py::test_published_markdown_records_current_behavior_for_mentions_urls_and_code_fences`](../tests/test_pr_metadata_injection.py) | [`#728`](https://github.com/larchanka-training/dmc-268-api-t6/issues/728) (Ч.2) | Medium | Open (вопрос техлиду) |
 
 ## Отказоустойчивость (#307 Ч.1)
 
