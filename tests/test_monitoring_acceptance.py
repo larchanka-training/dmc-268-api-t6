@@ -460,12 +460,14 @@ def test_healthy_stack_passes_every_check(tmp_path: Path) -> None:
 
 def test_a_decimal_comma_locale_does_not_zero_the_rps(tmp_path: Path) -> None:
     # mawk on Linux and awk on macOS read "0.4" as 0 under a decimal-comma LC_NUMERIC.
+    # CI forbids skipped unit tests, so always enforce LC_ALL=C via the awk stub (and use
+    # de_DE.UTF-8 as well whenever that locale is installed).
     locales = subprocess.run(["locale", "-a"], capture_output=True, text=True, check=False).stdout
-    if not any(
+    has_de = any(
         line.strip().lower() in {"de_de.utf-8", "de_de.utf8"} for line in locales.splitlines()
-    ):
-        pytest.skip("de_DE.UTF-8 locale is not installed")
-    run = _run(tmp_path, LC_ALL="de_DE.UTF-8")
+    )
+    extra = {"LC_ALL": "de_DE.UTF-8"} if has_de else None
+    run = _run(tmp_path, awk_requires_c=True, extra=extra)
 
     assert run.status("RPS (edge proxy)") == "OK", run.line("RPS (edge proxy)")
 
