@@ -352,181 +352,28 @@ class PromptBuilder:
         With ``counter`` (the snapshot path's pinned counter) every block carries the
         tokens of its rendered text.
         """
-        run_id = context.policy_snapshot.run_id if context.policy_snapshot is not None else None
+        snapshot = context.policy_snapshot
+        run_id = snapshot.run_id if snapshot is not None else None
         blocks: list[ManifestBlock] = []
-
-        def tokens(rendered: str) -> int | None:
-            return None if counter is None else counter.count(rendered)
-
-        if context.policy_snapshot is not None:
-            rules_doc = context.policy_snapshot.rules
-            if rules_doc.is_present:
-                line_count = rules_doc.line_count or 0
-                if line_count > 0:
-                    blocks.append(
-                        ManifestBlock(
-                            block_id="policy-rules",
-                            source_role=SourceRole.POLICY_DOCUMENT,
-                            source_kind="repository_rules",
-                            path=rules_doc.path,
-                            revision=context.policy_snapshot.policy_base_sha,
-                            content_sha256=rules_doc.text_sha256,
-                            start_line=1,
-                            end_line=line_count,
-                            shown_line_count=line_count,
-                            shown_ranges=((1, line_count),),
-                            tokens=tokens(self.render_policy_rules(context.policy_snapshot)),
-                        )
-                    )
-                else:
-                    blocks.append(
-                        ManifestBlock(
-                            block_id="policy-rules",
-                            source_role=SourceRole.POLICY_DOCUMENT,
-                            source_kind="repository_rules",
-                            path=rules_doc.path,
-                            revision=context.policy_snapshot.policy_base_sha,
-                            content_sha256=rules_doc.text_sha256,
-                            start_line=None,
-                            end_line=None,
-                            shown_line_count=0,
-                            tokens=tokens(self.render_policy_rules(context.policy_snapshot)),
-                        )
-                    )
-
-            agents_doc = context.policy_snapshot.agents
-            if agents_doc.is_present:
-                line_count = agents_doc.line_count or 0
-                if line_count > 0:
-                    blocks.append(
-                        ManifestBlock(
-                            block_id="policy-agents",
-                            source_role=SourceRole.POLICY_DOCUMENT,
-                            source_kind="project_conventions_document",
-                            path=agents_doc.path,
-                            revision=context.policy_snapshot.policy_base_sha,
-                            content_sha256=agents_doc.text_sha256,
-                            start_line=1,
-                            end_line=line_count,
-                            shown_line_count=line_count,
-                            shown_ranges=((1, line_count),),
-                            tokens=tokens(self.render_policy_agents(context.policy_snapshot)),
-                        )
-                    )
-                else:
-                    blocks.append(
-                        ManifestBlock(
-                            block_id="policy-agents",
-                            source_role=SourceRole.POLICY_DOCUMENT,
-                            source_kind="project_conventions_document",
-                            path=agents_doc.path,
-                            revision=context.policy_snapshot.policy_base_sha,
-                            content_sha256=agents_doc.text_sha256,
-                            start_line=None,
-                            end_line=None,
-                            shown_line_count=0,
-                            tokens=tokens(self.render_policy_agents(context.policy_snapshot)),
-                        )
-                    )
-
-            if context.rules:
-                defaults_lines = sum(len(r.checks) for r in context.rules) or 1
-                blocks.append(
-                    ManifestBlock(
-                        block_id="service-defaults",
-                        source_role=SourceRole.SERVICE_DEFAULTS,
-                        source_kind="service_defaults",
-                        start_line=1,
-                        end_line=defaults_lines,
-                        shown_line_count=defaults_lines,
-                        shown_ranges=((1, defaults_lines),),
-                        tokens=None
-                        if counter is None
-                        else counter.count(
-                            self.render_service_defaults(
-                                context.rules,
-                                defaults_checksum=context.policy_snapshot.defaults_checksum,
-                            )
-                        ),
-                    )
-                )
-
-        include_block_id = context.policy_snapshot is not None
-        repository_id = (
-            None if context.policy_snapshot is None else context.policy_snapshot.repository_id
-        )
+        if snapshot is not None:
+            blocks.extend(self._policy_manifest_blocks(context, snapshot, counter))
+        include_block_id = snapshot is not None
+        repository_id = None if snapshot is None else snapshot.repository_id
         for file in context.changed_files:
-            block_id = file_block_id(file.path)
-            shown_ranges = _calculate_shown_ranges(file.lines)
-            start_line = min((r[0] for r in shown_ranges), default=None)
-            end_line = max((r[1] for r in shown_ranges), default=None)
-            shown_count = sum(r[1] - r[0] + 1 for r in shown_ranges)
             blocks.append(
-                ManifestBlock(
-                    block_id=block_id,
-                    source_role=SourceRole.DIFF,
-                    source_kind="source_code",
-                    path=file.path,
-                    revision=context.pr_meta.head_sha if context.pr_meta is not None else None,
-                    side="RIGHT",
-                    start_line=start_line,
-                    end_line=end_line,
-                    shown_line_count=shown_count,
-                    shown_ranges=shown_ranges,
-                    tokens=tokens(render_changed_file(file, include_block_id=include_block_id)),
+                _diff_manifest_block(
+                    file,
+                    context,
+                    include_block_id=include_block_id,
                     repository_id=repository_id,
-                    truncated=file.total_lines is not None and file.total_lines > len(file.lines),
+                    counter=counter,
                 )
             )
-
-        for excerpt in context.context_blocks:
-            source = excerpt.source
-            ranges = tuple((item.start_line, item.end_line) for item in source.ranges)
-            blocks.append(
-                ManifestBlock(
-                    block_id=excerpt.block_id,
-                    source_role=source.role,
-                    source_kind="source_code",
-                    path=source.path,
-                    revision=source.revision,
-                    side=_manifest_side(source.side),
-                    start_line=min((start for start, _ in ranges), default=None),
-                    end_line=max((end for _, end in ranges), default=None),
-                    shown_line_count=sum(end - start + 1 for start, end in ranges),
-                    shown_ranges=ranges,
-                    tokens=tokens(_render_excerpt(excerpt)),
-                    repository_id=source.repository_id,
-                    truncated=excerpt.truncated,
-                )
-            )
-
+        blocks.extend(_excerpt_manifest_block(e, counter) for e in context.context_blocks)
         # The retrieved section follows the bound prompt version, as ``render_input`` shows
         # it; each block carries its selection metadata (ADR 0001 §9).
-        for retrieved in context.retrieved if context.retrieved_section else ():
-            source = retrieved.source
-            ranges = tuple((item.start_line, item.end_line) for item in source.ranges)
-            blocks.append(
-                ManifestBlock(
-                    block_id=retrieved.block_id,
-                    source_role=SourceRole.RETRIEVED_EXCERPT,
-                    source_kind="source_code",
-                    path=source.path,
-                    revision=source.revision,
-                    side=_manifest_side(source.side),
-                    start_line=min((start for start, _ in ranges), default=None),
-                    end_line=max((end for _, end in ranges), default=None),
-                    shown_line_count=sum(end - start + 1 for start, end in ranges),
-                    shown_ranges=ranges,
-                    tokens=tokens(_render_excerpt(retrieved)),
-                    repository_id=source.repository_id,
-                    # A RAG block is shown whole or dropped whole, never cut.
-                    truncated=False,
-                    selection_reason=source.reason,
-                    index_commit_sha=retrieved.index_commit_sha,
-                    edge_kind=retrieved.edge_kind.value,
-                )
-            )
-
+        if context.retrieved_section:
+            blocks.extend(_retrieved_manifest_block(r, counter) for r in context.retrieved)
         return CallManifest(
             call_id=call_id,
             run_id=run_id,
@@ -534,6 +381,57 @@ class PromptBuilder:
             recovery_kind=recovery_kind,
             blocks=tuple(blocks),
         )
+
+    def _policy_manifest_blocks(
+        self, context: ReviewContext, snapshot: PolicySnapshot, counter: TokenCounter | None
+    ) -> list[ManifestBlock]:
+        blocks: list[ManifestBlock] = []
+        if snapshot.rules.is_present:
+            rendered = self.render_policy_rules(snapshot)
+            blocks.append(
+                _policy_doc_block(
+                    "policy-rules",
+                    "repository_rules",
+                    snapshot.rules,
+                    base_sha=snapshot.policy_base_sha,
+                    tokens=None if counter is None else counter.count(rendered),
+                )
+            )
+        if snapshot.agents.is_present:
+            rendered = self.render_policy_agents(snapshot)
+            blocks.append(
+                _policy_doc_block(
+                    "policy-agents",
+                    "project_conventions_document",
+                    snapshot.agents,
+                    base_sha=snapshot.policy_base_sha,
+                    tokens=None if counter is None else counter.count(rendered),
+                )
+            )
+        if context.rules:
+            defaults_lines = sum(len(r.checks) for r in context.rules) or 1
+            defaults_tokens = (
+                None
+                if counter is None
+                else counter.count(
+                    self.render_service_defaults(
+                        context.rules, defaults_checksum=snapshot.defaults_checksum
+                    )
+                )
+            )
+            blocks.append(
+                ManifestBlock(
+                    block_id="service-defaults",
+                    source_role=SourceRole.SERVICE_DEFAULTS,
+                    source_kind="service_defaults",
+                    start_line=1,
+                    end_line=defaults_lines,
+                    shown_line_count=defaults_lines,
+                    shown_ranges=((1, defaults_lines),),
+                    tokens=defaults_tokens,
+                )
+            )
+        return blocks
 
     @staticmethod
     def _render_rules(rules: tuple[ReviewRule, ...]) -> str:
@@ -872,3 +770,100 @@ def _text(value: str) -> str:
 
 def _attribute(value: str) -> str:
     return escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
+def _policy_doc_block(
+    block_id: str,
+    source_kind: str,
+    doc: PolicyDocument,
+    *,
+    base_sha: str,
+    tokens: int | None,
+) -> ManifestBlock:
+    line_count = doc.line_count or 0
+    return ManifestBlock(
+        block_id=block_id,
+        source_role=SourceRole.POLICY_DOCUMENT,
+        source_kind=source_kind,
+        path=doc.path,
+        revision=base_sha,
+        content_sha256=doc.text_sha256,
+        start_line=1 if line_count > 0 else None,
+        end_line=line_count if line_count > 0 else None,
+        shown_line_count=line_count,
+        shown_ranges=((1, line_count),) if line_count > 0 else (),
+        tokens=tokens,
+    )
+
+
+def _diff_manifest_block(
+    file: ChangedFile,
+    context: ReviewContext,
+    *,
+    include_block_id: bool,
+    repository_id: uuid.UUID | None,
+    counter: TokenCounter | None,
+) -> ManifestBlock:
+    shown_ranges = _calculate_shown_ranges(file.lines)
+    rendered = render_changed_file(file, include_block_id=include_block_id)
+    return ManifestBlock(
+        block_id=file_block_id(file.path),
+        source_role=SourceRole.DIFF,
+        source_kind="source_code",
+        path=file.path,
+        revision=context.pr_meta.head_sha if context.pr_meta is not None else None,
+        side="RIGHT",
+        start_line=min((r[0] for r in shown_ranges), default=None),
+        end_line=max((r[1] for r in shown_ranges), default=None),
+        shown_line_count=sum(r[1] - r[0] + 1 for r in shown_ranges),
+        shown_ranges=shown_ranges,
+        tokens=None if counter is None else counter.count(rendered),
+        repository_id=repository_id,
+        truncated=file.total_lines is not None and file.total_lines > len(file.lines),
+    )
+
+
+def _excerpt_manifest_block(excerpt: ContextBlock, counter: TokenCounter | None) -> ManifestBlock:
+    source = excerpt.source
+    ranges = tuple((item.start_line, item.end_line) for item in source.ranges)
+    return ManifestBlock(
+        block_id=excerpt.block_id,
+        source_role=source.role,
+        source_kind="source_code",
+        path=source.path,
+        revision=source.revision,
+        side=_manifest_side(source.side),
+        start_line=min((start for start, _ in ranges), default=None),
+        end_line=max((end for _, end in ranges), default=None),
+        shown_line_count=sum(end - start + 1 for start, end in ranges),
+        shown_ranges=ranges,
+        tokens=None if counter is None else counter.count(_render_excerpt(excerpt)),
+        repository_id=source.repository_id,
+        truncated=excerpt.truncated,
+    )
+
+
+def _retrieved_manifest_block(
+    retrieved: RetrievedBlock, counter: TokenCounter | None
+) -> ManifestBlock:
+    source = retrieved.source
+    ranges = tuple((item.start_line, item.end_line) for item in source.ranges)
+    return ManifestBlock(
+        block_id=retrieved.block_id,
+        source_role=SourceRole.RETRIEVED_EXCERPT,
+        source_kind="source_code",
+        path=source.path,
+        revision=source.revision,
+        side=_manifest_side(source.side),
+        start_line=min((start for start, _ in ranges), default=None),
+        end_line=max((end for _, end in ranges), default=None),
+        shown_line_count=sum(end - start + 1 for start, end in ranges),
+        shown_ranges=ranges,
+        tokens=None if counter is None else counter.count(_render_excerpt(retrieved)),
+        repository_id=source.repository_id,
+        # A RAG block is shown whole or dropped whole, never cut.
+        truncated=False,
+        selection_reason=source.reason,
+        index_commit_sha=retrieved.index_commit_sha,
+        edge_kind=retrieved.edge_kind.value,
+    )
