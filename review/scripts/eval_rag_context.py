@@ -13,6 +13,7 @@ a ``git diff`` of the PR, ``index.json`` the frozen code index of ``base/``
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -41,10 +42,12 @@ from app.modules.reviews.application.prepare_policy_snapshot import (
     build_policy_snapshot,
 )
 from app.modules.reviews.application.prompt_budget import (
+    TokenCounter,
     token_counter_for,
     verify_provenance_pre_send_guard,
 )
 from app.modules.reviews.application.prompt_builder import (
+    ChangedFile,
     PromptBuilder,
     PullRequestMeta,
     RepoConventions,
@@ -75,6 +78,7 @@ from app.modules.reviews.infrastructure.subprocess_source_parser import Subproce
 from review.scripts.eval_live import eval_execution_profile, eval_prompt_bindings
 from review.scripts.eval_rag_source import (
     REPOSITORY_ID,
+    CaseSnapshot,
     SnapshotRevisionSource,
     load_snapshot,
     snapshot_diff_map,
@@ -201,23 +205,8 @@ def _frozen_graph(case_dir: Path, base_id: str) -> FrozenGraphRetriever:
     return FrozenGraphRetriever(frozen)
 
 
-async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, version: str) -> ArmInput:
-    """The input of ``arm`` for the case in ``case_dir``, under review.system ``version``.
-
-    Both arms run the same production build; arm A passes ``rag=None``, arm B a ``RagPlan``
-    with the frozen retriever. Raises ``PolicyError`` if the gateway's provenance guard
-    would refuse the call, and ``ValueError`` for a version without a retrieved section or a
-    change production would count as withheld (a lock or generated file): ``ReviewCase``
-    cannot carry that count.
-    """
-    if arm not in ("A", "B"):
-        raise ValueError(f"unknown arm {arm!r}: expected 'A' or 'B'")
-    system_path = system_prompt(version)
-    case = load_snapshot(case_dir)
-    head_id = case.head_id
-    retriever = _frozen_graph(case_dir, case.base_id)
-    changed = parse_unified_diff(case.diff)
-    meta = PullRequestMeta(
+def _eval_pr_meta(case: CaseSnapshot, changed: Sequence[ChangedFile]) -> PullRequestMeta:
+    return PullRequestMeta(
         title="Review proposed change",
         description=None,
         author="gold-corpus",
@@ -230,17 +219,18 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
         is_draft=False,
         is_fork=False,
         # The provenance guard accepts PR-side revisions only against the head id...
-        head_sha=head_id,
+        head_sha=case.head_id,
         # ...and the LEFT side of a removed or renamed export against the base id.
         diff_old_sha=case.base_id,
         commit_messages=(),
         commit_messages_incomplete=False,
     )
-    diff_map = snapshot_diff_map(case, meta)
 
-    system_bytes = system_path.read_bytes()
-    snapshot = _policy_snapshot(system_bytes, review_model, version)
-    source = SnapshotRevisionSource({case.base_id: case.base, head_id: case.head})
+
+def _eval_builder(
+    case: CaseSnapshot, snapshot: PolicySnapshot, retriever: FrozenGraphRetriever
+) -> tuple[BuildReviewContext, SubprocessSourceParser, TokenCounter]:
+    source = SnapshotRevisionSource({case.base_id: case.base, case.head_id: case.head})
     blobs = CachedBlobSource(
         repository_id=REPOSITORY_ID,
         source=source,
@@ -259,6 +249,22 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
         retriever=retriever,
         rag_blobs=blobs,
     )
+    return builder, parser, counter
+
+
+async def _build_eval_payload(
+    case: CaseSnapshot,
+    meta: PullRequestMeta,
+    *,
+    arm: Arm,
+    retriever: FrozenGraphRetriever,
+    system_bytes: bytes,
+    review_model: str,
+    version: str,
+) -> tuple[ReviewContextPayload, PolicySnapshot, TokenCounter]:
+    diff_map = snapshot_diff_map(case, meta)
+    snapshot = _policy_snapshot(system_bytes, review_model, version)
+    builder, parser, counter = _eval_builder(case, snapshot, retriever)
     matcher = IgnoreMatcher(parse_review_ignore(None))
     bindings = snapshot.prompt_bindings
     # Arm B asks the gate the review asks (``review_context_stage``): the pinned prompt
@@ -269,6 +275,7 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
     hide_strings = hides_retrieved_strings(
         bindings.review_system_key, bindings.review_system_version
     )
+    rag = RagPlan(hide_comments=hide_comments, hide_strings=hide_strings) if arm == "B" else None
     try:
         payload = await builder.execute(
             diff_map=diff_map,
@@ -276,9 +283,7 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
             matcher=matcher,
             ignore=apply_ignore(matcher, diff_map, builtin_excluded=is_generated_path),
             token_budget=FAST_CONTEXT_TOKEN_BUDGET,
-            rag=RagPlan(hide_comments=hide_comments, hide_strings=hide_strings)
-            if arm == "B"
-            else None,
+            rag=rag,
         )
     finally:
         await parser.aclose()
@@ -287,7 +292,20 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
             f"case {case.case_id} changes {payload.ignored_files} file(s) the service withholds "
             "(lock or generated files): its prompt would name them and the case cannot"
         )
+    return payload, snapshot, counter
 
+
+def _assemble_arm_input(
+    case: CaseSnapshot,
+    meta: PullRequestMeta,
+    payload: ReviewContextPayload,
+    *,
+    snapshot: PolicySnapshot,
+    counter: TokenCounter,
+    system_bytes: bytes,
+    changed: tuple[ChangedFile, ...],
+) -> ArmInput:
+    bindings = snapshot.prompt_bindings
     section = has_retrieved_section(bindings.review_system_key, bindings.review_system_version)
     system = system_bytes.decode("utf-8")
     excerpts = snapshot_excerpts(payload, retrieved_section=section)
@@ -317,6 +335,43 @@ async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, versio
         retrieved=excerpts.retrieved,
     )
     return ArmInput(payload, context, prompt_builder.build_prompt(context), manifest, review)
+
+
+async def build_arm_input(case_dir: Path, arm: Arm, *, review_model: str, version: str) -> ArmInput:
+    """The input of ``arm`` for the case in ``case_dir``, under review.system ``version``.
+
+    Both arms run the same production build; arm A passes ``rag=None``, arm B a ``RagPlan``
+    with the frozen retriever. Raises ``PolicyError`` if the gateway's provenance guard
+    would refuse the call, and ``ValueError`` for a version without a retrieved section or a
+    change production would count as withheld (a lock or generated file): ``ReviewCase``
+    cannot carry that count.
+    """
+    if arm not in ("A", "B"):
+        raise ValueError(f"unknown arm {arm!r}: expected 'A' or 'B'")
+    system_path = system_prompt(version)
+    case = load_snapshot(case_dir)
+    retriever = _frozen_graph(case_dir, case.base_id)
+    changed = parse_unified_diff(case.diff)
+    meta = _eval_pr_meta(case, changed)
+    system_bytes = system_path.read_bytes()
+    payload, snapshot, counter = await _build_eval_payload(
+        case,
+        meta,
+        arm=arm,
+        retriever=retriever,
+        system_bytes=system_bytes,
+        review_model=review_model,
+        version=version,
+    )
+    return _assemble_arm_input(
+        case,
+        meta,
+        payload,
+        snapshot=snapshot,
+        counter=counter,
+        system_bytes=system_bytes,
+        changed=changed,
+    )
 
 
 async def build_case_input(

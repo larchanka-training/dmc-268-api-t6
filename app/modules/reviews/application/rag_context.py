@@ -454,30 +454,8 @@ class ReverseEdgeSelector:
         their L4 order, what L4 loaded, and the symbol ids of the definitions it shows.
         ``hide_comments`` and ``hide_strings``: every block shows the comments, or the bare
         strings, of its file as markers (#498)."""
-        files = _RevisionFiles(
-            tree=tree,
-            blobs=self._blobs,
-            parser=self._parser,
-            cache=self._cache,
-            denied=denied,
-            texts=loaded_texts,
-            facts=loaded_facts,
-        )
-        heads: dict[str, tuple[str, AstFacts]] = {}
-        named: list[GraphTarget] = []
-        modules: list[GraphTarget] = []
-        for file, facts in changed:
-            if file.new_path is None:
-                continue
-            # The graph knows a file by its default-branch path.
-            graph_path = file.old_path or file.new_path
-            heads[graph_path] = (file.new_path, facts)
-            affected = affected_symbols(facts, file)
-            for symbol in affected.symbols:
-                named.extend(GraphTarget(graph_path, name) for name in _export_names(facts, symbol))
-            if affected.module_level:
-                modules.append(GraphTarget(graph_path, ""))
-        # The removed exports are targets too, so the base is read before the graph.
+        files = self._revision_files(tree, denied, loaded_texts, loaded_facts)
+        heads, named, modules = _collect_changed_targets(changed)
         removed = await self._removed(
             diff_map=diff_map,
             head_tree=tree,
@@ -491,7 +469,7 @@ class ReverseEdgeSelector:
         commit = hints.indexed_commit_sha
         if not hints.index.usable or commit is None:
             return RagCandidates(hints.index, degraded_error_codes=removed.degraded_error_codes)
-        selection = _Selection(
+        config = _SelectionConfig(
             diff_map=diff_map,
             tree=tree,
             go_module=go_module,
@@ -505,33 +483,52 @@ class ReverseEdgeSelector:
             hide_comments=hide_comments,
             hide_strings=hide_strings,
         )
-        for omission in removed.omissions:
-            selection.drop(omission.reason, omission.path)
-        if removed.excluded:
-            selection.exclude(removed.excluded)
-        if len(targets) > MAX_RAG_TARGETS:
-            selection.drop(RAG_LIMIT, None, len(targets) - MAX_RAG_TARGETS)
-        in_pr = {path for file in diff_map.files for path in (file.old_path, file.new_path) if path}
-        importers: dict[str, list[GraphHint]] = {}
-        for hint in hints.hints:
-            # The PR's own files are in the context already.
-            if hint.path not in in_pr:
-                importers.setdefault(hint.path, []).append(hint)
+        excess = max(0, len(targets) - MAX_RAG_TARGETS)
+        return await self._collect_candidates(config, hints.index, hints.hints, excess)
+
+    def _revision_files(
+        self,
+        tree: RevisionTree,
+        denied: Callable[[str], bool],
+        texts: Mapping[str, str | FileUnavailable],
+        facts: Mapping[str, AstFacts | FileUnavailable],
+    ) -> _RevisionFiles:
+        return _RevisionFiles(
+            tree=tree,
+            blobs=self._blobs,
+            parser=self._parser,
+            cache=self._cache,
+            denied=denied,
+            texts=texts,
+            facts=facts,
+        )
+
+    async def _collect_candidates(
+        self,
+        config: _SelectionConfig,
+        index: RagIndex,
+        hints: Sequence[GraphHint],
+        excess_targets: int,
+    ) -> RagCandidates:
+        selection = _init_selection(config, excess_targets)
+        importers = _group_importers(config.diff_map, hints)
+        removed_targets = config.removed.targets
         for path, edges in sorted(
-            importers.items(), key=lambda item: _rank(item[1], removed.targets)
+            importers.items(), key=lambda item: _rank(item[1], removed_targets)
         ):
             await selection.candidate(
-                path, sorted(edges, key=lambda hint: _rank((hint,), removed.targets))
+                path, sorted(edges, key=lambda hint: _rank((hint,), removed_targets))
             )
+        degraded = tuple(
+            dict.fromkeys([*config.removed.degraded_error_codes, *self._blobs.degraded_error_codes])
+        )
         return RagCandidates(
-            hints.index,
+            index,
             tuple(selection.places),
             tuple(selection.omissions),
             selection.confirmed,
             dict(selection.dropped),
-            tuple(
-                dict.fromkeys([*removed.degraded_error_codes, *self._blobs.degraded_error_codes])
-            ),
+            degraded,
         )
 
     async def _removed(
@@ -660,38 +657,82 @@ class ReverseEdgeSelector:
         )
 
 
+def _collect_changed_targets(
+    changed: Sequence[tuple[DiffFile, AstFacts]],
+) -> tuple[dict[str, tuple[str, AstFacts]], list[GraphTarget], list[GraphTarget]]:
+    heads: dict[str, tuple[str, AstFacts]] = {}
+    named: list[GraphTarget] = []
+    modules: list[GraphTarget] = []
+    for file, facts in changed:
+        if file.new_path is None:
+            continue
+        # The graph knows a file by its default-branch path.
+        graph_path = file.old_path or file.new_path
+        heads[graph_path] = (file.new_path, facts)
+        affected = affected_symbols(facts, file)
+        for symbol in affected.symbols:
+            named.extend(GraphTarget(graph_path, name) for name in _export_names(facts, symbol))
+        if affected.module_level:
+            modules.append(GraphTarget(graph_path, ""))
+    return heads, named, modules
+
+
+def _group_importers(diff_map: DiffMap, hints: Sequence[GraphHint]) -> dict[str, list[GraphHint]]:
+    in_pr = {path for file in diff_map.files for path in (file.old_path, file.new_path) if path}
+    importers: dict[str, list[GraphHint]] = {}
+    for hint in hints:
+        # The PR's own files are in the context already.
+        if hint.path not in in_pr:
+            importers.setdefault(hint.path, []).append(hint)
+    return importers
+
+
+def _init_selection(config: _SelectionConfig, excess_targets: int) -> _Selection:
+    selection = _Selection(config)
+    for omission in config.removed.omissions:
+        selection.drop(omission.reason, omission.path)
+    if config.removed.excluded:
+        selection.exclude(config.removed.excluded)
+    if excess_targets > 0:
+        selection.drop(RAG_LIMIT, None, excess_targets)
+    return selection
+
+
+@dataclass(frozen=True)
+class _SelectionConfig:
+    diff_map: DiffMap
+    tree: RevisionTree
+    go_module: str | None
+    heads: Mapping[str, tuple[str, AstFacts]]
+    files: _RevisionFiles
+    removed: _Removed
+    shown: Collection[str]
+    denied: Callable[[str], bool]
+    counter: TokenCounter
+    index_commit_sha: str
+    hide_comments: bool
+    hide_strings: bool
+
+
 class _Selection:
     """The candidates of one selection, confirmed one at a time in priority order."""
 
-    def __init__(
-        self,
-        *,
-        diff_map: DiffMap,
-        tree: RevisionTree,
-        go_module: str | None,
-        heads: Mapping[str, tuple[str, AstFacts]],
-        files: _RevisionFiles,
-        removed: _Removed,
-        shown: Collection[str],
-        denied: Callable[[str], bool],
-        counter: TokenCounter,
-        index_commit_sha: str,
-        hide_comments: bool,
-        hide_strings: bool,
-    ) -> None:
-        self._diff_map = diff_map
-        self._tree = tree
-        self._go_module = go_module
-        self._heads = heads
-        self._files = files
-        self._resolver = ImportResolver(tree=tree, provider=files, go_module=go_module)
-        self._removed = removed
-        self._shown = shown
-        self._denied = denied
-        self._counter = counter
-        self._index_commit_sha = index_commit_sha
-        self._hide_comments = hide_comments
-        self._hide_strings = hide_strings
+    def __init__(self, config: _SelectionConfig) -> None:
+        self._diff_map = config.diff_map
+        self._tree = config.tree
+        self._go_module = config.go_module
+        self._heads = config.heads
+        self._files = config.files
+        self._resolver = ImportResolver(
+            tree=config.tree, provider=config.files, go_module=config.go_module
+        )
+        self._removed = config.removed
+        self._shown = config.shown
+        self._denied = config.denied
+        self._counter = config.counter
+        self._index_commit_sha = config.index_commit_sha
+        self._hide_comments = config.hide_comments
+        self._hide_strings = config.hide_strings
         self._files_shown = 0
         self.places: list[RetrievedPlace] = []
         self.omissions: list[RagOmission] = []
@@ -719,32 +760,47 @@ class _Selection:
         self.dropped[EXCLUDED] = self.dropped.get(EXCLUDED, 0) + count
 
     async def candidate(self, path: str, hints: Sequence[GraphHint]) -> None:
+        broken = [hint for hint in hints if _target(hint) in self._removed.targets]
+        if not self._can_read_candidate(path, broken):
+            return
+        loaded = await self._read_candidate(path)
+        if loaded is None:
+            return
+        facts, lines = loaded
+        places, limited = await self._confirm_places(path, facts, hints, broken)
+        if not places:
+            self.drop(RAG_LIMIT if limited else RAG_EDGE_UNCONFIRMED, path)
+            return
+        self._record_places(path, facts, lines, places)
+
+    def _can_read_candidate(self, path: str, broken: Sequence[GraphHint]) -> bool:
         if self._denied(path):
             # Never read, and counted without its path.
             self.exclude()
-            return
-        broken = [hint for hint in hints if _target(hint) in self._removed.targets]
-        base = self._removed.base
-        if broken and base is None:
+            return False
+        if broken and self._removed.base is None:
             # Without the base no import of it can be checked: nothing is read.
             self.drop(self._removed.unknown or OLD_REVISION_UNKNOWN, path)
-            return
+            return False
         if self._files_shown >= MAX_RAG_FILES:
             self.drop(RAG_LIMIT, path)
-            return
+            return False
+        return True
+
+    async def _read_candidate(self, path: str) -> tuple[AstFacts, list[str]] | None:
         facts = await self._files.facts_for(path)
         if isinstance(facts, FileUnavailable):
             self.drop(_UNREADABLE.get(facts.reason, RAG_EDGE_UNCONFIRMED), path)
-            return
+            return None
         if self._hides and facts.has_errors:
             # Its comment and string spans cannot be trusted: a comment or a string that never
             # closes has no node, and its text would be shown as code (#498).
             self.drop(RAG_EDGE_UNCONFIRMED, path)
-            return
+            return None
         text = await self._files.text(path)
         if isinstance(text, FileUnavailable):
             self.drop(_UNREADABLE.get(text.reason, RAG_EDGE_UNCONFIRMED), path)
-            return
+            return None
         lines = text.split("\n")
         if self._hides:
             try:
@@ -753,24 +809,27 @@ class _Selection:
                 # The spans do not fit the text: nothing is replaced at a stale offset and
                 # the block is not shown (#498).
                 self.drop(RAG_EDGE_UNCONFIRMED, path)
-                return
+                return None
+        return facts, lines
+
+    async def _confirm_places(
+        self,
+        path: str,
+        facts: AstFacts,
+        hints: Sequence[GraphHint],
+        broken: Sequence[GraphHint],
+    ) -> tuple[list[_Reader], bool]:
         found: list[_Reader] = []
         limited = False
+        base = self._removed.base
         if broken and base is not None:
             found, limited = await self._broken(base, path, facts, broken)
         reverse, stopped = await self._places(path, facts, hints)
-        # A broken use comes first; other declarations may still call a changed export. A
-        # broken use that calls one too shows the import of both.
-        calls = {reader.symbol.index: reader.items for reader in reverse}
-        found = [
-            replace(reader, items=_joined(reader.items, calls.get(reader.symbol.index, ())))
-            for reader in found
-        ]
-        taken = {reader.symbol.index for reader in found}
-        places = [*found, *(reader for reader in reverse if reader.symbol.index not in taken)]
-        if not places:
-            self.drop(RAG_LIMIT if limited or stopped else RAG_EDGE_UNCONFIRMED, path)
-            return
+        return _merge_readers(found, reverse), limited or stopped
+
+    def _record_places(
+        self, path: str, facts: AstFacts, lines: list[str], places: Sequence[_Reader]
+    ) -> None:
         self.confirmed += 1
         revision = self._tree.revision
         # A definition L4 shows already is not shown twice.
@@ -1105,6 +1164,18 @@ def _breaks(after: ImportRef | None, tree: RevisionTree) -> bool:
         or after.resolution not in {ImportResolution.EXTERNAL, ImportResolution.MISSING}
         or after.reason == "name_not_declared"
     )
+
+
+def _merge_readers(found: list[_Reader], reverse: list[_Reader]) -> list[_Reader]:
+    # A broken use comes first; other declarations may still call a changed export. A
+    # broken use that calls one too shows the import of both.
+    calls = {reader.symbol.index: reader.items for reader in reverse}
+    merged = [
+        replace(reader, items=_joined(reader.items, calls.get(reader.symbol.index, ())))
+        for reader in found
+    ]
+    taken = {reader.symbol.index for reader in merged}
+    return [*merged, *(reader for reader in reverse if reader.symbol.index not in taken)]
 
 
 def _joined(items: tuple[AstImport, ...], more: Iterable[AstImport]) -> tuple[AstImport, ...]:
