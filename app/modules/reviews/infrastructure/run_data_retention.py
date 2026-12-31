@@ -16,6 +16,7 @@ from app.modules.reviews.infrastructure.models import (
     ContextPayload,
     ReviewCandidateCheckpoint,
     Run,
+    RunLinkedIssues,
 )
 
 
@@ -57,6 +58,10 @@ class SqlAlchemyRunDataRetentionStore:
         )
         await self._session.execute(
             delete(ReviewCandidateCheckpoint).where(ReviewCandidateCheckpoint.run_id.in_(run_ids))
+        )
+        # Linked issue text is purged for every expired run, including summary_only (#433).
+        await self._session.execute(
+            delete(RunLinkedIssues).where(RunLinkedIssues.run_id.in_(run_ids))
         )
         await self._session.execute(
             delete(ContextPayload).where(

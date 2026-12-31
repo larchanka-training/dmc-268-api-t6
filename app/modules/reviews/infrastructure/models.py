@@ -417,6 +417,18 @@ class ContextPayload(Base):
     created_at: Mapped[datetime] = timestamp_column()
 
 
+class RunLinkedIssues(Base):
+    """Immutable snapshot of linked GitHub issues fetched on a run's first attempt (#433)."""
+
+    __tablename__ = "run_linked_issues"
+
+    run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    issues: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = timestamp_column()
+
+
 class Finding(Base):
     __tablename__ = "findings"
     __table_args__ = (
