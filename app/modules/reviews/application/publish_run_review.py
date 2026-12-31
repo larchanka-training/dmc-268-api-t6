@@ -24,7 +24,11 @@ from app.modules.reviews.application.handle_review_run import (
 )
 from app.modules.reviews.application.process_run import RunVcsInput
 from app.modules.reviews.application.queue_messages import ReviewPublishPointer
-from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.review_output import (
+    PublishedFinding,
+    place_model_text,
+    sanitize_inline_markdown,
+)
 from app.modules.reviews.application.run_failures import RunCancelled, cancellation_reason
 from app.modules.reviews.application.run_trace import RunTrace
 
@@ -340,7 +344,9 @@ def move_inline_to_body(body: str, findings: tuple[PublishedFinding, ...]) -> st
         return body
     lines = [body, "", "## Inline findings"]
     lines.extend(
-        f"- **{item.title}** (`{item.path}:{item.line}`): {item.body}" for item in findings
+        f"- **{sanitize_inline_markdown(item.title)}** (`{item.path}:{item.line}`):"
+        f"{place_model_text(item.body, indent='  ')}"
+        for item in findings
     )
     return "\n".join(lines)
 

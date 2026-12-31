@@ -32,8 +32,9 @@ from app.modules.reviews.application.review_output import (
     ReviewSummary,
     finding_order_key,
     is_valid_service_defaults_id,
+    place_model_text,
     render_review_body,
-    sanitize_model_markdown,
+    sanitize_inline_markdown,
 )
 from app.modules.reviews.application.run_coverage import (
     CoverageItem,
@@ -649,7 +650,7 @@ def _blocking_finding_lines(
         _unnamed_finding(finding)
         if finding.path in unnamed_paths
         else (
-            f"**{_hide_names(finding.title, unnamed_paths)}** "
+            f"**{sanitize_inline_markdown(_hide_names(finding.title, unnamed_paths))}** "
             f"({_inline_code(f'{finding.path}:{finding.line}')})"
         )
         for finding in blocking
@@ -934,7 +935,7 @@ def _render_body_only_finding(item: ProcessedFinding, unnamed_paths: frozenset[s
         # No model text at all: it would name the file in words an exact match cannot catch.
         return f"- {_unnamed_finding(finding)}"
     return (
-        f"- **{sanitize_model_markdown(_hide_names(finding.title, unnamed_paths))}** "
-        f"(`{finding.path}:{finding.line}`): "
-        f"{sanitize_model_markdown(_hide_names(finding.body, unnamed_paths))}"
+        f"- **{sanitize_inline_markdown(_hide_names(finding.title, unnamed_paths))}** "
+        f"(`{finding.path}:{finding.line}`):"
+        f"{place_model_text(_hide_names(finding.body, unnamed_paths), indent='  ')}"
     )

@@ -27,7 +27,7 @@
 
 ## Безопасность (#307 Ч.2)
 
-Дата проверки: 2026-12-31. Сьют: `uv run pytest -m security -rs` ([`tests/test_pr_metadata_injection.py`](../tests/test_pr_metadata_injection.py), 18 unit-сценариев: 18 passed, 0 xfailed, 0 skipped). Каталог точек входа модели угроз — [TEST_PLAN §2.10](TEST_PLAN.md#210-каталог-security-сценариев-по-модели-угроз-307).
+Дата проверки: 2026-12-31. Сьют: `uv run pytest -m security -rs` ([`tests/test_pr_metadata_injection.py`](../tests/test_pr_metadata_injection.py), 41 unit-сценарий: 41 passed, 0 xfailed, 0 skipped). Каталог точек входа модели угроз — [TEST_PLAN §2.10](TEST_PLAN.md#210-каталог-security-сценариев-по-модели-угроз-307).
 
 ### Что подтверждено
 
@@ -40,7 +40,7 @@
 | ID | Сценарий | Строка спеки | Тест | Bug issue | Severity | Статус |
 | --- | --- | --- | --- | --- | --- | --- |
 | SEC-01a | Code fence ```` ``` ```` внутри `suggestion`: `comment_body` всегда открывал 3-бэктиковый блок ```` ```suggestion ````, который по CommonMark преждевременно закрывался на внутреннем fence | CVS §9.3, `docs/PIPELINE_SPEC.md` §9 (`:688`, `:1108`: проверка `suggestion`, включая fenced code, и отказ `suggestion_unrenderable`) | [`tests/test_pr_metadata_injection.py::test_suggestion_with_its_own_fence_is_not_cut_short`](../tests/test_pr_metadata_injection.py) | [`#728`](https://github.com/larchanka-training/dmc-268-api-t6/issues/728) (Ч.1) | Medium | Fixed (`_suggestion_fence` в `comment_body` и `gitlab_comment_body`) |
-| SEC-01b | Публикуемый Markdown находок и сводки (`comment_body`, `render_review_body`, body-only): `@user`/`@org/team`, внешние картинки `![...](https://...)` и незакрытый code fence уходили в GitHub/GitLab без изменений | CVS §8.2 (решение техлида в `#728`: вне кода обезвреживать `@` и внешние картинки, ссылки и код оставить, незакрытые code fence закрывать отдельно в каждом поле модели) | [`tests/test_pr_metadata_injection.py::test_published_markdown_neutralizes_mentions_images_and_closes_fences`](../tests/test_pr_metadata_injection.py) | [`#728`](https://github.com/larchanka-training/dmc-268-api-t6/issues/728) (Ч.2) | Medium | Fixed (`sanitize_model_markdown`) |
+| SEC-01b | Публикуемый Markdown находок и сводки (GitHub/GitLab/Bitbucket inline, body-only, 422 fallback, Executive summary): `@user`/`@org/team`, внешние картинки, HTML-теги/сущности и незакрытый code fence уходили без обезвреживания или ломали разметку | CVS §8.2 (разбор `markdown-it-py`, ZWSP для `@`, `![`, `&#`/`&commat;`, HTML-тегов кроме автоссылок, `%40` в URL, отдельные блоки для многострочных полей, автозакрытие fence) | [`tests/test_pr_metadata_injection.py::test_published_markdown_neutralizes_mentions_images_and_closes_fences`](../tests/test_pr_metadata_injection.py) | [`#728`](https://github.com/larchanka-training/dmc-268-api-t6/issues/728) (Ч.2) | Medium | Fixed (`sanitize_model_markdown`, `sanitize_inline_markdown`, `place_model_text`) |
 
 ## Изоляция секретов (#307 Ч.3)
 

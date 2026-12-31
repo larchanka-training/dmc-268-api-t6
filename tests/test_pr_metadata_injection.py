@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 
 import pytest
+from markdown_it import MarkdownIt
 
 from app.modules.reviews.application.diff_map import (
     DiffOmissionReason,
@@ -24,6 +25,11 @@ from app.modules.reviews.application.diff_map import (
     build_diff_map,
 )
 from app.modules.reviews.application.execute_review import ExecuteReviewRun
+from app.modules.reviews.application.findings_post_processor import (
+    ProcessedFinding,
+    _blocking_finding_lines,
+    _render_body_only_finding,
+)
 from app.modules.reviews.application.prompt_builder import (
     ChangedFile,
     DiffLine,
@@ -35,6 +41,7 @@ from app.modules.reviews.application.prompt_builder import (
     file_block_id,
     shorten_commit_message,
 )
+from app.modules.reviews.application.publish_run_review import move_inline_to_body
 from app.modules.reviews.application.reflection_pass import (
     CandidateFindingItem,
     ReflectionPass,
@@ -42,17 +49,23 @@ from app.modules.reviews.application.reflection_pass import (
 )
 from app.modules.reviews.application.review_output import (
     FindingPostProcessingInput,
+    PublishedFinding,
     ReviewFindingV2,
     ReviewSummary,
     comment_body,
     gitlab_comment_body,
+    place_model_text,
     render_review_body,
+    sanitize_inline_markdown,
     sanitize_model_markdown,
 )
 from app.modules.reviews.application.vcs_diff import (
     PullRequestLocator,
     VcsFile,
     VcsPullRequest,
+)
+from app.modules.reviews.infrastructure.bitbucket_review_publication import (
+    _comment_body as bitbucket_comment_body,
 )
 from tests.findings_post_processor_fakes import _added_file_diff_map
 from tests.rules_md_injection_fakes import (
@@ -404,13 +417,33 @@ def test_unsupported_paths_from_test_plan_2_7_are_isolated_beside_valid_file(
     assert isolated_file.hunks == ()
 
 
-def test_published_markdown_neutralizes_mentions_images_and_closes_fences() -> None:
-    """Mentions and external images are neutralized outside code; links and code stay intact (#728).
+_ZWSP = "\u200b"
 
-    Unclosed code fences are closed automatically at the end of each model text field using the
-    same fence character and length as the opener (CVS §8.2).
+
+def _published_finding(
+    *, title: str, body: str, path: str = "app/a.py", line: int = 1
+) -> PublishedFinding:
+    return PublishedFinding(
+        path=path,
+        line=line,
+        start_line=None,
+        severity="high",
+        category="security",
+        title=title,
+        body=body,
+        suggestion=None,
+        confidence=0.9,
+        rule_name=None,
+        finding_id=uuid.UUID(int=728),
+    )
+
+
+def test_published_markdown_neutralizes_mentions_images_and_closes_fences() -> None:
+    """Mentions and images are neutralized outside code; links and code stay intact (#728).
+
+    Unclosed top-level code fences are closed automatically, and multiline summary fields
+    move into their own block so following sections stay outside code (CVS §8.2).
     """
-    zwsp = "\u200b"
     adversarial_body = (
         "Notify @admin and @org/security-team.\n"
         "See [click](https://evil.example/phish) and ![px](https://evil.example/track.png).\n"
@@ -433,27 +466,213 @@ def test_published_markdown_neutralizes_mentions_images_and_closes_fences() -> N
         )
     )
 
-    assert f"**Check @{zwsp}admin**" in inline
-    assert f"@{zwsp}admin" in inline and f"@{zwsp}org/security-team" in inline
-    assert f"![px]{zwsp}(https://evil.example/track.png)" in inline
+    assert f"**Check @{_ZWSP}admin**" in inline
+    assert f"@{_ZWSP}admin" in inline and f"@{_ZWSP}org/security-team" in inline
+    assert f"!{_ZWSP}[px](https://evil.example/track.png)" in inline
     assert "[click](https://evil.example/phish)" in inline
     assert "`@raw_mention`" in inline
     assert "`![ok](https://example.test/a.png)`" in inline
     assert "msg = '@inside_fence ![raw](https://example.test/b.png)'" in inline
     assert inline.endswith("x = 1\n```")
 
-    assert f"@{zwsp}admin" in review_body and f"@{zwsp}org/security-team" in review_body
-    assert f"![px]{zwsp}(https://evil.example/track.png)" in review_body
+    assert f"@{_ZWSP}admin" in review_body and f"@{_ZWSP}org/security-team" in review_body
+    assert f"!{_ZWSP}[px](https://evil.example/track.png)" in review_body
     assert "[click](https://evil.example/phish)" in review_body
+    assert "**Main issue:**\n\n" in review_body
     assert "```python\nx = 1.\n```" in review_body
-    assert f"@{zwsp}reviewer" in review_body
-    assert f"![badge]{zwsp}(http://evil.example/b.png)" in review_body
+    assert f"@{_ZWSP}reviewer" in review_body
+    assert f"!{_ZWSP}[badge](http://evil.example/b.png)" in review_body
 
 
-def test_unclosed_custom_fences_close_with_matching_char_and_length() -> None:
-    """Unclosed tilde and 4-backtick fences close with the same char and at least opener length."""
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "![px](<https://evil.example/t.png>)",
+        "![a[b]c](https://evil.example/t.png)",
+        r"![a\]b](https://evil.example/t.png)",
+        "![`a`](https://evil.example/t.png)",
+        "![px](https&#58;//evil.example/t.png)",
+        r"![px](https:\/\/evil.example/t.png)",
+        '<img src="https://evil.example/t.png">',
+        "![alt\nline](https://evil.example/t.png)",
+        "![px](\nhttps://evil.example/t.png)",
+        "![px][r]\n\n[r]: https://evil.example/t.png",
+    ],
+    ids=[
+        "angle-url",
+        "nested-brackets",
+        "escaped-bracket",
+        "code-in-alt",
+        "html-entity-colon",
+        "escaped-slashes",
+        "html-img",
+        "multiline-alt",
+        "multiline-after-paren",
+        "reference-image",
+    ],
+)
+def test_published_markdown_blocks_all_external_image_forms(payload: str) -> None:
+    """Every Markdown/HTML image form from #728 review renders without an <img> element."""
+    rendered_text = comment_body("Check", payload, None)
+    html = MarkdownIt("commonmark").render(rendered_text)
+
+    assert "<img" not in html.lower()
+    if payload.startswith("<img"):
+        assert f"<{_ZWSP}img" in rendered_text
+    else:
+        assert f"!{_ZWSP}[" in rendered_text
+
+
+def test_published_markdown_keeps_generics_visible_and_preserves_at_in_urls() -> None:
+    """HTML tags like List<String> get ZWSP; autolinks and URL '@' stay usable via %40 (#728)."""
+    text = (
+        "Use List<String>, [types](https://www.npmjs.com/package/@types/node), "
+        "https://unpkg.com/react@18.2.0/index.js, "
+        "https://a.b_c/@octocat, and <https://example.com/@user>."
+    )
+    sanitized = sanitize_model_markdown(text)
+
+    assert f"List<{_ZWSP}String>" in sanitized
+    assert "[types](https://www.npmjs.com/package/%40types/node)" in sanitized
+    assert "https://unpkg.com/react%4018.2.0/index.js" in sanitized
+    assert "https://a.b_c/%40octocat" in sanitized
+    assert "<https://example.com/%40user>" in sanitized
+    assert f"@{_ZWSP}" not in sanitized
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_fragment"),
+    [
+        ("&#64;octocat", f"&{_ZWSP}#64;octocat"),
+        ("&commat;octocat", f"&{_ZWSP}commat;octocat"),
+        ("a ` b\nc ` @octocat ` d", r"a \` b"),
+        (r"\` @octocat \`", f"@{_ZWSP}octocat"),
+        (r"\`` @octocat ``", f"@{_ZWSP}octocat"),
+        ("| ` a | @octocat ` |", f"@{_ZWSP}octocat"),
+        ("- item\n\n  ```py\n  x = 1\n  ```\n\n@octocat", f"@{_ZWSP}octocat"),
+        ("<div>\n```\n@octocat", f"<{_ZWSP}div>"),
+        ("a\u2028```\n@octocat", f"@{_ZWSP}octocat"),
+        ("a\f```\n@octocat", f"@{_ZWSP}octocat"),
+    ],
+    ids=[
+        "numeric-entity",
+        "named-entity",
+        "cross-line-backticks",
+        "escaped-single-backtick",
+        "escaped-double-backtick",
+        "table-cell-backtick",
+        "after-list-fence",
+        "html-block-fence",
+        "unicode-line-sep",
+        "form-feed",
+    ],
+)
+def test_published_markdown_blocks_parser_mismatch_mentions(
+    payload: str, expected_fragment: str
+) -> None:
+    """Mentions and entities are neutralized even where naive line parsing differs from GFM."""
+    sanitized = sanitize_model_markdown(payload)
+    assert expected_fragment in sanitized
+    html = MarkdownIt("commonmark").enable("table").render(sanitized)
+    without_code = re.sub(r"<(pre|code)\b[^>]*>.*?</\1>", "", html, flags=re.DOTALL)
+    assert "@octocat" not in without_code
+    assert "&#64;octocat" not in without_code
+    assert "&commat;octocat" not in without_code
+
+
+def test_indented_code_block_inside_numbered_list_stays_intact() -> None:
+    """Valid code blocks indented 4 spaces in a numbered list keep @decorators untouched."""
+    sample = "1. Step\n\n    ```python\n    @pytest.fixture\n    def fx(): pass\n    ```"
+    sanitized = sanitize_model_markdown(sample)
+    assert "@pytest.fixture" in sanitized
+    assert f"@{_ZWSP}pytest" not in sanitized
+
+
+def test_sanitizer_closes_unclosed_fences_and_covers_closed_and_indented_code() -> None:
+    """Covers unclosed, one-line, properly closed, and 4-space indented code blocks."""
     assert sanitize_model_markdown("~~~~md\n@inside") == "~~~~md\n@inside\n~~~~"
     assert sanitize_model_markdown("````py\nx = 1\n```\ny = 2") == "````py\nx = 1\n```\ny = 2\n````"
+    assert sanitize_model_markdown("```python") == "```python\n```"
+    assert sanitize_model_markdown("```python\nx = @raw\n```") == "```python\nx = @raw\n```"
+    assert sanitize_model_markdown("    @indented_code") == "    @indented_code"
+    assert sanitize_model_markdown("") == ""
+    assert sanitize_inline_markdown("a\r\n@b") == f"a\n@{_ZWSP}b"
+    assert place_model_text("line1\n\n@line2", indent="  ") == f"\n\n  line1\n\n  @{_ZWSP}line2"
+
+
+def test_all_publication_paths_sanitize_model_text_and_keep_following_sections_out_of_code() -> (
+    None
+):
+    """Executive summary, Bitbucket, 422 fallback, body-only, and review summary all sanitize."""
+    finding_v2 = ReviewFindingV2.model_validate(
+        _finding_payload(
+            title="Check @exec and ![px](https://evil.example/e.png)",
+            body="```python\nx = 1\n\n@after",
+            severity="high",
+        )
+    )
+    processed = ProcessedFinding(
+        finding=finding_v2,
+        position=0,
+        bucket="body_only",
+    )
+    exec_lines = _blocking_finding_lines((processed,), limit=5, unnamed_paths=frozenset())
+    assert exec_lines and f"@{_ZWSP}exec" in exec_lines[0]
+    assert f"!{_ZWSP}[px]" in exec_lines[0]
+
+    body_only_md = "\n".join(
+        [
+            _render_body_only_finding(processed, frozenset()),
+            "- **Next item** (`app/b.py:2`): Safe text.",
+        ]
+    )
+    assert f"@{_ZWSP}exec" in body_only_md
+    body_only_html = MarkdownIt("commonmark").render(body_only_md)
+    assert "<img" not in body_only_html.lower()
+    assert "Next item" in body_only_html.split("</pre>")[-1]
+
+    pub = _published_finding(
+        title="Check @bb and ![px](https://evil.example/b.png)",
+        body="See @owner and ```py\nx = 1",
+    )
+    bb_text = bitbucket_comment_body(pub)
+    assert f"@{_ZWSP}bb" in bb_text and f"!{_ZWSP}[px]" in bb_text
+    assert f"@{_ZWSP}owner" in bb_text
+
+    fallback_md = move_inline_to_body(
+        "## Review summary",
+        (
+            _published_finding(
+                title="Check @fb",
+                body="```python\nx = 1.",
+            ),
+            _published_finding(
+                title="Second",
+                body="Plain follow-up.",
+                path="app/b.py",
+                line=2,
+            ),
+        ),
+    )
+    assert f"@{_ZWSP}fb" in fallback_md
+    fallback_html = MarkdownIt("commonmark").render(fallback_md)
+    assert "Plain follow-up." in fallback_html.split("</pre>")[-1]
+
+    summary_md = render_review_body(
+        ReviewSummary(
+            problem="```python\nx = 1.",
+            done_well="Clean diff.",
+            effort="small",
+        )
+    )
+    summary_html = MarkdownIt("commonmark").render(summary_md)
+    assert "Clean diff." in summary_html.split("</pre>")[-1]
+
+    fence_title_md = comment_body("```py", "Safe text by @user.", None)
+    assert r"\`\`\`py" in fence_title_md
+    assert f"@{_ZWSP}user" in fence_title_md
+    assert "Safe text" in MarkdownIt("commonmark").render(fence_title_md)
+    assert "<pre>" not in MarkdownIt("commonmark").render(fence_title_md)
 
 
 def test_suggestion_with_its_own_fence_is_not_cut_short() -> None:
