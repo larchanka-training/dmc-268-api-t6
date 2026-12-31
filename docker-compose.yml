@@ -1,4 +1,21 @@
 services:
+  ui:
+    build:
+      # Public UI repo by default (GHCR requires login and carries staging App values);
+      # override with UI_BUILD_CONTEXT=../dmc-268-ui-t6 to build a local checkout.
+      context: ${UI_BUILD_CONTEXT:-https://github.com/larchanka-training/dmc-268-ui-t6.git#main}
+      args:
+        VITE_GITHUB_CLIENT_ID: ${VITE_GITHUB_CLIENT_ID:-}
+        VITE_GITHUB_APP_SLUG: ${VITE_GITHUB_APP_SLUG:-}
+        VITE_DOCS_URL: ${VITE_DOCS_URL:-}
+    environment:
+      API_UPSTREAM: http://backend:8000
+    ports:
+      - "127.0.0.1:${UI_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
   backend:
     build: .
     environment:

@@ -812,6 +812,15 @@ def test_override_publishes_on_loopback_without_yaml_tags() -> None:
         assert entry in base
 
 
+def test_override_hides_ui_under_an_unenabled_profile(driver: ModuleType) -> None:
+    override = (REPO_ROOT / "deploy/load/compose.parallel-runs.yml").read_text()
+    ui_block = re.search(r"(?ms)^  ui:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", override)
+
+    assert ui_block is not None
+    assert '    profiles: ["ui"]\n' in ui_block.group(1)
+    assert "ui" not in driver.compose_command("dmc163test", "up")
+
+
 def test_port_values_carry_the_loopback_address_where_the_base_file_needs_it(
     driver: ModuleType,
 ) -> None:
