@@ -646,15 +646,117 @@ class PublishedFinding:
     rule_link: str | None = None
 
 
+_ZERO_WIDTH_SPACE = "\u200b"
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_EXTERNAL_IMAGE_RE = re.compile(r"(!\[[^\]]*\])\((?=\s*(?:https?://|//))", re.IGNORECASE)
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
+def _neutralize_plain_segment(segment: str) -> str:
+    """Break @mentions and external image URLs with a zero-width space; keep regular links."""
+    segment = segment.replace("@", f"@{_ZERO_WIDTH_SPACE}")
+    return _EXTERNAL_IMAGE_RE.sub(rf"\1{_ZERO_WIDTH_SPACE}(", segment)
+
+
+def _sanitize_inline_line(line: str) -> str:
+    """Neutralize model Markdown on a single non-fenced line, preserving inline code spans."""
+    out: list[str] = []
+    pos = 0
+    length = len(line)
+    while pos < length:
+        tick_idx = line.find("`", pos)
+        if tick_idx < 0:
+            out.append(_neutralize_plain_segment(line[pos:]))
+            break
+        if tick_idx > pos:
+            out.append(_neutralize_plain_segment(line[pos:tick_idx]))
+        end_open = tick_idx
+        while end_open < length and line[end_open] == "`":
+            end_open += 1
+        delim_len = end_open - tick_idx
+        close_idx = _find_closing_backticks(line, end_open, delim_len)
+        if close_idx < 0:
+            out.append(line[tick_idx:end_open])
+            pos = end_open
+        else:
+            span_end = close_idx + delim_len
+            out.append(line[tick_idx:span_end])
+            pos = span_end
+    return "".join(out)
+
+
+def _find_closing_backticks(line: str, start: int, delim_len: int) -> int:
+    for match in _BACKTICK_RUN_RE.finditer(line, start):
+        if len(match.group(0)) == delim_len:
+            return match.start()
+    return -1
+
+
+def _fence_opener(line: str) -> tuple[str, int] | None:
+    match = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+    if match is None:
+        return None
+    fence, info = match.group(1), match.group(2)
+    if fence[0] == "`" and "`" in info:
+        return None
+    return fence[0], len(fence)
+
+
+def _is_fence_closer(line: str, fence_char: str, fence_len: int) -> bool:
+    match = _FENCE_CLOSE_RE.match(line.rstrip("\r\n"))
+    if match is None:
+        return False
+    closing = match.group(1)
+    return closing[0] == fence_char and len(closing) >= fence_len
+
+
+def sanitize_model_markdown(text: str) -> str:
+    """Neutralize @mentions and external images outside code and close unclosed fences (#728).
+
+    Code blocks and inline code spans pass through unchanged. Regular links are preserved.
+    """
+    if not text:
+        return text
+    out: list[str] = []
+    open_fence: tuple[str, int] | None = None
+    for line in text.splitlines(keepends=True):
+        if open_fence is not None:
+            out.append(line)
+            if _is_fence_closer(line, open_fence[0], open_fence[1]):
+                open_fence = None
+            continue
+        opener = _fence_opener(line)
+        if opener is not None:
+            open_fence = opener
+            out.append(line)
+            continue
+        out.append(_sanitize_inline_line(line))
+    if open_fence is not None:
+        rendered = "".join(out)
+        sep = "" if rendered.endswith("\n") else "\n"
+        return f"{rendered}{sep}{open_fence[0] * open_fence[1]}"
+    return "".join(out)
+
+
+def _suggestion_fence(suggestion: str) -> str:
+    """Return a backtick fence strictly longer than any backtick run in ``suggestion`` (#728)."""
+    longest = max(
+        (len(match.group(0)) for match in _BACKTICK_RUN_RE.finditer(suggestion)), default=0
+    )
+    return "`" * max(3, longest + 1)
+
+
 def _comment_prefix(title: str, body: str) -> str:
-    return f"**{title}**\n\n{body}"
+    return f"**{sanitize_model_markdown(title)}**\n\n{sanitize_model_markdown(body)}"
 
 
 def comment_body(title: str, body: str, suggestion: str | None) -> str:
     """Inline comment text shared by GitHub reviews and GitLab discussions."""
     text = _comment_prefix(title, body)
     if suggestion:
-        text += f"\n\n```suggestion\n{suggestion}\n```"
+        fence = _suggestion_fence(suggestion)
+        text += f"\n\n{fence}suggestion\n{suggestion}\n{fence}"
     return text
 
 
@@ -681,7 +783,8 @@ def gitlab_comment_body(
             _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN,
         )
         return text
-    return f"{text}\n\n```suggestion:-{span}+0\n{suggestion}\n```"
+    fence = _suggestion_fence(suggestion)
+    return f"{text}\n\n{fence}suggestion:-{span}+0\n{suggestion}\n{fence}"
 
 
 @dataclass(frozen=True)
@@ -981,9 +1084,9 @@ def render_review_body(summary: ReviewSummary) -> str:
         (
             "## Review summary",
             "",
-            f"**Main issue:** {summary.problem}",
+            f"**Main issue:** {sanitize_model_markdown(summary.problem)}",
             "",
-            f"**Done well:** {summary.done_well}",
+            f"**Done well:** {sanitize_model_markdown(summary.done_well)}",
             "",
             f"**Effort:** {summary.effort}",
         )

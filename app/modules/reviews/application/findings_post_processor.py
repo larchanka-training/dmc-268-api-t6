@@ -33,6 +33,7 @@ from app.modules.reviews.application.review_output import (
     finding_order_key,
     is_valid_service_defaults_id,
     render_review_body,
+    sanitize_model_markdown,
 )
 from app.modules.reviews.application.run_coverage import (
     CoverageItem,
@@ -933,6 +934,7 @@ def _render_body_only_finding(item: ProcessedFinding, unnamed_paths: frozenset[s
         # No model text at all: it would name the file in words an exact match cannot catch.
         return f"- {_unnamed_finding(finding)}"
     return (
-        f"- **{_hide_names(finding.title, unnamed_paths)}** "
-        f"(`{finding.path}:{finding.line}`): {_hide_names(finding.body, unnamed_paths)}"
+        f"- **{sanitize_model_markdown(_hide_names(finding.title, unnamed_paths))}** "
+        f"(`{finding.path}:{finding.line}`): "
+        f"{sanitize_model_markdown(_hide_names(finding.body, unnamed_paths))}"
     )

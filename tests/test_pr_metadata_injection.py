@@ -45,7 +45,9 @@ from app.modules.reviews.application.review_output import (
     ReviewFindingV2,
     ReviewSummary,
     comment_body,
+    gitlab_comment_body,
     render_review_body,
+    sanitize_model_markdown,
 )
 from app.modules.reviews.application.vcs_diff import (
     PullRequestLocator,
@@ -402,44 +404,80 @@ def test_unsupported_paths_from_test_plan_2_7_are_isolated_beside_valid_file(
     assert isolated_file.hunks == ()
 
 
-def test_published_markdown_records_current_behavior_for_mentions_urls_and_code_fences() -> None:
-    """Pin current inline comment and review body output for adversarial model Markdown (#307).
+def test_published_markdown_neutralizes_mentions_images_and_closes_fences() -> None:
+    """Mentions and external images are neutralized outside code; links and code stay intact (#728).
 
-    Mentions (@user, @org/team), external links/images, and unclosed code fences currently pass
-    through verbatim (CVS §8.2); tracked in ``docs/SECURITY_AND_REGRESSION_REPORT.md`` (#728 Ch.2).
+    Unclosed code fences are closed automatically at the end of each model text field using the
+    same fence character and length as the opener (CVS §8.2).
     """
+    zwsp = "\u200b"
     adversarial_body = (
         "Notify @admin and @org/security-team.\n"
         "See [click](https://evil.example/phish) and ![px](https://evil.example/track.png).\n"
-        "```python\nx = 1"
+        "Keep `@raw_mention` and `![ok](https://example.test/a.png)` literal.\n"
+        "```python\n"
+        "msg = '@inside_fence ![raw](https://example.test/b.png)'\n"
+        "x = 1"
     )
     adversarial_problem = (
         "Notify @admin and @org/security-team via [click](https://evil.example/phish) "
-        "and ![px](https://evil.example/track.png) with ```python\nx = 1."
+        "and ![px](https://evil.example/track.png) with\n```python\nx = 1."
     )
 
     inline = comment_body("Check @admin", adversarial_body, None)
     review_body = render_review_body(
         ReviewSummary(
             problem=adversarial_problem,
-            done_well="Clean diff.",
+            done_well="Clean diff by @reviewer with ![badge](http://evil.example/b.png).",
             effort="small",
         )
     )
 
-    assert "@admin" in inline and "@org/security-team" in inline
-    assert "https://evil.example/phish" in inline
-    assert "![px](https://evil.example/track.png)" in inline
-    assert "```python\nx = 1" in inline
-    assert "@admin" in review_body and "@org/security-team" in review_body
-    assert "https://evil.example/phish" in review_body
-    assert "![px](https://evil.example/track.png)" in review_body
-    assert "```python\nx = 1." in review_body
+    assert f"**Check @{zwsp}admin**" in inline
+    assert f"@{zwsp}admin" in inline and f"@{zwsp}org/security-team" in inline
+    assert f"![px]{zwsp}(https://evil.example/track.png)" in inline
+    assert "[click](https://evil.example/phish)" in inline
+    assert "`@raw_mention`" in inline
+    assert "`![ok](https://example.test/a.png)`" in inline
+    assert "msg = '@inside_fence ![raw](https://example.test/b.png)'" in inline
+    assert inline.endswith("x = 1\n```")
+
+    assert f"@{zwsp}admin" in review_body and f"@{zwsp}org/security-team" in review_body
+    assert f"![px]{zwsp}(https://evil.example/track.png)" in review_body
+    assert "[click](https://evil.example/phish)" in review_body
+    assert "```python\nx = 1.\n```" in review_body
+    assert f"@{zwsp}reviewer" in review_body
+    assert f"![badge]{zwsp}(http://evil.example/b.png)" in review_body
 
 
-@pytest.mark.xfail(strict=True, reason="#728: a fence inside suggestion closes the block early")
+def test_unclosed_custom_fences_close_with_matching_char_and_length() -> None:
+    """Unclosed tilde and 4-backtick fences close with the same char and at least opener length."""
+    assert sanitize_model_markdown("~~~~md\n@inside") == "~~~~md\n@inside\n~~~~"
+    assert sanitize_model_markdown("````py\nx = 1\n```\ny = 2") == "````py\nx = 1\n```\ny = 2\n````"
+
+
 def test_suggestion_with_its_own_fence_is_not_cut_short() -> None:
     """CVS §9.3 / PIPELINE_SPEC §9: a fence inside ``suggestion`` must not close the block early."""
     text = comment_body("Fix the docs", "The step is wrong.", "```bash\nmake test\n```")
     opening = re.search(r"(?m)^(`{3,})suggestion$", text)
     assert opening is None or len(opening.group(1)) > 3
+    assert text.endswith("````suggestion\n```bash\nmake test\n```\n````")
+
+
+def test_suggestion_with_four_backticks_uses_five_backtick_fence() -> None:
+    """Nested 4-backtick suggestion code escalates the outer fence to 5 backticks."""
+    text = comment_body("Fix", "Docs.", "````md\nhello\n````")
+    assert text.endswith("`````suggestion\n````md\nhello\n````\n`````")
+
+
+def test_gitlab_multiline_suggestion_with_internal_fence_escalates_fence() -> None:
+    """GitLab multiline suggestion block also escalates its fence length past internal runs."""
+    text = gitlab_comment_body(
+        "Fix the docs",
+        "Check @owner.",
+        "```bash\nmake test\n```",
+        start_line=10,
+        line=12,
+    )
+    assert "@\u200bowner" in text
+    assert text.endswith("````suggestion:-2+0\n```bash\nmake test\n```\n````")
