@@ -549,7 +549,7 @@ def test_published_markdown_keeps_generics_visible_and_preserves_at_in_urls() ->
         (r"\` @octocat \`", f"@{_ZWSP}octocat"),
         (r"\`` @octocat ``", f"@{_ZWSP}octocat"),
         ("| ` a | @octocat ` |", f"@{_ZWSP}octocat"),
-        ("- item\n\n  ```py\n  x = 1\n  ```\n\n@octocat", f"@{_ZWSP}octocat"),
+        ("- item\n  ```\n  x\n\n@octocat", f"@{_ZWSP}octocat"),
         ("<div>\n```\n@octocat", f"<{_ZWSP}div>"),
         ("a\u2028```\n@octocat", f"@{_ZWSP}octocat"),
         ("a\f```\n@octocat", f"@{_ZWSP}octocat"),
@@ -673,6 +673,23 @@ def test_all_publication_paths_sanitize_model_text_and_keep_following_sections_o
     assert f"@{_ZWSP}user" in fence_title_md
     assert "Safe text" in MarkdownIt("commonmark").render(fence_title_md)
     assert "<pre>" not in MarkdownIt("commonmark").render(fence_title_md)
+
+
+@pytest.mark.parametrize(
+    "body", ["Ping @octocat\n![p](https://evil.example/t.png)", "text\n\n\t@octocat"]
+)
+@pytest.mark.parametrize("path", ["body_only", "fallback_422"])
+def test_list_item_paths_neutralize_the_finding_body(path: str, body: str) -> None:
+    """Both body-only and 422 fallback neutralize finding bodies and expand tabs inside lists."""
+    if path == "body_only":
+        finding = ReviewFindingV2.model_validate(_finding_payload(title="Check", body=body))
+        item = ProcessedFinding(finding=finding, position=0, bucket="body_only")
+        text = _render_body_only_finding(item, frozenset())
+    else:
+        text = move_inline_to_body("Body", (_published_finding(title="Check", body=body),))
+    html = MarkdownIt("commonmark").render(text)
+    assert "@octocat" not in re.sub(r"<pre>.*?</pre>", "", html, flags=re.DOTALL)
+    assert "<img" not in html
 
 
 def test_suggestion_with_its_own_fence_is_not_cut_short() -> None:

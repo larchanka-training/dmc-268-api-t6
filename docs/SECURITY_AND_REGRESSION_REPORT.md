@@ -27,7 +27,7 @@
 
 ## Безопасность (#307 Ч.2)
 
-Дата проверки: 2026-12-31. Сьют: `uv run pytest -m security -rs` ([`tests/test_pr_metadata_injection.py`](../tests/test_pr_metadata_injection.py), 41 unit-сценарий: 41 passed, 0 xfailed, 0 skipped). Каталог точек входа модели угроз — [TEST_PLAN §2.10](TEST_PLAN.md#210-каталог-security-сценариев-по-модели-угроз-307).
+Дата проверки: 2027-01-01. Сьют: `uv run pytest -m security -rs` ([`tests/test_pr_metadata_injection.py`](../tests/test_pr_metadata_injection.py), 45 unit-сценариев: 45 passed, 0 xfailed, 0 skipped). Каталог точек входа модели угроз — [TEST_PLAN §2.10](TEST_PLAN.md#210-каталог-security-сценариев-по-модели-угроз-307).
 
 ### Что подтверждено
 

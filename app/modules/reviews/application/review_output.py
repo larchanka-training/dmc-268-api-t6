@@ -655,7 +655,7 @@ _LIVE_RE = re.compile(
     rf"|!(?=\[)|@|&(?=#|commat;)|{_TAG}",
     re.IGNORECASE,
 )
-_TICKS_RE = re.compile(r"\\*(`+)")
+_TICKS_RE = re.compile(r"(?<!\\)\\*(`+)")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
 
