@@ -143,6 +143,25 @@ def authorized_run(scope: AuthScope | None, *, allow_unscoped: bool = False) -> 
     )
 
 
+def _run_vcs_input_from_row(row: Any) -> RunVcsInput:
+    return RunVcsInput(
+        row[0],
+        row[1],
+        row[2],
+        row[3],
+        PullRequestLocator(
+            row[4],
+            row[5],
+            row[6],
+            provider=row[7],
+            origin_provider_installation_id=row[8],
+            repository_external_id=row[9],
+            repository_uuid=row[10],
+        ),
+        base_ref=row[11] if row[7] in {VcsProviderName.BITBUCKET, VcsProviderName.GITLAB} else None,
+    )
+
+
 class SqlAlchemyRunRepository:
     def __init__(
         self,
@@ -554,26 +573,7 @@ class SqlAlchemyRunRepository:
         )
         async with self._session_scope() as session:
             row = (await session.execute(statement)).one_or_none()
-        if row is None:
-            return None
-        return RunVcsInput(
-            row[0],
-            row[1],
-            row[2],
-            row[3],
-            PullRequestLocator(
-                row[4],
-                row[5],
-                row[6],
-                provider=row[7],
-                origin_provider_installation_id=row[8],
-                repository_external_id=row[9],
-                repository_uuid=row[10],
-            ),
-            base_ref=row[11]
-            if row[7] in {VcsProviderName.BITBUCKET, VcsProviderName.GITLAB}
-            else None,
-        )
+        return None if row is None else _run_vcs_input_from_row(row)
 
     async def get_run_conventions_input(self, run_id: UUID) -> RunConventionsInput | None:
         # The review and conventions prompts the run pinned, beside the active conventions row.
