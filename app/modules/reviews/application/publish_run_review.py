@@ -354,6 +354,20 @@ def move_inline_to_body(body: str, findings: tuple[PublishedFinding, ...]) -> st
     return "\n".join(lines)
 
 
+@dataclass
+class _PublishAttemptState:
+    submission: ReviewSubmission
+    route: PublicationRoute
+    gateway: GitLabDiscussionGateway | BitbucketPublicationGateway | None
+    checkpoint: RunProviderCheckpoint | None
+    expected: PublishContext | None
+    moved_ids: tuple[UUID, ...] = ()
+    fallback_done: bool = False
+    saw_unknown: bool = False
+    retries: int = 0
+    try_no: int = 0
+
+
 class PublishRunReview:
     def __init__(
         self,
@@ -526,100 +540,126 @@ class PublishRunReview:
             findings=context.findings,
             findings_hash=context.findings_hash,
         )
-        moved_to_body_finding_ids: tuple[UUID, ...] = ()
-        coordinate_fallback_done = False
-        saw_unknown_outcome = False
-        retries = 0
-        try_no = 0
+        state = _PublishAttemptState(submission, route, gateway, checkpoint, expected)
+        result = await self._submit_with_retries(state, pointer)
+        if result is not None:
+            await self._finalize_publication(context, pointer, state, result)
+
+    async def _submit_with_retries(
+        self, state: _PublishAttemptState, pointer: ReviewPublishPointer
+    ) -> SubmittedReview | None:
         while True:
-            try_no += 1
-            try:
-                result = await self._submit(
-                    submission,
-                    pointer,
-                    try_no,
-                    route=route,
-                    installed_gateway=gateway,
-                    publication_checkpoint=checkpoint,
-                )
-            except RunCancelled as exc:
-                await self._finish(
-                    pointer.run_id,
-                    "cancelled",
-                    str(exc)
-                    if str(exc)
-                    in {"pr_closed", "superseded", "cancelled_by_user", "installation_unavailable"}
-                    else "installation_unavailable",
-                    None,
-                    check_run=route.writes_check_run,
-                    expected_publication=expected,
-                )
-                return
+            state.try_no += 1
+            result = await self._try_submit_once(state, pointer)
+            if result is None:
+                return None
             if isinstance(result, SubmittedReview):
-                break
-            error = result
-            if error.kind == "coordinates" and not coordinate_fallback_done:
-                coordinate_fallback_done = True
-                remaining = submission.findings if error.unposted is None else error.unposted
-                moved_to_body_finding_ids = tuple(item.finding_id for item in remaining)
-                submission = replace(
-                    submission,
-                    body=move_inline_to_body(submission.body, remaining),
-                    findings=(),
-                )
-                continue
-            if error.kind == "stale_commit":
-                await self._finish(
-                    pointer.run_id,
-                    "cancelled",
-                    "superseded",
-                    None,
-                    check_run=route.writes_check_run,
-                    expected_publication=expected,
-                )
-                return
-            if error.kind == "forbidden":
-                await self._finish(
-                    pointer.run_id,
-                    "failed",
-                    f"{route.error_prefix}_forbidden",
-                    str(error),
-                    check_run=route.writes_check_run,
-                    expected_publication=expected,
-                )
-                return
-            if error.outcome_unknown:
-                saw_unknown_outcome = True
-                submission = replace(submission, allow_post=False)
-            if error.kind == "retryable" and retries < len(PUBLISH_RETRY_PAUSES):
-                pause = PUBLISH_RETRY_PAUSES[retries]
-                if error.retry_after is not None and error.retry_after <= MAX_RETRY_AFTER:
-                    pause = error.retry_after
-                retries += 1
-                await self._sleep(pause.total_seconds())
-                continue
-            error_code = (
-                "publication_outcome_unknown"
-                if saw_unknown_outcome
-                else f"{route.error_prefix}_publish_failed"
+                return result
+            if not await self._handle_publish_error(result, state, pointer):
+                return None
+
+    async def _try_submit_once(
+        self, state: _PublishAttemptState, pointer: ReviewPublishPointer
+    ) -> SubmittedReview | PublishError | None:
+        try:
+            return await self._submit(
+                state.submission,
+                pointer,
+                state.try_no,
+                route=state.route,
+                installed_gateway=state.gateway,
+                publication_checkpoint=state.checkpoint,
             )
+        except RunCancelled as exc:
+            reason = str(exc)
+            allowed = {"pr_closed", "superseded", "cancelled_by_user", "installation_unavailable"}
             await self._finish(
                 pointer.run_id,
-                "failed",
-                error_code,
-                str(error),
-                check_run=route.writes_check_run,
-                expected_publication=expected,
+                "cancelled",
+                reason if reason in allowed else "installation_unavailable",
+                None,
+                check_run=state.route.writes_check_run,
+                expected_publication=state.expected,
             )
-            return
+            return None
 
+    def _retry_pause(self, error: PublishError, retries: int) -> float | None:
+        if error.kind != "retryable" or retries >= len(PUBLISH_RETRY_PAUSES):
+            return None
+        pause = PUBLISH_RETRY_PAUSES[retries]
+        if error.retry_after is not None and error.retry_after <= MAX_RETRY_AFTER:
+            pause = error.retry_after
+        return pause.total_seconds()
+
+    async def _handle_publish_error(
+        self, error: PublishError, state: _PublishAttemptState, pointer: ReviewPublishPointer
+    ) -> bool:
+        if error.kind == "coordinates" and not state.fallback_done:
+            state.fallback_done = True
+            remaining = state.submission.findings if error.unposted is None else error.unposted
+            state.moved_ids = tuple(item.finding_id for item in remaining)
+            state.submission = replace(
+                state.submission,
+                body=move_inline_to_body(state.submission.body, remaining),
+                findings=(),
+            )
+            return True
+        if error.kind in {"stale_commit", "forbidden"}:
+            await self._finish_terminal_publish_error(error, state, pointer)
+            return False
+        if error.outcome_unknown:
+            state.saw_unknown = True
+            state.submission = replace(state.submission, allow_post=False)
+        delay = self._retry_pause(error, state.retries)
+        if delay is not None:
+            state.retries += 1
+            await self._sleep(delay)
+            return True
+        error_code = (
+            "publication_outcome_unknown"
+            if state.saw_unknown
+            else f"{state.route.error_prefix}_publish_failed"
+        )
+        await self._finish(
+            pointer.run_id,
+            "failed",
+            error_code,
+            str(error),
+            check_run=state.route.writes_check_run,
+            expected_publication=state.expected,
+        )
+        return False
+
+    async def _finish_terminal_publish_error(
+        self, error: PublishError, state: _PublishAttemptState, pointer: ReviewPublishPointer
+    ) -> None:
+        if error.kind == "stale_commit":
+            status, code, detail = "cancelled", "superseded", None
+        else:
+            status, code, detail = "failed", f"{state.route.error_prefix}_forbidden", str(error)
+        await self._finish(
+            pointer.run_id,
+            status,
+            code,
+            detail,
+            check_run=state.route.writes_check_run,
+            expected_publication=state.expected,
+        )
+
+    async def _finalize_publication(
+        self,
+        context: PublishContext,
+        pointer: ReviewPublishPointer,
+        state: _PublishAttemptState,
+        result: SubmittedReview,
+    ) -> None:
         # GitLab discussion ids are not GitHub comment ids; the marker is the retry identity.
-        comment_ids = () if route.gitlab or route.bitbucket else result.comment_ids
+        comment_ids = () if state.route.gitlab or state.route.bitbucket else result.comment_ids
         placement_ids = (
-            moved_to_body_finding_ids
-            if coordinate_fallback_done
+            state.moved_ids
+            if state.fallback_done
             else _moved_to_body_finding_ids(
-                context.findings, moved_to_body_finding_ids, result.posted_inline_finding_ids
+                context.findings, state.moved_ids, result.posted_inline_finding_ids
             )
         )
         async with self._uow_factory() as uow:
@@ -630,19 +670,21 @@ class PublishRunReview:
                 findings_hash=context.findings_hash,
                 moved_to_body_finding_ids=placement_ids,
                 now=self._now(),
-                expected_publication=expected,
+                expected_publication=state.expected,
             )
             await uow.commit()
-        if completed and route.writes_check_run:
-            await update_check_run(
-                self._uow_factory, self._check_runs, pointer.run_id, self._run_url
-            )
-        if completed and route.bitbucket:
-            await update_bitbucket_status(
-                self._bitbucket_statuses, pointer.run_id, self._run_url(pointer.run_id)
-            )
+        if completed:
+            await self._notify_publication_completed(pointer.run_id, completed, state.route)
+
+    async def _notify_publication_completed(
+        self, run_id: UUID, completed: str, route: PublicationRoute
+    ) -> None:
+        if route.writes_check_run:
+            await update_check_run(self._uow_factory, self._check_runs, run_id, self._run_url)
+        if route.bitbucket:
+            await update_bitbucket_status(self._bitbucket_statuses, run_id, self._run_url(run_id))
         if completed == "succeeded" and route.tool == GITHUB_PUBLISH_TOOL:
-            await self._insert_pr_description_badge(pointer.run_id)
+            await self._insert_pr_description_badge(run_id)
 
     async def _insert_pr_description_badge(self, run_id: UUID) -> None:
         """The review is already stored. A badge failure must not change that outcome."""
