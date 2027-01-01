@@ -8,6 +8,7 @@ from uuid import UUID
 
 import httpx
 
+from app.common.infrastructure.github_link_header import has_next_relation
 from app.common.infrastructure.github_repository_path import (
     commit_sha_segment,
     repository_path_from_full_name,
@@ -141,12 +142,41 @@ def _publish_error(response: httpx.Response) -> PublishError:
     return PublishError("retryable", detail, http_status=status, retry_after=delay)
 
 
+_MAX_REVIEW_PAGES = 50
+
+
+def _is_own_review_author(user: object, bot_login: str | None) -> bool:
+    if not isinstance(user, dict):
+        return False
+    login = user.get("login")
+    if not isinstance(login, str) or not login:
+        return False
+    if bot_login is not None:
+        return login.casefold() == bot_login.casefold()
+    return user.get("type") == "Bot" or login.casefold().endswith("[bot]")
+
+
+def _matches_submission(
+    item: dict[str, Any], *, marker: str, commit_sha: str, bot_login: str | None
+) -> bool:
+    return (
+        item.get("commit_id") == commit_sha
+        and _is_own_review_author(item.get("user"), bot_login)
+        and marker in (item.get("body") or "")
+    )
+
+
 class GitHubPullRequestReviewGateway:
     def __init__(
-        self, *, client: httpx.AsyncClient, token_provider: InstallationTokenProvider
+        self,
+        *,
+        client: httpx.AsyncClient,
+        token_provider: InstallationTokenProvider,
+        bot_login: str | None = None,
     ) -> None:
         self._client = client
         self._tokens = token_provider
+        self._bot_login = bot_login
 
     async def submit_review(
         self, submission: ReviewSubmission, *, checkpoint: RunProviderCheckpoint
@@ -158,7 +188,7 @@ class GitHubPullRequestReviewGateway:
             headers = _headers(
                 await self._tokens.get_installation_access_token(submission.installation_id)
             )
-            review_id = await self._find(prefix, headers, submission.findings_hash, checkpoint)
+            review_id = await self._find(prefix, headers, submission, checkpoint)
             # A fresh POST is atomic: 201 means every inline comment of this
             # submission exists on the provider already, so bodies are not
             # compared after the create. Body/coordinate matching only restores
@@ -237,22 +267,31 @@ class GitHubPullRequestReviewGateway:
         self,
         prefix: str,
         headers: dict[str, str],
-        findings_hash: str,
+        submission: ReviewSubmission,
         checkpoint: RunProviderCheckpoint,
     ) -> int | None:
-        await checkpoint()
-        response = await self._client.get(
-            f"{prefix}/reviews",
-            params={"per_page": 100},
-            headers=headers,
-            timeout=_REQUEST_TIMEOUT,
-        )
-        if response.is_error:
-            raise _publish_error(response)
-        marker = _marker(findings_hash)
-        for item in response.json():
-            if marker in (item.get("body") or ""):
-                return int(item["id"])
+        marker = _marker(submission.findings_hash)
+        for page in range(1, _MAX_REVIEW_PAGES + 1):
+            await checkpoint()
+            response = await self._client.get(
+                f"{prefix}/reviews",
+                params={"per_page": 100, "page": page},
+                headers=headers,
+                timeout=_REQUEST_TIMEOUT,
+            )
+            if response.is_error:
+                raise _publish_error(response)
+            items = response.json()
+            for item in items:
+                if _matches_submission(
+                    item,
+                    marker=marker,
+                    commit_sha=submission.commit_sha,
+                    bot_login=self._bot_login,
+                ):
+                    return int(item["id"])
+            if not items or not has_next_relation(response.headers.get("Link")):
+                break
         return None
 
     async def _with_comments(

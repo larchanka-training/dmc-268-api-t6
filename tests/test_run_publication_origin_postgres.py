@@ -144,7 +144,14 @@ def test_retirement_during_token_stops_next_http_request_with_live_positive_cont
                     await change("marker" if stage == "marker" else "lookup")
                     return httpx.Response(
                         200,
-                        json=[{"id": 55, "body": f"<!-- ai-review findings_hash={marker_hash} -->"}]
+                        json=[
+                            {
+                                "id": 55,
+                                "commit_id": HEAD,
+                                "user": {"login": "reviewer[bot]", "type": "Bot"},
+                                "body": f"<!-- ai-review findings_hash={marker_hash} -->",
+                            }
+                        ]
                         if stage == "marker"
                         else [],
                     )
@@ -603,7 +610,17 @@ def test_found_marker_review_records_comment_only_for_matched_inline_finding(
                         201, json={"token": "t", "expires_at": "2099-01-01T00:00:00Z"}
                     )
                 if request.method == "GET" and path.endswith("/pulls/3/reviews"):
-                    return httpx.Response(200, json=[{"id": 55, "body": f"summary\n\n{marker}"}])
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "id": 55,
+                                "commit_id": HEAD,
+                                "user": {"login": "reviewer[bot]", "type": "Bot"},
+                                "body": f"summary\n\n{marker}",
+                            }
+                        ],
+                    )
                 if request.method == "GET" and path.endswith("/reviews/55/comments"):
                     return httpx.Response(
                         200,

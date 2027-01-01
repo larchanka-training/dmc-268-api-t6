@@ -302,7 +302,15 @@ def test_github_review_gateway_reuses_a_review_already_posted_for_the_hash() -> 
         calls.append((request.method, request.url.path))
         if request.url.path.endswith("/pulls/7/reviews") and request.method == "GET":
             return httpx.Response(
-                200, json=[{"id": 55, "body": f"x\n\n<!-- ai-review findings_hash={HASH} -->"}]
+                200,
+                json=[
+                    {
+                        "id": 55,
+                        "commit_id": HEAD,
+                        "user": {"login": "reviewer[bot]", "type": "Bot"},
+                        "body": f"x\n\n<!-- ai-review findings_hash={HASH} -->",
+                    }
+                ],
             )
         if request.url.path.endswith("/reviews/55/comments"):
             return httpx.Response(
@@ -485,7 +493,19 @@ def test_failed_comment_read_is_retried_and_finds_the_posted_review() -> None:
             return httpx.Response(200, json={"head": {"sha": HEAD}})
         if path.endswith("/pulls/7/reviews"):
             body = f"x\n\n<!-- ai-review findings_hash={HASH} -->"
-            return httpx.Response(200, json=[{"id": 55, "body": body}] if posts else [])
+            found = (
+                [
+                    {
+                        "id": 55,
+                        "commit_id": HEAD,
+                        "user": {"login": "reviewer[bot]", "type": "Bot"},
+                        "body": body,
+                    }
+                ]
+                if posts
+                else []
+            )
+            return httpx.Response(200, json=found)
         comment_reads.append(1)
         if len(comment_reads) == 1:
             return httpx.Response(502, json={"message": "Bad Gateway"})
@@ -771,7 +791,17 @@ def test_github_redelivery_after_failed_complete_restores_body_only_placement() 
             return httpx.Response(200, json={"head": {"sha": HEAD}})
         if request.method == "GET" and path.endswith("/pulls/7/reviews"):
             if posts >= 2:
-                return httpx.Response(200, json=[{"id": 55, "body": f"summary\n\n{marker}"}])
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 55,
+                            "commit_id": HEAD,
+                            "user": {"login": "reviewer[bot]", "type": "Bot"},
+                            "body": f"summary\n\n{marker}",
+                        }
+                    ],
+                )
             return httpx.Response(200, json=[])
         if request.method == "GET" and path.endswith("/reviews/55/comments"):
             return httpx.Response(200, json=[])

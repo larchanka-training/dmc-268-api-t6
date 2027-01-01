@@ -180,7 +180,18 @@ def test_redelivery_matches_inline_by_the_body_the_first_post_sent(
         if request.method == "GET" and path.endswith("/pulls/7"):
             return httpx.Response(200, json={"head": {"sha": _HEAD}})
         if request.method == "GET" and path.endswith("/pulls/7/reviews"):
-            reviews = [{"id": 55, "body": f"summary body\n\n{marker}"}] if posted_comments else []
+            reviews = (
+                [
+                    {
+                        "id": 55,
+                        "commit_id": _HEAD,
+                        "user": {"login": "reviewer[bot]", "type": "Bot"},
+                        "body": f"summary body\n\n{marker}",
+                    }
+                ]
+                if posted_comments
+                else []
+            )
             return httpx.Response(200, json=reviews)
         if request.method == "POST" and path.endswith("/reviews"):
             posted_comments.extend(json.loads(request.content)["comments"])
@@ -268,7 +279,17 @@ def test_found_review_with_zero_comments_reports_empty_posted_inline_ids() -> No
     def respond(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if request.method == "GET" and path.endswith("/pulls/7/reviews"):
-            return httpx.Response(200, json=[{"id": 55, "body": f"summary body\n\n{marker}"}])
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 55,
+                        "commit_id": _HEAD,
+                        "user": {"login": "reviewer[bot]", "type": "Bot"},
+                        "body": f"summary body\n\n{marker}",
+                    }
+                ],
+            )
         if request.method == "GET" and path.endswith("/reviews/55/comments"):
             return httpx.Response(200, json=[])
         raise AssertionError(f"unexpected {request.method} {path}")
@@ -354,3 +375,119 @@ def test_submit_review_caps_oversized_retry_after_as_rate_limited_publish_error(
     assert exc_info.value.kind == "retryable"
     assert exc_info.value.http_status == 403
     assert exc_info.value.retry_after == RETRY_AFTER_CEILING
+
+
+def test_find_paginates_across_pages_and_matches_commit_and_bot_author() -> None:
+    """_find follows Link: rel='next' and ignores stale commits or foreign authors (#731)."""
+    marker = f"<!-- ai-review findings_hash={_HASH} -->"
+    pages_requested: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            page = request.url.params.get("page", "1")
+            pages_requested.append(page)
+            if page == "1":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 10,
+                            "commit_id": "1" * 40,
+                            "user": {"login": "reviewer[bot]", "type": "Bot"},
+                            "body": marker,
+                        },
+                        {
+                            "id": 11,
+                            "commit_id": _HEAD,
+                            "user": {"login": "stranger", "type": "User"},
+                            "body": marker,
+                        },
+                    ],
+                    headers={
+                        "Link": (
+                            "<https://api.github.test/repos/octo/repo/pulls/7/reviews?page=2>;"
+                            ' rel="next"'
+                        )
+                    },
+                )
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 12,
+                        "commit_id": _HEAD,
+                        "user": {"login": "reviewer[bot]", "type": "Bot"},
+                        "body": f"summary\n\n{marker}",
+                    }
+                ],
+            )
+        if request.method == "GET" and path.endswith("/reviews/12/comments"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    result = asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    assert result == SubmittedReview(12, (), posted_inline_finding_ids=None)
+    assert pages_requested == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("review_user", "bot_login", "expect_reuse"),
+    [
+        ({"login": "other-app[bot]", "type": "Bot"}, "reviewer[bot]", False),
+        ({"login": "Reviewer[BOT]", "type": "Bot"}, "reviewer[bot]", True),
+        (None, None, False),
+        ({"login": "", "type": "Bot"}, None, False),
+        ({"login": "stranger", "type": "User"}, None, False),
+    ],
+)
+def test_find_enforces_author_identity(
+    review_user: dict[str, str] | None, bot_login: str | None, expect_reuse: bool
+) -> None:
+    """Explicit bot_login rejects other bots; missing or non-bot users never match (#731)."""
+    marker = f"<!-- ai-review findings_hash={_HASH} -->"
+    posts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal posts
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            return httpx.Response(
+                200,
+                json=[{"id": 99, "commit_id": _HEAD, "user": review_user, "body": marker}],
+            )
+        if request.method == "GET" and path.endswith("/pulls/7"):
+            return httpx.Response(200, json={"head": {"sha": _HEAD}})
+        if request.method == "POST" and path.endswith("/reviews"):
+            posts += 1
+            return httpx.Response(201, json={"id": 100})
+        if request.method == "GET" and "/reviews/" in path and path.endswith("/comments"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+        bot_login=bot_login,
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    result = asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    if expect_reuse:
+        assert result.review_id == 99
+        assert posts == 0
+    else:
+        assert result.review_id == 100
+        assert posts == 1
