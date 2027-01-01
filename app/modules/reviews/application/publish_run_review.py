@@ -184,6 +184,7 @@ class PublishError(Exception):
         retry_after: timedelta | None = None,
         unposted: tuple[PublishedFinding, ...] | None = None,
         outcome_unknown: bool = False,
+        posted: SubmittedReview | None = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
@@ -192,6 +193,8 @@ class PublishError(Exception):
         # None means the gateway posted nothing, so the whole inline set moves into the body.
         self.unposted = unposted
         self.outcome_unknown = outcome_unknown
+        # Set when the review is known to exist and only the read of its comments failed.
+        self.posted = posted
 
 
 class PullRequestReviewGateway(Protocol):
@@ -363,9 +366,21 @@ class _PublishAttemptState:
     expected: PublishContext | None
     moved_ids: tuple[UUID, ...] = ()
     fallback_done: bool = False
-    saw_unknown: bool = False
+    posted: SubmittedReview | None = None
     retries: int = 0
     try_no: int = 0
+
+    def note_side_effect(self, error: PublishError) -> None:
+        """Once a POST may have reached the provider, later tries only look for the review."""
+        if error.outcome_unknown or error.posted is not None:
+            self.submission = replace(self.submission, allow_post=False)
+            self.posted = error.posted or self.posted
+
+    @property
+    def failure_code(self) -> str:
+        if not self.submission.allow_post:
+            return "publication_outcome_unknown"
+        return f"{self.route.error_prefix}_publish_failed"
 
 
 class PublishRunReview:
@@ -556,7 +571,7 @@ class PublishRunReview:
             if isinstance(result, SubmittedReview):
                 return result
             if not await self._handle_publish_error(result, state, pointer):
-                return None
+                return state.posted
 
     async def _try_submit_once(
         self, state: _PublishAttemptState, pointer: ReviewPublishPointer
@@ -594,6 +609,7 @@ class PublishRunReview:
     async def _handle_publish_error(
         self, error: PublishError, state: _PublishAttemptState, pointer: ReviewPublishPointer
     ) -> bool:
+        state.note_side_effect(error)
         if error.kind == "coordinates" and not state.fallback_done:
             state.fallback_done = True
             remaining = state.submission.findings if error.unposted is None else error.unposted
@@ -604,30 +620,23 @@ class PublishRunReview:
                 findings=(),
             )
             return True
-        if error.kind in {"stale_commit", "forbidden"}:
+        if error.kind in {"stale_commit", "forbidden"} and state.submission.allow_post:
             await self._finish_terminal_publish_error(error, state, pointer)
             return False
-        if error.outcome_unknown:
-            state.saw_unknown = True
-            state.submission = replace(state.submission, allow_post=False)
         delay = self._retry_pause(error, state.retries)
         if delay is not None:
             state.retries += 1
             await self._sleep(delay)
             return True
-        error_code = (
-            "publication_outcome_unknown"
-            if state.saw_unknown
-            else f"{state.route.error_prefix}_publish_failed"
-        )
-        await self._finish(
-            pointer.run_id,
-            "failed",
-            error_code,
-            str(error),
-            check_run=state.route.writes_check_run,
-            expected_publication=state.expected,
-        )
+        if state.posted is None:
+            await self._finish(
+                pointer.run_id,
+                "failed",
+                state.failure_code,
+                str(error),
+                check_run=state.route.writes_check_run,
+                expected_publication=state.expected,
+            )
         return False
 
     async def _finish_terminal_publish_error(

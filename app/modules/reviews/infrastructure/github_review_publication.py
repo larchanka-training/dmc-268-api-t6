@@ -220,6 +220,16 @@ class GitHubPullRequestReviewGateway:
                     str(exc),
                 )
                 return SubmittedReview(review_id, ())
+            except PublishError as exc:
+                # The review is on GitHub already: only the read of its comments failed.
+                exc.kind, exc.posted = "retryable", SubmittedReview(review_id, ())
+                raise
+            except httpx.TransportError as exc:
+                raise PublishError(
+                    "retryable",
+                    f"GitHub request failed: {exc}",
+                    posted=SubmittedReview(review_id, ()),
+                ) from exc
         except httpx.TransportError as exc:
             raise PublishError("retryable", f"GitHub request failed: {exc}") from exc
 
@@ -274,7 +284,9 @@ class GitHubPullRequestReviewGateway:
                 "retryable", f"GitHub request failed: {exc}", outcome_unknown=ambiguous
             ) from exc
         if response.is_error:
-            raise _publish_error(response)
+            error = _publish_error(response)
+            error.outcome_unknown = response.status_code >= 500
+            raise error
         return int(response.json()["id"])
 
     async def _find(

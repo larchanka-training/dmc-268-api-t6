@@ -661,3 +661,70 @@ def test_submit_review_with_allow_post_false_refuses_blind_retry() -> None:
     assert exc_info.value.kind == "retryable"
     assert exc_info.value.outcome_unknown is True
     assert posts == 0
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_unknown"),
+    [(502, True), (422, False)],
+    ids=["post-502", "post-422"],
+)
+def test_post_http_status_marks_only_5xx_as_outcome_unknown(
+    status_code: int, expected_unknown: bool
+) -> None:
+    """5xx on POST is ambiguous (outcome_unknown=True); 4xx is an explicit rejection (#732)."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/pulls/7/reviews"):
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and request.url.path.endswith("/pulls/7"):
+            return httpx.Response(200, json={"head": {"sha": _HEAD}})
+        if request.method == "POST" and request.url.path.endswith("/reviews"):
+            return httpx.Response(status_code, json={"message": f"http {status_code}"})
+        raise AssertionError(f"unexpected {request.method} {request.url.path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    with pytest.raises(PublishError) as exc_info:
+        asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    assert exc_info.value.outcome_unknown is expected_unknown
+
+
+@pytest.mark.parametrize("comments_failure", ["timeout", "http_502", "http_403"])
+def test_comment_lookup_failure_after_post_retains_review_receipt(comments_failure: str) -> None:
+    """Once POST returned a review id, failing GET /comments returns posted receipt (#732)."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and path.endswith("/pulls/7"):
+            return httpx.Response(200, json={"head": {"sha": _HEAD}})
+        if request.method == "POST" and path.endswith("/reviews"):
+            return httpx.Response(201, json={"id": 88})
+        if request.method == "GET" and path.endswith("/reviews/88/comments"):
+            if comments_failure == "timeout":
+                raise httpx.ReadTimeout("comments timeout", request=request)
+            status = 502 if comments_failure == "http_502" else 403
+            return httpx.Response(status, json={"message": f"comments {status}"})
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    with pytest.raises(PublishError) as exc_info:
+        asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    assert exc_info.value.kind == "retryable"
+    assert exc_info.value.posted == SubmittedReview(88, ())

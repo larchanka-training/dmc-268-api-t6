@@ -963,3 +963,92 @@ def test_ambiguous_post_timeout_followed_by_found_review_succeeds() -> None:
     assert store.state == "succeeded"
     assert [sub.allow_post for sub in reviews.submissions] == [True, False]
     assert store.completed == [(77, (901,), ())]
+
+
+@pytest.mark.parametrize("status_code", [403, 404])
+def test_forbidden_on_recovery_after_unknown_outcome_keeps_outcome_unknown(
+    status_code: int,
+) -> None:
+    """403/404 on recovery GET after an ambiguous POST keeps publication_outcome_unknown (#732)."""
+    store = Store(context())
+    reviews = Reviews(
+        [
+            PublishError("retryable", "read timeout", outcome_unknown=True),
+            PublishError("forbidden", f"GitHub returned {status_code}", http_status=status_code),
+        ]
+    )
+    run(store, reviews, [])
+
+    assert (store.state, store.error_code) == ("failed", "publication_outcome_unknown")
+    assert [sub.allow_post for sub in reviews.submissions] == [True, False]
+    assert f"{status_code}" in (store.error_message or "")
+
+
+def test_post_502_never_reposts_and_ends_publication_outcome_unknown() -> None:
+    """502 on POST sets allow_post=False even if GET /reviews still returns empty (#732)."""
+    posts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal posts
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and path.endswith("/pulls/7"):
+            return httpx.Response(200, json={"head": {"sha": HEAD}})
+        if request.method == "POST" and path.endswith("/reviews"):
+            posts += 1
+            return httpx.Response(502, json={"message": "Bad Gateway"})
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    store = Store(context())
+    run(store, gateway, [])
+
+    assert posts == 1
+    assert (store.state, store.error_code) == ("failed", "publication_outcome_unknown")
+
+
+@pytest.mark.parametrize(
+    "retry_reviews_mode",
+    ["empty", "timeout", "found_comments_fail"],
+)
+def test_comments_timeout_after_201_succeeds_with_one_post(retry_reviews_mode: str) -> None:
+    """If POST returned 201 and GET /comments fails, Run succeeds with 1 POST and receipt (#732)."""
+    posts = 0
+    marker = f"<!-- ai-review findings_hash={HASH} -->"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal posts
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7"):
+            return httpx.Response(200, json={"head": {"sha": HEAD}})
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            if posts == 0 or retry_reviews_mode == "empty":
+                return httpx.Response(200, json=[])
+            if retry_reviews_mode == "timeout":
+                raise httpx.ReadTimeout("reviews timeout", request=request)
+            return httpx.Response(200, json=[{"id": 55, "body": f"summary\n\n{marker}"}])
+        if request.method == "POST" and path.endswith("/reviews"):
+            posts += 1
+            return httpx.Response(201, json={"id": 55})
+        if request.method == "GET" and path.endswith("/reviews/55/comments"):
+            raise httpx.ReadTimeout("comments timeout", request=request)
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    store = Store(context())
+    run(store, gateway, [])
+
+    assert posts == 1
+    assert store.state == "succeeded"
+    assert store.completed == [(55, (), ())]
