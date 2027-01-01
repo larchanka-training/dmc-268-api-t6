@@ -316,3 +316,140 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
     assert list(failed_resp["file_omissions"].values()) == [
         {"reason": "binary", "class": "excluded"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "patch", "additions", "deletions", "changes", "expect_omitted"),
+    [
+        (
+            "modified",
+            f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}",
+            1,
+            1,
+            2,
+            True,
+        ),
+        (
+            "added",
+            f"@@ -0,0 +1 @@\n+Subproject commit {'2' * 40}",
+            1,
+            0,
+            1,
+            True,
+        ),
+        (
+            "removed",
+            f"@@ -1 +0,0 @@\n-Subproject commit {'1' * 40}",
+            0,
+            1,
+            1,
+            True,
+        ),
+        (
+            "modified",
+            (
+                "diff --git a/vendor/lib b/vendor/lib\n"
+                "index 1111111..2222222 160000\n"
+                "--- a/vendor/lib\n+++ b/vendor/lib\n"
+                f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}"
+            ),
+            1,
+            1,
+            2,
+            True,
+        ),
+        (
+            "added",
+            ("diff --git a/vendor/lib b/vendor/lib\nnew file mode 160000\nindex 0000000..2222222"),
+            0,
+            0,
+            0,
+            True,
+        ),
+        (
+            "modified",
+            (
+                "diff --git a/notes.txt b/notes.txt\n"
+                "index 1111111..2222222 100644\n"
+                "--- a/notes.txt\n+++ b/notes.txt\n"
+                f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}"
+            ),
+            1,
+            1,
+            2,
+            False,
+        ),
+    ],
+    ids=[
+        "github-modified-submodule",
+        "github-added-submodule",
+        "github-removed-submodule",
+        "git-header-160000-modified",
+        "git-header-160000-no-hunk",
+        "regular-file-100644-not-submodule",
+    ],
+)
+def test_submodule_gitlink_classifies_as_unsupported_change_and_not_reviewed(
+    status: str,
+    patch: str,
+    additions: int,
+    deletions: int,
+    changes: int,
+    expect_omitted: bool,
+) -> None:
+    """Gitlink/submodule updates become unsupported_change/technical and leave reviewed_files=0."""
+    hunk_start = patch.find("\n@@ ")
+    review_patch = (
+        None
+        if patch.startswith("diff --git ") and hunk_start < 0
+        else (patch[hunk_start + 1 :] if hunk_start >= 0 else patch)
+    )
+    snap = DiffSnapshot(
+        "vendor/lib",
+        patch,
+        "2" * 40 if status != "removed" else None,
+        status,  # type: ignore[arg-type]
+        None,
+        additions,
+        deletions,
+        changes,
+        review_patch=review_patch,
+    )
+    diff_map = _diff_map([snap])
+    classification = classify_run_diff([snap], diff_map, run_id=str(RUN_ID))
+    coverage = project_run_coverage([snap], diff_map)
+
+    if expect_omitted:
+        assert list(classification.to_wire().values()) == [
+            {"reason": "unsupported_change", "class": "technical"}
+        ]
+        assert coverage.reviewed_files == 0
+        assert [item.reason for item in coverage.reasons] == ["unsupported_change"]
+    else:
+        assert classification.to_wire() == {}
+        assert coverage.reviewed_files == 1
+
+
+def test_combined_diff_header_classifies_as_unsupported_patch() -> None:
+    """A combined-diff ``@@@`` patch classifies as unsupported_patch/incomplete (#236)."""
+    patch = "@@@ -1,1 -1,1 +1,1 @@@\n -a\n +b"
+    snap = DiffSnapshot(
+        "merge.py",
+        _stored("merge.py", patch),
+        "5" * 40,
+        "modified",
+        None,
+        1,
+        1,
+        2,
+        review_patch=patch,
+    )
+    diff_map = _diff_map([snap])
+    classification = classify_run_diff([snap], diff_map, run_id=str(RUN_ID))
+    coverage = project_run_coverage([snap], diff_map)
+
+    assert list(classification.to_wire().values()) == [
+        {"reason": "unsupported_patch", "class": "incomplete"}
+    ]
+    assert coverage.reviewed_files == 0
+    assert [item.reason for item in coverage.reasons] == ["patch_unsupported"]

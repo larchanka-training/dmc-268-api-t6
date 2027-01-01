@@ -9,6 +9,7 @@ read this projection instead of re-interpreting raw flags independently.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from enum import StrEnum
@@ -142,6 +143,8 @@ def snapshot_vcs_file(snapshot: DiffSnapshot) -> VcsFile:
     patch = snapshot.patch
     if patch is not None and patch.startswith("diff --git "):
         hunk_start = patch.find("\n@@ ")
+        if hunk_start < 0:
+            hunk_start = patch.find("\n@@@ ")
         patch = None if hunk_start < 0 else patch[hunk_start + 1 :]
     return VcsFile(
         snapshot.filename,
@@ -169,6 +172,44 @@ def empty_addition_candidate(snapshot: DiffSnapshot) -> bool:
     )
     patch = None if snapshot.patch == empty_wrapper else snapshot.patch
     return is_empty_addition_candidate(replace(snapshot_vcs_file(snapshot), patch=patch))
+
+
+_SUBMODULE_OID = r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})"
+_GITLINK_HEADER_RE = re.compile(
+    r"(?m)^(?:new file mode 160000|deleted file mode 160000|old mode 160000|new mode 160000"
+    r"|index [0-9a-fA-F]+\.\.[0-9a-fA-F]+ 160000)$"
+)
+_SUBPROJECT_MODIFIED_RE = re.compile(
+    rf"^@@ -1(?:,1)? \+1(?:,1)? @@\n-Subproject commit {_SUBMODULE_OID}"
+    rf"\n\+Subproject commit {_SUBMODULE_OID}$"
+)
+_SUBPROJECT_ADDED_RE = re.compile(rf"^@@ -0,0 \+1(?:,1)? @@\n\+Subproject commit {_SUBMODULE_OID}$")
+_SUBPROJECT_REMOVED_RE = re.compile(
+    rf"^@@ -1(?:,1)? \+0,0 @@\n-Subproject commit {_SUBMODULE_OID}$"
+)
+
+
+def _matches_subproject_hunk(snapshot: DiffSnapshot, hunk: str) -> bool:
+    counts = (snapshot.additions, snapshot.deletions, snapshot.changes)
+    if snapshot.status == "added":
+        return counts == (1, 0, 1) and _SUBPROJECT_ADDED_RE.match(hunk) is not None
+    if snapshot.status == "removed":
+        return counts == (0, 1, 1) and _SUBPROJECT_REMOVED_RE.match(hunk) is not None
+    return counts == (1, 1, 2) and _SUBPROJECT_MODIFIED_RE.match(hunk) is not None
+
+
+def proven_submodule_change(snapshot: DiffSnapshot) -> bool:
+    """Recognize gitlink/submodule updates across raw git headers and GitHub patches (#236)."""
+    if snapshot.patch is None or snapshot.unknown_line_counts:
+        return False
+    patch = snapshot.patch.replace("\r\n", "\n").rstrip("\n")
+    if patch.startswith("diff --git "):
+        hunk_start = patch.find("\n@@ ")
+        header = patch if hunk_start < 0 else patch[:hunk_start]
+        if _GITLINK_HEADER_RE.search(header) is None:
+            return False
+        return hunk_start < 0 or _matches_subproject_hunk(snapshot, patch[hunk_start + 1 :])
+    return _matches_subproject_hunk(snapshot, patch)
 
 
 def proven_metadata_only(snapshot: DiffSnapshot) -> bool:
@@ -225,7 +266,7 @@ def _non_excluded_omission(
             if snapshot.omission_reason == "missing_patch"
             else FileOmissionReason.SUMMARY_ONLY
         )
-    elif proven_metadata_only(snapshot):
+    elif proven_metadata_only(snapshot) or proven_submodule_change(snapshot):
         reason = FileOmissionReason.UNSUPPORTED_CHANGE
     elif (patch_reason := _PATCH_STATE_REASONS.get(file.patch_state)) is not None:
         reason = patch_reason
