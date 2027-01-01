@@ -224,3 +224,38 @@ def test_worker_process_skips_a_run_outside_the_branch_filter(selection_env: Env
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.integration
+def test_rule_not_matched_head_stays_skipped_after_retarget_and_rerun_checks_new_branch(
+    selection_env: Env,
+) -> None:
+    """After retarget, a skipped webhook head is not re-enqueued; rerun checks new target (#237)."""
+
+    async def exercise() -> None:
+        engine = selection_env.engine()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        rule = SqlAlchemyBranchSelectionRule(factory)
+        try:
+            # 1. Webhook Run targeting feature/x is skipped with rule_not_matched.
+            await _prepare(factory, branch_filter=_FILTER, base_ref="feature/x")
+            async with factory.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE runs SET state='skipped', error_code='rule_not_matched' "
+                        "WHERE id=:run"
+                    ),
+                    {"run": RUN_ATTEMPTED},
+                )
+            # 2. PR retargets to main; the skipped webhook Run remains skipped with old base_ref.
+            async with factory.begin() as session:
+                await session.execute(text("UPDATE code_changes SET target_branch='main'"))
+            assert await _run_row(factory) == ("skipped", 0, "rule_not_matched")
+            assert await rule.matches(RUN_ATTEMPTED) is False
+            # 3. Manual rerun binds the new target_branch ('main') and passes the branch filter.
+            await _prepare(factory, trigger="rerun", branch_filter=_FILTER, base_ref="main")
+            assert await rule.matches(RUN_ATTEMPTED) is True
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

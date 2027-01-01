@@ -570,7 +570,9 @@ class SqlAlchemyRunRepository:
                 repository_external_id=row[9],
                 repository_uuid=row[10],
             ),
-            base_ref=row[11] if row[7] == VcsProviderName.BITBUCKET else None,
+            base_ref=row[11]
+            if row[7] in {VcsProviderName.BITBUCKET, VcsProviderName.GITLAB}
+            else None,
         )
 
     async def get_run_conventions_input(self, run_id: UUID) -> RunConventionsInput | None:

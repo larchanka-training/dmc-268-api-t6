@@ -483,7 +483,11 @@ class HttpBitbucketVcsProvider:
             self._pinned_target_branch is not None
             and current.target_branch != self._pinned_target_branch
         ):
-            raise RunCancelled("superseded")
+            raise RunFailure(
+                "pr_base_changed",
+                f"PR target branch changed from {self._pinned_target_branch} "
+                f"to {current.target_branch}",
+            )
         if current.source_uuid != self._http.target.repository_uuid:
             self._http.allow_source_repository(current.source_uuid)
         await self._verify_source(current, checkpoint)

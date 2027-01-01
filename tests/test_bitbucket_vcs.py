@@ -271,10 +271,11 @@ def test_retarget_before_initial_fetch_cancels_pinned_run() -> None:
                 pinned_base_sha=BASE,
                 pinned_target_branch="main",
             )
-            with pytest.raises(RunCancelled, match="superseded"):
+            with pytest.raises(RunFailure) as exc_info:
                 await FetchVcsReviewInput(vcs, checkpoint=checkpoint).execute(
                     _locator(), HEAD, BASE
                 )
+            assert exc_info.value.error_code == "pr_base_changed"
 
     asyncio.run(scenario())
     assert requests == [f"{PREFIX}/pullrequests/7"]
