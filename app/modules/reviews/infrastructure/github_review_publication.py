@@ -165,6 +165,8 @@ def _matches_submission(
         and marker in (item.get("body") or "")
     )
 
+_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 
 class GitHubPullRequestReviewGateway:
     def __init__(
@@ -194,6 +196,12 @@ class GitHubPullRequestReviewGateway:
             # compared after the create. Body/coordinate matching only restores
             # placement for a review found by marker (_find).
             if review_id is None:
+                if not submission.allow_post:
+                    raise PublishError(
+                        "retryable",
+                        "Previous POST outcome is unknown; refusing blind retry",
+                        outcome_unknown=True,
+                    )
                 fresh = True
                 await self._ensure_current_head(prefix, headers, submission.commit_sha, checkpoint)
                 review_id = await self._post(prefix, headers, submission, checkpoint)
@@ -239,26 +247,32 @@ class GitHubPullRequestReviewGateway:
         checkpoint: RunProviderCheckpoint,
     ) -> int:
         await checkpoint()
-        response = await self._client.post(
-            f"{prefix}/reviews",
-            json={
-                "commit_id": submission.commit_sha,
-                "event": submission.event,
-                "body": f"{submission.body}\n\n{_marker(submission.findings_hash)}",
-                "comments": [
-                    {
-                        "path": item.path,
-                        "line": item.line,
-                        "side": "RIGHT",
-                        **({"start_line": item.start_line} if item.start_line else {}),
-                        "body": _comment_body(item),
-                    }
-                    for item in submission.findings
-                ],
-            },
-            headers=headers,
-            timeout=_REQUEST_TIMEOUT,
-        )
+        try:
+            response = await self._client.post(
+                f"{prefix}/reviews",
+                json={
+                    "commit_id": submission.commit_sha,
+                    "event": submission.event,
+                    "body": f"{submission.body}\n\n{_marker(submission.findings_hash)}",
+                    "comments": [
+                        {
+                            "path": item.path,
+                            "line": item.line,
+                            "side": "RIGHT",
+                            **({"start_line": item.start_line} if item.start_line else {}),
+                            "body": _comment_body(item),
+                        }
+                        for item in submission.findings
+                    ],
+                },
+                headers=headers,
+                timeout=_REQUEST_TIMEOUT,
+            )
+        except httpx.TransportError as exc:
+            ambiguous = not isinstance(exc, _PRE_SEND_ERRORS)
+            raise PublishError(
+                "retryable", f"GitHub request failed: {exc}", outcome_unknown=ambiguous
+            ) from exc
         if response.is_error:
             raise _publish_error(response)
         return int(response.json()["id"])

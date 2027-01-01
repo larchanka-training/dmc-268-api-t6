@@ -161,6 +161,7 @@ class ReviewSubmission:
     body: str
     findings: tuple[PublishedFinding, ...]
     findings_hash: str
+    allow_post: bool = True
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,7 @@ class PublishError(Exception):
         http_status: int | None = None,
         retry_after: timedelta | None = None,
         unposted: tuple[PublishedFinding, ...] | None = None,
+        outcome_unknown: bool = False,
     ) -> None:
         super().__init__(message)
         self.kind = kind
@@ -189,6 +191,7 @@ class PublishError(Exception):
         self.retry_after = retry_after
         # None means the gateway posted nothing, so the whole inline set moves into the body.
         self.unposted = unposted
+        self.outcome_unknown = outcome_unknown
 
 
 class PullRequestReviewGateway(Protocol):
@@ -525,6 +528,7 @@ class PublishRunReview:
         )
         moved_to_body_finding_ids: tuple[UUID, ...] = ()
         coordinate_fallback_done = False
+        saw_unknown_outcome = False
         retries = 0
         try_no = 0
         while True:
@@ -584,6 +588,9 @@ class PublishRunReview:
                     expected_publication=expected,
                 )
                 return
+            if error.outcome_unknown:
+                saw_unknown_outcome = True
+                submission = replace(submission, allow_post=False)
             if error.kind == "retryable" and retries < len(PUBLISH_RETRY_PAUSES):
                 pause = PUBLISH_RETRY_PAUSES[retries]
                 if error.retry_after is not None and error.retry_after <= MAX_RETRY_AFTER:
@@ -591,10 +598,15 @@ class PublishRunReview:
                 retries += 1
                 await self._sleep(pause.total_seconds())
                 continue
+            error_code = (
+                "publication_outcome_unknown"
+                if saw_unknown_outcome
+                else f"{route.error_prefix}_publish_failed"
+            )
             await self._finish(
                 pointer.run_id,
                 "failed",
-                f"{route.error_prefix}_publish_failed",
+                error_code,
                 str(error),
                 check_run=route.writes_check_run,
                 expected_publication=expected,

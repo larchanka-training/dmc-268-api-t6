@@ -131,6 +131,7 @@ KNOWN_ERROR_CODES = (
         "bitbucket_response_budget_exceeded",
         "bitbucket_engine_unsupported",
         "github_publish_failed",
+        "publication_outcome_unknown",
         "pr_base_changed",
         "pr_diff_too_large",
         "too_many_files",

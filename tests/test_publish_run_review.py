@@ -926,3 +926,40 @@ def test_moved_to_body_finding_ids_preserves_deterministic_submission_order() ->
     )
 
     assert result == (ids[0], ids[2], ids[3])
+
+
+def test_ambiguous_post_timeout_blocks_blind_repost_and_ends_outcome_unknown() -> None:
+    """After outcome_unknown=True, retries set allow_post=False and fail outcome_unknown."""
+    store = Store(context())
+    reviews = Reviews(
+        [
+            PublishError("retryable", "read timeout", outcome_unknown=True),
+            PublishError("retryable", "get reviews timeout"),
+            PublishError("retryable", "get reviews timeout"),
+            PublishError("retryable", "get reviews timeout"),
+        ]
+    )
+    sleeps: list[float] = []
+    trace, check_runs = run(store, reviews, sleeps)
+
+    assert (store.state, store.error_code) == ("failed", "publication_outcome_unknown")
+    assert [sub.allow_post for sub in reviews.submissions] == [True, False, False, False]
+    assert sleeps == [2.0, 8.0, 30.0]
+    assert len(trace.records) == 4
+    assert check_runs.views[-1].conclusion == "neutral"
+
+
+def test_ambiguous_post_timeout_followed_by_found_review_succeeds() -> None:
+    """If recovery GET finds the review after an ambiguous POST timeout, publication succeeds."""
+    store = Store(context())
+    reviews = Reviews(
+        [
+            PublishError("retryable", "read timeout", outcome_unknown=True),
+            SubmittedReview(77, (901,), posted_inline_finding_ids=frozenset({FINDING_ID})),
+        ]
+    )
+    run(store, reviews, [])
+
+    assert store.state == "succeeded"
+    assert [sub.allow_post for sub in reviews.submissions] == [True, False]
+    assert store.completed == [(77, (901,), ())]
