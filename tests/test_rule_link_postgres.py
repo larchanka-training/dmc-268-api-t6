@@ -191,7 +191,15 @@ def test_a_redelivered_review_keeps_its_findings_inline_with_their_comments(
                 )
             if request.method == "GET" and path.endswith("/pulls/3/reviews"):
                 return httpx.Response(
-                    200, json=[{"id": 55, "body": f"<!-- ai-review findings_hash={marker} -->"}]
+                    200,
+                    json=[
+                        {
+                            "id": 55,
+                            "commit_id": HEAD,
+                            "user": {"login": "reviewer[bot]", "type": "Bot"},
+                            "body": f"<!-- ai-review findings_hash={marker} -->",
+                        }
+                    ],
                 )
             if request.method == "GET" and path.endswith("/reviews/55/comments"):
                 return httpx.Response(200, json=comments)

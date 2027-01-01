@@ -129,7 +129,7 @@ def _list_under(block: str, key: str) -> list[str]:
         (
             "worker",
             "app.worker",
-            ["app.env", "gitlab.env", "worker.env", "bitbucket.env"],
+            ["app.env", "gitlab.env", "worker.env", "webhook-worker.env", "bitbucket.env"],
             ["bootstrap", "postgres", "rabbitmq"],
         ),
         # The projection creates Runs and publishes them to the review queue (#52).

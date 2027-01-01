@@ -79,12 +79,13 @@ services:
     # batch of parsed files (<= 12.5 MiB); the parser subprocess may map 128 MiB over its
     # start size (RLIMIT_AS). Measured locally: an idle worker ~110 MiB.
     # app.env: GitHub App credentials; gitlab.env: GitLab keyring and origins;
-    # worker.env: LLM gateway and portal links; bitbucket.env: Bitbucket keyring
-    # (docs/SECRETS.md).
+    # worker.env: LLM gateway and portal links; webhook-worker.env: GITHUB_APP_BOT_LOGIN;
+    # bitbucket.env: Bitbucket keyring (docs/SECRETS.md).
     env_file:
       - app.env
       - gitlab.env
       - worker.env
+      - webhook-worker.env
       - bitbucket.env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-app}

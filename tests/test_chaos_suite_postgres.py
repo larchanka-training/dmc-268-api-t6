@@ -782,10 +782,6 @@ def test_chaos_publish_post_send_timeout_finds_own_review_without_duplicate_post
     assert review_count == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#731: _find reads only page 1 (per_page=100) and misses review on page 2",
-)
 def test_chaos_publish_timeout_with_over_100_reviews_paginates_without_duplicate(
     stack: Stack, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -971,10 +967,6 @@ def test_chaos_publish_ambiguous_timeout_exhaustion_reports_publication_outcome_
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#731: _find matches only marker without checking commit_id or bot author",
-)
 @pytest.mark.parametrize("kind", ["previous_head", "foreign_author"])
 def test_chaos_publish_ignores_stale_head_or_foreign_review_with_same_marker(
     stack: Stack, kind: str

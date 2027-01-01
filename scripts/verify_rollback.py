@@ -489,7 +489,7 @@ class LiveVerifier:
                 set(base_keys)
                 | common
                 | app_keys
-                | {"WORKER_HEARTBEAT_FILE", "LLM_API_KEYS", "REDIS_URL"}
+                | {"WORKER_HEARTBEAT_FILE", "LLM_API_KEYS", "GITHUB_APP_BOT_LOGIN", "REDIS_URL"}
             ),
             "webhook-worker": sorted(
                 set(base_keys)

@@ -573,6 +573,7 @@ class WorkerSettings:
     github_api_url: str
     portal_url: str | None
     api_public_url: str | None
+    github_bot_login: str | None = None
     heartbeat_file: Path | None = None
     llm: LlmSettings | None = None
     redis_url: str | None = None
@@ -613,6 +614,7 @@ class WorkerSettings:
             worker_id=env.get("WORKER_ID") or f"{socket.gethostname()}:{os.getpid()}",
             github_app_id=env.get("GITHUB_APP_ID") or None,
             github_private_key=env.get("GITHUB_APP_PRIVATE_KEY") or None,
+            github_bot_login=env.get("GITHUB_APP_BOT_LOGIN") or None,
             github_api_url=env.get("GITHUB_API_URL", "https://api.github.com"),
             portal_url=portal_url,
             api_public_url=_validated_http_base_url(env.get("API_PUBLIC_URL"), "API_PUBLIC_URL"),
@@ -794,6 +796,15 @@ class _LazyPolicySource:
         return await (await self._bound()).read_blob(oid)
 
 
+def review_gateway(
+    settings: WorkerSettings, client: httpx.AsyncClient, tokens: InstallationTokenProvider
+) -> GitHubPullRequestReviewGateway:
+    """Build the GitHub review publication gateway bound to the configured bot login."""
+    return GitHubPullRequestReviewGateway(
+        client=client, token_provider=tokens, bot_login=settings.github_bot_login
+    )
+
+
 def github_adapters(
     settings: WorkerSettings,
     client: httpx.AsyncClient | None,
@@ -839,7 +850,7 @@ def github_adapters(
             conventions_from_base=True,
         ),
         check_runs=GitHubCheckRunGateway(client=client, token_provider=tokens),
-        reviews=GitHubPullRequestReviewGateway(client=client, token_provider=tokens),
+        reviews=review_gateway(settings, client, tokens),
         pull_bodies=GitHubPullRequestBody(client=client, token_provider=tokens),
         eligibility=DetermineCiEligibility(
             candidates=SqlAlchemyEligibilityCandidateStore(session_factory),

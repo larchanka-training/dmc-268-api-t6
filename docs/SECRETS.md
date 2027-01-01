@@ -60,7 +60,7 @@ Repository variable `LLM_EUR_TO_USD_RATE` удалена 06.10 после про
 | `gitlab.env` | `GITLAB_CREDENTIAL_KEYS`, `GITLAB_ACTIVE_KEY_ID`, `GITLAB_ALLOWED_ORIGINS`, optional `GITLAB_PRIVATE_ORIGINS` | `api`, `worker`, `webhook-worker`, profile-only `gitlab-admin` и `credential-key-rotation` |
 | `app.env` | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | `worker`, `webhook-worker` |
 | `worker.env` | `LLM_API_KEYS`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_VERIFIER_MODEL`, `LLM_VERIFIER_FALLBACK_MODEL`, `PORTAL_URL`, `API_PUBLIC_URL` (опциональные ключи — только при непустом значении) | `worker` |
-| `webhook-worker.env` | `GITHUB_APP_BOT_LOGIN` | `webhook-worker` |
+| `webhook-worker.env` | `GITHUB_APP_BOT_LOGIN` | `worker`, `webhook-worker` |
 | `bitbucket.env` | `BITBUCKET_CREDENTIAL_KEYS`, `BITBUCKET_ACTIVE_KEY_ID` | `api`, `worker`, `webhook-worker`, profile-only `credential-key-rotation` |
 
 | Secret | Тип значения | Переменная в контейнере | Контейнеры | Зачем |
@@ -115,7 +115,7 @@ rm jwt.pem jwt.pub
 | `POSTGRES_USER` | нет | иначе `app` |
 | `POSTGRES_DB` | нет | иначе `app` |
 | `WORKER_REPLICAS` | нет | целое `1`..`5`, иначе `1`: число реплик `worker`. Действует со следующего выката; другое значение останавливает выкат до изменений на хосте. Для prod задаётся отдельно в Environment `production` (§1, «Environment `production`»); на уровне repository и organization не задавать |
-| `GH_APP_BOT_LOGIN` | обязателен для GitHub replay; частичный App config закрывает startup | `dmc268-t6-reviewer[bot]` — логин бота App. В контейнере `GITHUB_APP_BOT_LOGIN`, только у `webhook-worker` (`app/webhook_worker.py`). Префикс `GH_`, потому что GitHub не принимает `GITHUB_` и у variables; берётся из `vars.`, а не из `secrets.` |
+| `GH_APP_BOT_LOGIN` | обязателен для GitHub replay; частичный App config закрывает startup | `dmc268-t6-reviewer[bot]` — логин бота App. В контейнере `GITHUB_APP_BOT_LOGIN`, у `webhook-worker` (`app/webhook_worker.py`) и `worker` (`app/worker.py`, для точной сверки автора ревью при повторе публикации, `#731`). Префикс `GH_`, потому что GitHub не принимает `GITHUB_` и у variables; берётся из `vars.`, а не из `secrets.` |
 | `PORTAL_URL` | для ссылки на Run в staging check-run | `https://staging-ui.dmc268-t6.axyi.ru` — публичный UI-origin. Читается из `vars.PORTAL_URL`, записывается только в `worker.env` → review-worker (`worker`); в `api` и `webhook-worker` не передаётся; [проверка и восстановление](#portal_url) |
 | `API_PUBLIC_URL` | нет | Публичный origin API для картинки бейджа в описании PR (#455). Только `worker.env`. Пустое или отсутствующее значение пропускает запись описания; непустое проверяется как `PORTAL_URL` и при ошибке останавливает review-worker. См. [API_PUBLIC_URL](#api_public_url) |
 | `BITBUCKET_ACTIVE_KEY_ID` | для Bitbucket Cloud | ID ключа в `BITBUCKET_CREDENTIAL_KEYS`, записывается в `bitbucket.env` трёх процессов; без него новые ciphertext не создаются |
@@ -723,7 +723,7 @@ Prod-выкат (`deploy-prod.yml`, job `deploy-prod`) идёт в Environment `
 | Имя | Тип | Контейнеры | Обязателен |
 |---|---|---|---|
 | `GH_APP_ID`, `GH_APP_PRIVATE_KEY` | secret | `worker`, `webhook-worker` | да; вместе с `GH_APP_BOT_LOGIN` — всё или ничего: частичный набор останавливает `webhook-worker` при старте |
-| `GH_APP_BOT_LOGIN` | variable, `<slug>[bot]` | `webhook-worker` | да |
+| `GH_APP_BOT_LOGIN` | variable, `<slug>[bot]` | `worker`, `webhook-worker` | да |
 | `GH_WEBHOOK_SECRET` | secret | `api` | да |
 | `GH_CLIENT_ID`, `GH_CLIENT_SECRET` | secret | `api` | да |
 | `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY` | secret, новая пара | `api` | да |
@@ -885,7 +885,7 @@ flowchart LR
   script --> envfile["<APP_DIR>/.env\nchmod 600"]
   script --> appenv["<APP_DIR>/api.env, app.env,\nworker.env, webhook-worker.env, gitlab.env, bitbucket.env\nchmod 600"]
   envfile --> compose["docker compose --env-file"]
-  appenv --> compose2["env_file: api.env → api,\napp.env → worker, webhook-worker,\nworker.env → worker,\nwebhook-worker.env → webhook-worker,\ngitlab.env → api, workers + operator profile,\nbitbucket.env → api, worker, webhook-worker"]
+  appenv --> compose2["env_file: api.env → api,\napp.env → worker, webhook-worker,\nworker.env → worker,\nwebhook-worker.env → worker, webhook-worker,\ngitlab.env → api, workers + operator profile,\nbitbucket.env → api, worker, webhook-worker"]
   script --> logout["docker logout ghcr.io"]
 ```
 
@@ -963,7 +963,7 @@ ASCII-имена по `[A-Za-z_][A-Za-z0-9_]*` и печатает отсорт�
 
 ```text
 api environment keys: ["AUTH_JWT_AUDIENCE", "AUTH_JWT_ISSUER", "AUTH_JWT_PRIVATE_KEY", "AUTH_JWT_PUBLIC_KEY", "DATABASE_URL", "GITHUB_CLIENT_SECRET", "GITHUB_WEBHOOK_SECRET", "GPG_KEY", "HOME", "HOSTNAME", "LC_CTYPE", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_RESOURCE_ATTRIBUTES", "PATH", "POSTGRES_DB", "POSTGRES_HOST", "POSTGRES_PASSWORD", "POSTGRES_PORT", "POSTGRES_USER", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTHON_SHA256", "PYTHON_VERSION", "RABBITMQ_URL", "REDIS_URL", "UV_COMPILE_BYTECODE", "UV_LINK_MODE"]
-worker environment keys: ["DATABASE_URL", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GPG_KEY", "HOME", "HOSTNAME", "LC_CTYPE", "LLM_API_KEYS", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_RESOURCE_ATTRIBUTES", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTHON_SHA256", "PYTHON_VERSION", "RABBITMQ_URL", "REDIS_URL", "UV_COMPILE_BYTECODE", "UV_LINK_MODE", "WORKER_HEARTBEAT_FILE"]
+worker environment keys: ["DATABASE_URL", "GITHUB_APP_BOT_LOGIN", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GPG_KEY", "HOME", "HOSTNAME", "LC_CTYPE", "LLM_API_KEYS", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_RESOURCE_ATTRIBUTES", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTHON_SHA256", "PYTHON_VERSION", "RABBITMQ_URL", "REDIS_URL", "UV_COMPILE_BYTECODE", "UV_LINK_MODE", "WORKER_HEARTBEAT_FILE"]
 webhook-worker environment keys: ["DATABASE_URL", "GITHUB_APP_BOT_LOGIN", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GPG_KEY", "HOME", "HOSTNAME", "LC_CTYPE", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_RESOURCE_ATTRIBUTES", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTHON_SHA256", "PYTHON_VERSION", "RABBITMQ_URL", "REDIS_URL", "UV_COMPILE_BYTECODE", "UV_LINK_MODE", "WORKER_HEARTBEAT_FILE"]
 ```
 
