@@ -291,8 +291,8 @@ class GitHubPullRequestReviewGateway:
                 ):
                     return int(item["id"])
             if not items or not has_next_relation(response.headers.get("Link")):
-                break
-        return None
+                return None
+        raise PublishError("retryable", f"reviews list is longer than {_MAX_REVIEW_PAGES} pages")
 
     async def _with_comments(
         self,

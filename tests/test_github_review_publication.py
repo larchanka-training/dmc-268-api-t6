@@ -491,3 +491,96 @@ def test_find_enforces_author_identity(
     else:
         assert result.review_id == 100
         assert posts == 1
+
+
+def test_find_stops_with_retryable_error_when_reviews_exceed_page_limit() -> None:
+    """Incomplete pagination (>50 pages) raises retryable PublishError with 0 POSTs (#731)."""
+    gets = 0
+    posts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal gets, posts
+        if request.method == "GET" and request.url.path.endswith("/pulls/7/reviews"):
+            gets += 1
+            next_page = gets + 1
+            return httpx.Response(
+                200,
+                json=[{"id": gets, "commit_id": "1" * 40, "user": {"login": "other"}, "body": ""}],
+                headers={
+                    "Link": (
+                        f"<https://api.github.test/repos/octo/repo/pulls/7/reviews?page={next_page}>"
+                        '; rel="next"'
+                    )
+                },
+            )
+        if request.method == "POST":
+            posts += 1
+        raise AssertionError(f"unexpected {request.method} {request.url.path}")
+
+    gateway = GitHubPullRequestReviewGateway(
+        client=httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        token_provider=_Tokens(),
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    with pytest.raises(PublishError) as exc_info:
+        asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    assert exc_info.value.kind == "retryable"
+    assert gets == 50
+    assert posts == 0
+
+
+def test_worker_settings_passes_github_app_bot_login_to_review_gateway() -> None:
+    """GITHUB_APP_BOT_LOGIN from worker env reaches review_gateway and rejects other bots (#731)."""
+    from app.worker import WorkerSettings, review_gateway
+
+    settings = WorkerSettings.from_environment(
+        {
+            "DATABASE_URL": "postgresql+psycopg://app:app@localhost:5432/app",
+            "RABBITMQ_URL": "amqp://app:app@localhost:5672/",
+            "GITHUB_APP_BOT_LOGIN": "dmc268-t6-reviewer[bot]",
+        }
+    )
+    marker = f"<!-- ai-review findings_hash={_HASH} -->"
+    posts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal posts
+        path = request.url.path
+        if request.method == "GET" and path.endswith("/pulls/7/reviews"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 42,
+                        "commit_id": _HEAD,
+                        "user": {"login": "ai-codereviewer-bot[bot]", "type": "Bot"},
+                        "body": marker,
+                    }
+                ],
+            )
+        if request.method == "GET" and path.endswith("/pulls/7"):
+            return httpx.Response(200, json={"head": {"sha": _HEAD}})
+        if request.method == "POST" and path.endswith("/reviews"):
+            posts += 1
+            return httpx.Response(201, json={"id": 43})
+        if request.method == "GET" and path.endswith("/reviews/43/comments"):
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    gateway = review_gateway(
+        settings,
+        httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ),
+        _Tokens(),
+    )
+    submission = ReviewSubmission(17, "octo/repo", 7, _HEAD, "COMMENT", "summary body", (), _HASH)
+
+    result = asyncio.run(gateway.submit_review(submission, checkpoint=provider_checkpoint))
+
+    assert result.review_id == 43
+    assert posts == 1

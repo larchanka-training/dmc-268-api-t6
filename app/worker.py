@@ -796,6 +796,15 @@ class _LazyPolicySource:
         return await (await self._bound()).read_blob(oid)
 
 
+def review_gateway(
+    settings: WorkerSettings, client: httpx.AsyncClient, tokens: InstallationTokenProvider
+) -> GitHubPullRequestReviewGateway:
+    """Build the GitHub review publication gateway bound to the configured bot login."""
+    return GitHubPullRequestReviewGateway(
+        client=client, token_provider=tokens, bot_login=settings.github_bot_login
+    )
+
+
 def github_adapters(
     settings: WorkerSettings,
     client: httpx.AsyncClient | None,
@@ -841,9 +850,7 @@ def github_adapters(
             conventions_from_base=True,
         ),
         check_runs=GitHubCheckRunGateway(client=client, token_provider=tokens),
-        reviews=GitHubPullRequestReviewGateway(
-            client=client, token_provider=tokens, bot_login=settings.github_bot_login
-        ),
+        reviews=review_gateway(settings, client, tokens),
         pull_bodies=GitHubPullRequestBody(client=client, token_provider=tokens),
         eligibility=DetermineCiEligibility(
             candidates=SqlAlchemyEligibilityCandidateStore(session_factory),
