@@ -656,6 +656,7 @@ _LIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _TICKS_RE = re.compile(r"(?<!\\)\\*(`+)")
+_LEADING_SLASH_RE = re.compile(r"^([ \t]*)/")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
 
@@ -670,6 +671,7 @@ def _neutralize(text: str) -> str:
 
 def _neutralize_line(line: str) -> str:
     """Keep the code spans of one line; escape a backtick run that opens none."""
+    line = _LEADING_SLASH_RE.sub(rf"\1{_ZERO_WIDTH_SPACE}/", line)
     out: list[str] = []
     pos = 0
     while run := _TICKS_RE.search(line, pos):

@@ -692,6 +692,52 @@ def test_list_item_paths_neutralize_the_finding_body(path: str, body: str) -> No
     assert "<img" not in html
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "/approve.",
+        "Intro\n\n/approve.",
+        "First line\n/title Hijacked title\nLast line.",
+        "  /close.",
+    ],
+    ids=["first-line", "after-blank-line", "mid-paragraph", "leading-spaces"],
+)
+@pytest.mark.parametrize(
+    "path",
+    ["gitlab_inline", "summary_problem", "summary_done_well", "body_only", "fallback_422"],
+)
+def test_gitlab_quick_actions_neutralized_outside_code(path: str, payload: str) -> None:
+    """No non-code line sent to GitLab may start with '/' (quick actions, #735)."""
+    if path == "gitlab_inline":
+        rendered = gitlab_comment_body("Check", payload, None, start_line=None, line=1)
+    elif path == "summary_problem":
+        rendered = render_review_body(
+            ReviewSummary(problem=payload, done_well="Clean.", effort="small")
+        )
+    elif path == "summary_done_well":
+        rendered = render_review_body(
+            ReviewSummary(problem="Issue.", done_well=payload, effort="small")
+        )
+    elif path == "body_only":
+        finding = ReviewFindingV2.model_validate(_finding_payload(title="Check", body=payload))
+        item = ProcessedFinding(finding=finding, position=0, bucket="body_only")
+        rendered = _render_body_only_finding(item, frozenset())
+    else:
+        rendered = move_inline_to_body("Body", (_published_finding(title="Check", body=payload),))
+
+    for line in rendered.splitlines():
+        assert not line.lstrip(" \t").startswith("/"), f"raw quick action line: {line!r}"
+    assert f"{_ZWSP}/" in rendered
+
+
+def test_gitlab_quick_actions_preserved_inside_code() -> None:
+    """Slash lines inside fenced code blocks and inline code stay unchanged (#735)."""
+    sample = "Use `/approve` carefully.\n\n```text\n/title Keep me\n```"
+    sanitized = sanitize_model_markdown(sample)
+    assert "`/approve`" in sanitized
+    assert "```text\n/title Keep me\n```" in sanitized
+
+
 def test_suggestion_with_its_own_fence_is_not_cut_short() -> None:
     """CVS §9.3 / PIPELINE_SPEC §9: a fence inside ``suggestion`` must not close the block early."""
     text = comment_body("Fix the docs", "The step is wrong.", "```bash\nmake test\n```")
