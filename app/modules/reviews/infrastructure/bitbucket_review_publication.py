@@ -21,7 +21,11 @@ from app.modules.reviews.application.publish_run_review import (
     ReviewSubmission,
     SubmittedReview,
 )
-from app.modules.reviews.application.review_output import PublishedFinding
+from app.modules.reviews.application.review_output import (
+    PublishedFinding,
+    sanitize_inline_markdown,
+    sanitize_model_markdown,
+)
 from app.modules.reviews.application.run_failures import RunCancelled
 
 _MAX_PAGES = 20
@@ -85,7 +89,9 @@ def _fence(suggestion: str, *, suggestion_syntax: bool) -> str:
 
 
 def _comment_body(finding: PublishedFinding) -> str:
-    body = f"**{finding.title}**\n\n{finding.body}"
+    body = (
+        f"**{sanitize_inline_markdown(finding.title)}**\n\n{sanitize_model_markdown(finding.body)}"
+    )
     if finding.suggestion:
         body += "\n\nSuggested patch to apply manually:\n" + _fence(
             finding.suggestion, suggestion_syntax=finding.start_line is None

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeGuard, get_args
 from uuid import UUID
 
+from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.common.application.unit_of_work import UnitOfWork
@@ -646,15 +647,107 @@ class PublishedFinding:
     rule_link: str | None = None
 
 
+_ZERO_WIDTH_SPACE = "\u200b"
+_MARKDOWN = MarkdownIt("commonmark").enable("table")
+_TAG = r"<(?!https?://[^\s<>`]*>)(?=[A-Za-z/!?])"
+_LIVE_RE = re.compile(
+    r"(?P<url>https?://(?:(?!&(?:#|commat;))[^\s<>`()\[\]!])*)"  # "@" in a URL becomes %40
+    rf"|!(?=\[)|@|&(?=#|commat;)|{_TAG}",
+    re.IGNORECASE,
+)
+_TICKS_RE = re.compile(r"(?<!\\)\\*(`+)")
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
+def _neutralize(text: str) -> str:
+    return _LIVE_RE.sub(
+        lambda match: (
+            match[0].replace("@", "%40") if match["url"] else match[0] + _ZERO_WIDTH_SPACE
+        ),
+        text,
+    )
+
+
+def _neutralize_line(line: str) -> str:
+    """Keep the code spans of one line; escape a backtick run that opens none."""
+    out: list[str] = []
+    pos = 0
+    while run := _TICKS_RE.search(line, pos):
+        ticks, start = run[1], run.start(1)
+        escaped = (start - run.start()) % 2 == 1
+        end = re.search(rf"(?<!`){ticks}(?!`)", line[run.end() :])
+        out.append(_neutralize(line[pos:start]))
+        if escaped or end is None or "|" in line[run.end() : run.end() + end.start()]:
+            out.append(ticks[0] + r"\`" * (len(ticks) - 1) if escaped else r"\`" * len(ticks))
+            pos = run.end()
+        else:
+            pos = run.end() + end.end()
+            out.append(line[start:pos])
+    return "".join(out) + _neutralize(line[pos:])
+
+
+def _code_lines(lines: list[str]) -> set[int]:
+    tokens = _MARKDOWN.parse("\n".join(lines))
+    return {i for t in tokens if t.type in {"fence", "code_block"} and t.map for i in range(*t.map)}
+
+
+def _unclosed_fence(lines: list[str]) -> str | None:
+    for token in _MARKDOWN.parse("\n".join(lines)):
+        if token.type == "fence" and token.level == 0 and token.map:
+            last = lines[token.map[1] - 1].strip(" \t")
+            one_line = token.map[1] - token.map[0] == 1
+            if one_line or set(last) != {token.markup[0]} or len(last) < len(token.markup):
+                return token.markup
+    return None
+
+
+def sanitize_inline_markdown(text: str) -> str:
+    """Neutralize model Markdown line-by-line without parsing fenced code blocks (#728)."""
+    return "\n".join(_neutralize_line(line) for line in re.split(r"\r\n?|\n", text))
+
+
+def sanitize_model_markdown(text: str) -> str:
+    """Neutralize mentions, images, entities, and HTML outside code; close fences (#728)."""
+    lines = re.sub(r"\r\n?", "\n", text).split("\n")
+    for token in _MARKDOWN.parse("\n".join(lines)):
+        if token.type == "html_block" and token.map:  # no fence is a fence inside HTML
+            for i in range(*token.map):
+                lines[i] = re.sub(_TAG, "<" + _ZERO_WIDTH_SPACE, lines[i])
+    code = _code_lines(lines)
+    lines = [line if i in code else _neutralize_line(line) for i, line in enumerate(lines)]
+    fence = _unclosed_fence(lines)
+    return "\n".join(lines if fence is None else [*lines, fence])
+
+
+def place_model_text(text: str, indent: str = "") -> str:
+    """Place a model field after a label: one line stays inline, several get their own block."""
+    lines = re.split(r"\r\n?|\n", text)
+    if len(lines) == 1:
+        return " " + _neutralize_line(text)
+    block = sanitize_model_markdown(
+        "\n".join(line.expandtabs(4) if indent else line for line in lines)
+    )
+    return "\n\n" + "\n".join(indent + line if line else line for line in block.split("\n"))
+
+
+def _suggestion_fence(suggestion: str) -> str:
+    """Return a backtick fence strictly longer than any backtick run in ``suggestion`` (#728)."""
+    longest = max(
+        (len(match.group(0)) for match in _BACKTICK_RUN_RE.finditer(suggestion)), default=0
+    )
+    return "`" * max(3, longest + 1)
+
+
 def _comment_prefix(title: str, body: str) -> str:
-    return f"**{title}**\n\n{body}"
+    return f"**{sanitize_inline_markdown(title)}**\n\n{sanitize_model_markdown(body)}"
 
 
 def comment_body(title: str, body: str, suggestion: str | None) -> str:
     """Inline comment text shared by GitHub reviews and GitLab discussions."""
     text = _comment_prefix(title, body)
     if suggestion:
-        text += f"\n\n```suggestion\n{suggestion}\n```"
+        fence = _suggestion_fence(suggestion)
+        text += f"\n\n{fence}suggestion\n{suggestion}\n{fence}"
     return text
 
 
@@ -681,7 +774,8 @@ def gitlab_comment_body(
             _GITLAB_MAX_MULTILINE_SUGGESTION_SPAN,
         )
         return text
-    return f"{text}\n\n```suggestion:-{span}+0\n{suggestion}\n```"
+    fence = _suggestion_fence(suggestion)
+    return f"{text}\n\n{fence}suggestion:-{span}+0\n{suggestion}\n{fence}"
 
 
 @dataclass(frozen=True)
@@ -981,9 +1075,9 @@ def render_review_body(summary: ReviewSummary) -> str:
         (
             "## Review summary",
             "",
-            f"**Main issue:** {summary.problem}",
+            f"**Main issue:**{place_model_text(summary.problem)}",
             "",
-            f"**Done well:** {summary.done_well}",
+            f"**Done well:**{place_model_text(summary.done_well)}",
             "",
             f"**Effort:** {summary.effort}",
         )
