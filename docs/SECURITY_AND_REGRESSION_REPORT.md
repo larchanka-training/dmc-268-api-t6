@@ -44,4 +44,28 @@
 
 ## Изоляция секретов (#307 Ч.3)
 
-*Заполняется в PR `#727` для `#307` Ч.3.*
+Дата проверки: 2026-12-30. Сьюты:
+- unit (`uv run pytest -m "security and not integration" -rs`): [`tests/test_secret_canaries.py`](../tests/test_secret_canaries.py), 42 unit-сценария (21 passed, 21 xfailed: 20 по `#729` и 1 по `#730`, 0 skipped);
+- сквозной (`TEST_DATABASE_URL=... TEST_RABBITMQ_URL=... uv run pytest -m "security and integration" -rs tests/test_secret_canaries_e2e_postgres.py`): [`tests/test_secret_canaries_e2e_postgres.py`](../tests/test_secret_canaries_e2e_postgres.py), 17 сценариев (13 passed, 4 xfailed по `#729`, 0 skipped).
+
+Каталог канареек — [TEST_PLAN §2.11](TEST_PLAN.md#211-каталог-канареек-изоляции-секретов-307-ч3).
+
+Все новые канарейки явно фиктивные (`FAKE_*`, `ghs_t307_*`), приватные ключи RS256 генерируются эфемерно во время выполнения тестов (`.gitleaks.toml`). Существующие тесты канареек LLM-ключа (`test_llm_gateway.py`) и кэша installation token (`test_redis_installation_token_cache.py`, `test_github_webhook_delivery.py`) указаны в каталоге без дублирования.
+
+### Что подтверждено
+
+- **Сквозной путь со всеми 6 секретами (`tests/test_secret_canaries_e2e_postgres.py`):** на стенде `tests/rules_md_e2e.py` (подписанный вебхук → `replay_pending` → RabbitMQ → живой `run_worker` → PostgreSQL → `GET /api/runs/{id}`) подставлены `WEBHOOK_SECRET`, `_APP_PEM`, `LLM_API_KEYS`, `installation_token`, `GITHUB_CLIENT_SECRET` и `AUTH_JWT_PRIVATE_KEY`. На успешном пути и на ошибках 401/403/429/500 от LLM (с эхом ключа LLM), обмена токена (с эхом токена) и чтения diff (с эхом токена) ни одна из 6 канареек не попадает в логи `DEBUG+` (включая `JsonFormatter`), `run_actions`, `runs.error_message`, `GET /api/runs/{id}`, check-run и тело ревью.
+- **Секрет подписи вебхука (`GITHUB_WEBHOOK_SECRET`):** на валидной подписи (202), неверной подписи (401) и битом JSON (400) канарейка не попадает в логи уровня `DEBUG+`, stdout/stderr, HTTP-ответы и `WebhookReceipt`.
+- **Приватный ключ GitHub App (`GITHUB_APP_PRIVATE_KEY`) и обмен installation token:** ни на успешном обмене (201), ни при 401/403/429/500 канарейки не попадают в логи `DEBUG+`, stdout/stderr и `InstallationAccessTokenError`.
+- **OAuth `GITHUB_CLIENT_SECRET` и приватный ключ JWT (`AUTH_JWT_PRIVATE_KEY`):** на успешном callback (200), проверке валидного/битого JWT и при ошибках 401/403/429/500 OAuth-обмена канарейки не попадают в логи `DEBUG+`, HTTP-ответы, cookies, выпущенный JWT и исключения.
+- **LLM API key (`LLM_API_KEYS`):** при 401/403/429/500 с эхом ключа в JSON-теле канарейка редактируется (`_redact`) и не попадает в логи `DEBUG+` (включая `extra`), `run_actions`, `runs.error_message`, `GET /api/runs/{id}` и check-run.
+- **GitHub VCS fetch (`HttpGitHubVcsProvider` + `classify_vcs_error`):** при 401/403/429/500 с эхом installation token канарейка не попадает в логи `DEBUG+`, `RunFailure.message`, `GET /api/runs/{id}` и check-run.
+- **Заголовки HTTP-ответа (`httpx` / `httpcore`):** при `MockTransport` логгер `httpcore` не вызывается, поэтому защита заголовков ответа обеспечивается конфигурацией `configure_logging`, которая поднимает `httpx`, `httpcore.connection`, `httpcore.http11` и `httpcore.http2` до `WARNING` (закреплено в `test_http_client_loggers_stay_quiet_at_debug`).
+- **Секретоподобная строка в diff (`TEST_PLAN §2.6`) и unit happy-path:** в `test_happy_path_and_secret_like_diff_line_keep_secrets_and_client_code_out_of_logs_and_sinks` проверяются реально подставленные секреты unit-пути (installation token и LLM key) и строка diff `API_SECRET = "FAKE_CLIENT_DIFF_SECRET_CANARY_307"` при обычном ответе провайдера без цитирования запроса — в логи `DEBUG+` и stdout/stderr они не попадают.
+
+### Находки
+
+| ID | Сценарий | Строка спеки | Тест | Bug issue | Severity | Статус |
+| --- | --- | --- | --- | --- | --- | --- |
+| SEC-02 | Ошибки GitHub 401/403/429/500 при публикации ревью (`github_review_publication.py::_publish_error` → `publish_run_review.py:570,585,712`; варианты `json_message`, `json_errors`, `raw_text`) и записи PR-бейджа (`github_pr_body.py::_message` → `pr_description_badge.py:194`; варианты `json_message`, `raw_text`): сырой текст копируется без редактирования токена в `run_actions` (доступно через `GET /api/runs/{id}/actions`) и `runs.error_message` | `docs/TEST_PLAN.md` §2.6, `#307` Ч.3 (канарейки в теле ответов 401/403/429/500 не должны попадать в `run_actions` и `runs.error_message`) | [`tests/test_secret_canaries.py::test_github_publish_error_echoing_installation_token_never_reaches_run_actions_or_error_message`](../tests/test_secret_canaries.py), `test_github_pr_badge_error_echoing_installation_token_never_reaches_run_actions`, [`tests/test_secret_canaries_e2e_postgres.py::test_e2e_publish_error_keeps_all_six_secret_canaries_out_of_all_sinks`](../tests/test_secret_canaries_e2e_postgres.py) (`xfail(strict=True)`) | [`#729`](https://github.com/larchanka-training/dmc-268-api-t6/issues/729) | High | Open |
+| SEC-03 | Код клиента из diff попадает в `WARNING`-лог воркера (`handle_review_run.py:616`, `JsonFormatter`), если LLM цитирует фрагмент запроса в тексте ошибки (`llm/transport.py::_error_text` вырезает только API-ключи) | `docs/TEST_PLAN.md` §2.6, докстринг `LlmCallFailed` («the message never carries a key or a prompt») | [`tests/test_secret_canaries.py::test_secret_like_diff_line_quoted_by_the_llm_stays_out_of_worker_logs`](../tests/test_secret_canaries.py) (`xfail(strict=True)`) | [`#730`](https://github.com/larchanka-training/dmc-268-api-t6/issues/730) | Medium | Open |
