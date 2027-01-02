@@ -32,7 +32,11 @@ from app.modules.integrations.gitlab.infrastructure.run_credentials import (
     GitLabRunCredentialPort,
 )
 from app.modules.reviews.application.process_run import RunVcsInput
-from app.modules.reviews.application.run_failures import RequiredSourceUnavailable, RunCancelled
+from app.modules.reviews.application.run_failures import (
+    RequiredSourceUnavailable,
+    RunCancelled,
+    RunFailure,
+)
 
 type JsonValue = None | bool | int | Decimal | str | list[JsonValue] | dict[str, JsonValue]
 type HttpFaultKind = Literal[
@@ -384,6 +388,22 @@ class GitLabRunHttp:
             raise ValueError("Invalid GitLab source failure code")
         await self._credentials.checkpoint(error_code=error_code)
 
+    def _check_pinned_target_and_refs(self, data: dict[str, Any], parsed: list[str]) -> None:
+        if parsed[0] != self.expected_input.head_sha.lower():
+            raise RunCancelled("superseded")
+        target_branch = data.get("target_branch")
+        if self.expected_input.base_ref is not None:
+            if not isinstance(target_branch, str) or not target_branch:
+                raise GitLabRunHttpError("invalid_response")
+            if target_branch != self.expected_input.base_ref:
+                raise RunFailure(
+                    "pr_base_changed",
+                    f"MR target branch changed from {self.expected_input.base_ref} "
+                    f"to {target_branch}",
+                )
+        if parsed[1] != self.expected_input.base_sha.lower():
+            raise RunCancelled("superseded")
+
     async def get_canonical_merge_request(
         self,
         *,
@@ -435,11 +455,7 @@ class GitLabRunHttp:
                 parsed.append(_oid(value))
             except ValueError:
                 raise GitLabRunHttpError("invalid_response") from None
-        if parsed[:2] != [
-            self.expected_input.head_sha.lower(),
-            self.expected_input.base_sha.lower(),
-        ]:
-            raise RunCancelled("superseded")
+        self._check_pinned_target_and_refs(data, parsed)
         # Identity fields were exact ints above; keep decoding local, not a generic grant.
         identity = data["id"]
         iid = data["iid"]

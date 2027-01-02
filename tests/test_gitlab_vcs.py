@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -145,6 +146,57 @@ def test_canonical_identity_and_pinned_refs_fail_before_source_access(
                     INPUT.locator, checkpoint=checkpoint
                 )
         assert all("/projects/29/" not in str(request.url) for request in router.requests)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("target_branch", "start_sha"),
+    [("release", "f" * 40), ("release", "b" * 40)],
+    ids=["different-start-sha", "same-start-sha"],
+)
+def test_gitlab_retarget_fails_with_pr_base_changed_even_when_start_sha_matches(
+    target_branch: str, start_sha: str
+) -> None:
+    """GitLab retarget compares target_branch to pinned base_ref (#237)."""
+
+    async def scenario() -> None:
+        router = Router()
+        router.canonical["target_branch"] = target_branch
+        router.canonical["diff_refs"] = {**refs(), "start_sha": start_sha}
+        pinned = replace(INPUT, base_ref="main")
+        async with GitLabRunHttp(
+            credentials=Credentials(expected_input=pinned),
+            origin_policy=POLICY,
+            transport=httpx.MockTransport(router.response),
+        ) as http:
+            with pytest.raises(RunFailure) as exc_info:
+                await HttpGitLabVcsProvider(http=http).get_pull_request(
+                    pinned.locator, checkpoint=checkpoint
+                )
+        assert exc_info.value.error_code == "pr_base_changed"
+        assert all("/projects/29/" not in str(request.url) for request in router.requests)
+
+    asyncio.run(scenario())
+
+
+def test_gitlab_same_target_branch_with_moved_head_or_start_still_supersedes() -> None:
+    """Head or start_sha shift without target_branch change remains cancelled/superseded (#237)."""
+
+    async def scenario() -> None:
+        pinned = replace(INPUT, base_ref="main")
+        for field, bad_sha in [("head_sha", "f" * 40), ("start_sha", "f" * 40)]:
+            router = Router()
+            router.canonical["diff_refs"] = {**refs(), field: bad_sha}
+            async with GitLabRunHttp(
+                credentials=Credentials(expected_input=pinned),
+                origin_policy=POLICY,
+                transport=httpx.MockTransport(router.response),
+            ) as http:
+                with pytest.raises(RunCancelled, match="superseded"):
+                    await HttpGitLabVcsProvider(http=http).get_pull_request(
+                        pinned.locator, checkpoint=checkpoint
+                    )
 
     asyncio.run(scenario())
 

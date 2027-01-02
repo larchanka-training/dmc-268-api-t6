@@ -56,7 +56,7 @@ from app.modules.reviews.application.review_output import (
 )
 from app.modules.reviews.application.review_path import ReviewBinding, require_served_provider
 from app.modules.reviews.application.run_coverage import restore_run_coverage
-from app.modules.reviews.application.run_failures import RunCancelled, RunFailure
+from app.modules.reviews.application.run_failures import RunFailure
 from app.modules.reviews.application.store_review_output import (
     FinalizedReviewPlan,
     PublishingGuard,
@@ -190,9 +190,9 @@ def test_bootstrap_attempt_honors_pinned_target_and_context_byte_reserve(
             expected_input=run,
             checkpoint=_checkpoint,
         ) as bundle:
-            with pytest.raises(RunCancelled) as cancelled:
+            with pytest.raises(RunFailure) as exc_info:
                 await bundle.vcs.get_pull_request(run.locator, checkpoint=_checkpoint)
-            assert str(cancelled.value) == "superseded"
+            assert exc_info.value.error_code == "pr_base_changed"
             assert seen == [f"{PREFIX}/pullrequests/7"]
 
             # Exercise the callback supplied to the real context stage. A response

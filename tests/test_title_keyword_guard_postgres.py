@@ -794,3 +794,86 @@ def test_title_keyword_concurrency_both_orders_postgres(title_keyword_env: Env) 
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_retarget_does_not_return_a_rule_not_matched_head_to_review(title_keyword_env: Env) -> None:
+    """#237 AC3: retargeting a skipped rule_not_matched head does not enqueue a new Run."""
+
+    async def scenario() -> None:
+        engine = title_keyword_env.engine()
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        publisher = _RecordingPublisher()
+        now = datetime.now(UTC) + timedelta(seconds=30)
+        dispatcher = GitHubInstallationDeliveryDispatcher(
+            resolver=_DummyResolver(),
+            onboarding=_DummyOnboarding(),
+            pull_request_projector=ProjectGitHubPullRequest(
+                uow_factory=lambda: SqlAlchemyPullRequestProjectionUnitOfWork(sessions),
+                bot_login="ai-review[bot]",
+                now=lambda: now,
+            ),
+            run_trigger=TriggerFromDelivery(
+                enqueuer=TryEnqueueWebhookRun(
+                    eligibility=_RejectWebhookEligibility(),
+                    uow_factory=lambda: SqlAlchemyWebhookRunUnitOfWork(sessions),
+                    publisher=publisher,
+                    now=lambda: now,
+                ),
+                uow_factory=lambda: SqlAlchemyRunTriggerUnitOfWork(sessions),
+            ),
+        )
+        try:
+            await _prepare_github_pr(
+                sessions,
+                keywords=[],
+                title="Implement auth",
+                run_state="skipped",
+                attempt=0,
+                error_code="rule_not_matched",
+            )
+            async with sessions.begin() as session:
+                await session.execute(
+                    text("UPDATE code_changes SET target_branch='feature/x' WHERE id=:pr"),
+                    {"pr": PR_NEW},
+                )
+                await session.execute(
+                    text("UPDATE runs SET base_ref='feature/x' WHERE id=:run"),
+                    {"run": RUN_ATTEMPTED},
+                )
+                before = await session.scalar(text("SELECT count(*) FROM runs"))
+            edited = PullRequestEvent(
+                installation_external_id=17,
+                repository_external_id=101,
+                action="edited",
+                external_id=903,
+                number=3,
+                title="Implement auth",
+                description=None,
+                author_login="octocat",
+                web_url="https://github.test/pull/3",
+                source_branch="feature",
+                target_branch="main",
+                base_sha="b" * 40,
+                head_sha=HEAD,
+                state=PullRequestState.OPEN,
+                provider_updated_at=now,
+                sender_login="pr-editor",
+            )
+            result = await dispatcher.execute(
+                GitHubDispatchEvent(delivery_id="gh-retarget", value=edited)
+            )
+            assert result.status == InstallationDeliveryDispatchStatus.PROJECTED_PR
+            async with sessions() as session:
+                assert (
+                    await session.scalar(
+                        text("SELECT target_branch FROM code_changes WHERE id=:pr"), {"pr": PR_NEW}
+                    )
+                    == "main"
+                )
+                assert await session.scalar(text("SELECT count(*) FROM runs")) == before
+            assert publisher.messages == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
