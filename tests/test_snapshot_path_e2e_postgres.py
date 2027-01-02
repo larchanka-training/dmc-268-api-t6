@@ -411,7 +411,7 @@ def test_a_long_name_keeps_the_v3_run_on_the_retried_internal_error(portal_env: 
     assert usage_events == 0
     # The diff write refuses the name, not the GitHub answer: nothing of the diff is stored.
     assert diff_rows == 0
-    assert error_message.startswith("DataError: ")
+    assert error_message == "DataError"
 
 
 def _summary_only(env: Env, run_id: UUID) -> bool:
