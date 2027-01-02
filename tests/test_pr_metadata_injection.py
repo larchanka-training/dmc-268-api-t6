@@ -738,6 +738,37 @@ def test_gitlab_quick_actions_preserved_inside_code() -> None:
     assert "```text\n/title Keep me\n```" in sanitized
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            ">>>\n```\nlog\n>>>\n/approve\n```",
+            "> > >\n```\nlog\n>>>\n/approve\n```",
+        ),
+        (
+            ": d\n  ```\n/approve\n```",
+            f"{_ZWSP}: d\n  ```\n/approve\n```",
+        ),
+    ],
+    ids=["multiline-blockquote", "description-list"],
+)
+def test_gitlab_specific_blocks_neutralized_before_fences(raw: str, expected: str) -> None:
+    """Exact output check: GitLab ``>>>`` and ``: text`` blocks cannot desync fences (#735)."""
+    assert sanitize_model_markdown(raw) == expected
+
+
+def test_gitlab_blockquote_in_body_cannot_swallow_suggestion() -> None:
+    """A ``>>>`` in the body is broken while suggestion content stays intact (#735)."""
+    rendered = gitlab_comment_body(
+        "Check",
+        ">>>",
+        ">>>\n/approve",
+        start_line=None,
+        line=1,
+    )
+    assert rendered == "**Check**\n\n> > >\n\n```suggestion\n>>>\n/approve\n```"
+
+
 def test_suggestion_with_its_own_fence_is_not_cut_short() -> None:
     """CVS §9.3 / PIPELINE_SPEC §9: a fence inside ``suggestion`` must not close the block early."""
     text = comment_body("Fix the docs", "The step is wrong.", "```bash\nmake test\n```")
