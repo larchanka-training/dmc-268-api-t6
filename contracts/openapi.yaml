@@ -1487,6 +1487,17 @@ paths:
           $ref: "#/components/responses/PayloadTooLarge"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "429":
+          description: >-
+            Too many device authorization starts (shared PostgreSQL fixed-window limits:
+            default 10 per 60 s per client key and 60 per 60 s globally). No GitHub request
+            is made and no pending device flow is created.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+              description: Seconds until the current rate-limit window resets.
         "502":
           description: GitHub device authorization is unavailable or disabled.
         "503":

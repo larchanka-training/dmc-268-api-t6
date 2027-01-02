@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
@@ -21,6 +21,46 @@ class DevicePollTooSoon(Exception):
     def __init__(self, retry_after: int) -> None:
         super().__init__("device authorization polled too soon")
         self.retry_after = retry_after
+
+
+class DeviceStartRateLimited(Exception):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("too many device authorization requests")
+        self.retry_after = retry_after
+
+
+def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+@dataclass(frozen=True)
+class DeviceStartRateLimitPolicy:
+    """Fixed-window limits for public ``POST /api/agent/device/start`` (#602)."""
+
+    per_client_limit: int = 10
+    global_limit: int = 60
+    window_seconds: int = 60
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> DeviceStartRateLimitPolicy:
+        return cls(
+            per_client_limit=_positive_int(env, "AGENT_DEVICE_START_RATE_LIMIT_PER_IP", 10),
+            global_limit=_positive_int(env, "AGENT_DEVICE_START_RATE_LIMIT_GLOBAL", 60),
+            window_seconds=_positive_int(env, "AGENT_DEVICE_START_RATE_WINDOW_SECONDS", 60),
+        )
+
+
+class DeviceStartRateLimiter(Protocol):
+    async def consume(self, client_key: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -90,6 +130,7 @@ class AgentDeviceAccess:
         linker: InstallationLinker,
         tokens: AgentTokenIssuer,
         uow_factory: Callable[[], DeviceFlowUnitOfWork],
+        rate_limiter: DeviceStartRateLimiter | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._github = github
@@ -97,9 +138,12 @@ class AgentDeviceAccess:
         self._linker = linker
         self._tokens = tokens
         self._uow_factory = uow_factory
+        self._rate_limiter = rate_limiter
         self._now = now
 
-    async def start(self, repository: str) -> DeviceChallenge:
+    async def start(self, repository: str, *, client_key: str = "unknown") -> DeviceChallenge:
+        if self._rate_limiter is not None:
+            await self._rate_limiter.consume(client_key)
         challenge = await self._github.start_device()
         now = self._now()
         async with self._uow_factory() as uow:

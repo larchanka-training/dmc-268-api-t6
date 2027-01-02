@@ -16,6 +16,7 @@ from app.modules.auth.application.agent_device_access import (
     DeviceChallenge,
     DeviceOutcome,
     DevicePollTooSoon,
+    DeviceStartRateLimited,
 )
 from app.modules.auth.application.agent_tokens import (
     AgentTokenRevocationForbidden,
@@ -29,7 +30,7 @@ from app.modules.repositories.api.dtos import RepositoryUpdateDto
 
 
 class FakeDeviceAccess:
-    async def start(self, repository: str) -> DeviceChallenge:
+    async def start(self, repository: str, *, client_key: str = "unknown") -> DeviceChallenge:
         assert repository == "octo/repo"
         return DeviceChallenge(
             "device-secret", "ABCD-EFGH", "https://github.com/login/device", 900, 5
@@ -123,13 +124,31 @@ def test_device_poll_maps_expected_failures(
 
 def test_device_start_maps_github_provider_failure() -> None:
     class FailingDeviceAccess(FakeDeviceAccess):
-        async def start(self, repository: str) -> DeviceChallenge:
+        async def start(self, repository: str, *, client_key: str = "unknown") -> DeviceChallenge:
             raise GitHubProviderUnavailable
 
     app.dependency_overrides[get_agent_device_access] = lambda: FailingDeviceAccess()
     try:
         response = TestClient(app).post("/api/agent/device/start", json={"repository": "octo/repo"})
         assert response.status_code == 502
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_device_start_maps_rate_limit_to_429_with_retry_after() -> None:
+    seen: list[str] = []
+
+    class LimitedDeviceAccess(FakeDeviceAccess):
+        async def start(self, repository: str, *, client_key: str = "unknown") -> DeviceChallenge:
+            seen.append(client_key)
+            raise DeviceStartRateLimited(42)
+
+    app.dependency_overrides[get_agent_device_access] = lambda: LimitedDeviceAccess()
+    try:
+        response = TestClient(app).post("/api/agent/device/start", json={"repository": "octo/repo"})
+        assert response.status_code == 429
+        assert response.headers.get("Retry-After") == "42"
+        assert seen == ["testclient"]
     finally:
         app.dependency_overrides.clear()
 

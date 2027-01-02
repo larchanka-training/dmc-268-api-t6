@@ -17,6 +17,8 @@ from app.modules.auth.application.agent_device_access import (
     DeviceFlow,
     DevicePoll,
     DevicePollTooSoon,
+    DeviceStartRateLimited,
+    DeviceStartRateLimitPolicy,
 )
 from app.modules.auth.application.agent_tokens import IssuedAgentToken
 from app.modules.auth.application.exchange_github_code import (
@@ -327,3 +329,55 @@ def test_overlapping_authorized_polls_issue_only_one_agent_token() -> None:
         assert tokens.issue_count == 1
 
     asyncio.run(exercise())
+
+
+def test_device_start_rate_limit_blocks_before_github_and_db_write() -> None:
+    class RejectingLimiter:
+        def __init__(self) -> None:
+            self.keys: list[str] = []
+
+        async def consume(self, client_key: str) -> None:
+            self.keys.append(client_key)
+            raise DeviceStartRateLimited(17)
+
+    class CountingGithub(FakeGithub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.starts = 0
+
+        async def start_device(self) -> DeviceChallenge:
+            self.starts += 1
+            return await super().start_device()
+
+    limiter = RejectingLimiter()
+    github = CountingGithub()
+    store = FakeDeviceStore()
+    flow = AgentDeviceAccess(
+        github=github,
+        profile=FakeProfile(),
+        linker=FakeLinker(),
+        tokens=FakeTokens(),
+        uow_factory=store.uow,
+        rate_limiter=limiter,
+    )
+    with pytest.raises(DeviceStartRateLimited) as caught:
+        asyncio.run(flow.start("octo/repo", client_key="198.51.100.10"))
+    assert caught.value.retry_after == 17
+    assert limiter.keys == ["198.51.100.10"]
+    assert github.starts == 0
+    assert store.flows == {}
+    assert store.commits == 0
+
+
+def test_device_start_rate_limit_policy_from_env() -> None:
+    assert DeviceStartRateLimitPolicy.from_env({}) == DeviceStartRateLimitPolicy(10, 60, 60)
+    assert DeviceStartRateLimitPolicy.from_env(
+        {
+            "AGENT_DEVICE_START_RATE_LIMIT_PER_IP": "3",
+            "AGENT_DEVICE_START_RATE_LIMIT_GLOBAL": "15",
+            "AGENT_DEVICE_START_RATE_WINDOW_SECONDS": "120",
+        }
+    ) == DeviceStartRateLimitPolicy(3, 15, 120)
+    for bad in ("0", "-5", "abc"):
+        with pytest.raises(ValueError, match="AGENT_DEVICE_START_RATE_LIMIT_PER_IP"):
+            DeviceStartRateLimitPolicy.from_env({"AGENT_DEVICE_START_RATE_LIMIT_PER_IP": bad})

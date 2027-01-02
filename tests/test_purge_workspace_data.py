@@ -71,6 +71,7 @@ _ANONYMIZED_OR_REVOKED_TABLES = frozenset(
 _PRESERVED_TABLES = frozenset(
     {
         # Global user / auth / prompt tables (no workspace scope or client code).
+        "auth_agent_device_start_rate_limits",
         "auth_refresh_families",
         "auth_refresh_sessions",
         "github_user_installation_sync",

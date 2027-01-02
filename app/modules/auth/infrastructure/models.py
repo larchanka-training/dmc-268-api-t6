@@ -5,7 +5,17 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import BIGINT, CHAR, CheckConstraint, DateTime, ForeignKey, Index, String, Uuid
+from sqlalchemy import (
+    BIGINT,
+    CHAR,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.infrastructure.db.base import Base
@@ -86,3 +96,19 @@ class AuthAgentDeviceFlow(Base):
     next_poll_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = timestamp_column()
+
+
+class AuthAgentDeviceStartRateLimit(Base):
+    __tablename__ = "auth_agent_device_start_rate_limits"
+    __table_args__ = (
+        CheckConstraint(
+            "attempts > 0",
+            name="ck_auth_agent_device_start_rate_limits_attempts_positive",
+        ),
+        Index("ix_auth_agent_device_start_rate_limits_window_start", "window_start"),
+    )
+
+    bucket_key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = timestamp_column()

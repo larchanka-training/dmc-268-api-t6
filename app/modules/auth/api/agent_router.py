@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
@@ -21,6 +21,7 @@ from app.common.strict_json import StrictJsonRoute
 from app.modules.auth.application.agent_device_access import (
     AgentDeviceAccess,
     DevicePollTooSoon,
+    DeviceStartRateLimited,
 )
 from app.modules.auth.application.agent_tokens import (
     AgentTokenListingForbidden,
@@ -90,11 +91,19 @@ class OwnedAgentTokenDto(BaseModel):
 
 @agent_router.post("/device/start", response_model=DeviceChallengeDto)
 async def start_device_authorization(
+    request: Request,
     body: DeviceStartRequestDto,
     use_case: Annotated[AgentDeviceAccess, Depends(get_agent_device_access)],
 ) -> DeviceChallengeDto:
+    client_key = request.client.host if request.client and request.client.host else "unknown"
     try:
-        challenge = await use_case.start(body.repository)
+        challenge = await use_case.start(body.repository, client_key=client_key)
+    except DeviceStartRateLimited as exc:
+        raise HTTPException(
+            status_code=429,
+            detail="too many device authorization requests",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
     except GitHubProviderUnavailable as exc:
         _LOGGER.exception("GitHub device authorization start failed")
         raise HTTPException(
