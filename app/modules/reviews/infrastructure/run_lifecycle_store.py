@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -191,6 +191,70 @@ def _hashed(finding: Finding) -> HashedFinding:
         inline=finding.inline_comment,
         rule_link=finding.rule_link,
     )
+
+
+def _count_publication_actions(findings: Sequence[Finding]) -> tuple[int, int, int]:
+    inline = sum(1 for item in findings if item.publication_action == "publish_inline")
+    body = sum(1 for item in findings if item.publication_action == "publish_body")
+    suppressed = sum(1 for item in findings if item.publication_action == "suppressed_duplicate")
+    return inline, body, suppressed
+
+
+async def _mark_persisting_threads(
+    session: AsyncSession, run_id: UUID, publishable: Sequence[Finding]
+) -> None:
+    linked_ids = tuple(
+        dict.fromkeys(
+            item.linked_comment_id
+            for item in publishable
+            if item.publication_action == "suppressed_duplicate"
+            and item.linked_comment_id is not None
+        )
+    )
+    if not linked_ids:
+        return
+    await session.execute(
+        update(Comment)
+        .where(
+            Comment.id.in_(linked_ids),
+            Comment.thread_status.in_(("ACTIVE", "PERSISTING")),
+        )
+        .values(thread_status="PERSISTING", last_seen_run_id=run_id)
+    )
+
+
+async def _record_publication_receipts(
+    session: AsyncSession,
+    *,
+    run_id: UUID,
+    review_id: int,
+    comment_ids: tuple[int, ...],
+    findings_hash: str,
+    inline: Sequence[Finding],
+    publishable: Sequence[Finding],
+    moved: frozenset[UUID],
+) -> None:
+    for item in inline:
+        if item.id in moved:
+            item.inline_comment = False
+            item.publication_action = "publish_body"
+    posted_inline = [item for item in inline if item.id not in moved]
+    if len(comment_ids) == len(posted_inline):
+        # GitHub returns review comments in submission order.
+        for finding, comment_id in zip(posted_inline, comment_ids, strict=True):
+            await session.execute(
+                insert(Comment)
+                .values(
+                    finding_id=finding.id,
+                    github_review_id=review_id,
+                    github_comment_id=comment_id,
+                    findings_hash=findings_hash,
+                )
+                .on_conflict_do_nothing()
+            )
+    await _mark_persisting_threads(session, run_id, publishable)
+    for item in publishable:
+        item.published = True
 
 
 class SqlAlchemyRunLifecycleStore:
@@ -617,8 +681,7 @@ class SqlAlchemyRunLifecycleStore:
                 {run_id: severities},
             )
         )[run_id]
-        inline = sum(1 for item in findings if item.inline_comment)
-        body_count = len(findings) - inline
+        inline, body_count, suppressed_count = _count_publication_actions(findings)
         verdict = None if summary_only else result.verdict
         return CheckRunReport(
             target,
@@ -630,6 +693,7 @@ class SqlAlchemyRunLifecycleStore:
             severity_counts=severity_counts(severities),
             inline_count=inline,
             body_count=body_count,
+            suppressed_count=suppressed_count,
             below_threshold_count=below_threshold or 0,
             summary_only=bool(summary_only),
             summary_reason=summary_only_reason_of(context_summary),
@@ -870,26 +934,16 @@ class SqlAlchemyRunLifecycleStore:
             publishable = [by_id[finding_id] for finding_id in frozen_ids]
             for item in inline:
                 item.inline_comment = True
-        moved = frozenset(moved_to_body_finding_ids)
-        for item in inline:
-            if item.id in moved:
-                item.inline_comment = False
-        posted_inline = [item for item in inline if item.id not in moved]
-        if len(comment_ids) == len(posted_inline):
-            # GitHub returns review comments in submission order.
-            for finding, comment_id in zip(posted_inline, comment_ids, strict=True):
-                await self._session.execute(
-                    insert(Comment)
-                    .values(
-                        finding_id=finding.id,
-                        github_review_id=review_id,
-                        github_comment_id=comment_id,
-                        findings_hash=findings_hash,
-                    )
-                    .on_conflict_do_nothing()
-                )
-        for item in publishable:
-            item.published = True
+        await _record_publication_receipts(
+            self._session,
+            run_id=run_id,
+            review_id=review_id,
+            comment_ids=comment_ids,
+            findings_hash=findings_hash,
+            inline=inline,
+            publishable=publishable,
+            moved=frozenset(moved_to_body_finding_ids),
+        )
         reason = cancellation_reason(
             pr_open=pr_state == CodeChangeState.OPEN,
             head_current=run.head_sha == pr_head_sha,

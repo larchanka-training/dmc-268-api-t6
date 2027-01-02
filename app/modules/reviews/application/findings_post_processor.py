@@ -10,6 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from typing import Literal
+from uuid import UUID
 
 from app.modules.reviews.application.check_runs import summary_only_line
 from app.modules.reviews.application.coverage_schema import (
@@ -18,6 +19,11 @@ from app.modules.reviews.application.coverage_schema import (
 )
 from app.modules.reviews.application.diff_anchor import Anchor, AnchorRejection, resolve_anchor
 from app.modules.reviews.application.diff_map import DiffMap, is_supported_path
+from app.modules.reviews.application.finding_identity import (
+    PublishedBodyEntry,
+    PublishedInlineEntry,
+    dedup_cross_run,
+)
 from app.modules.reviews.application.review_output import (
     Bucket as Bucket,
 )
@@ -136,6 +142,12 @@ class ProcessedFinding:
     drop_reason: DropReason | None = None
     # The GitHub link to the rules lines of an inline finding (#465); set by the store.
     rule_link: str | None = None
+    # Cross-run identity metadata (INC §2.2, §3.2, #321 Part 1).
+    publication_action: str | None = None
+    finding_fingerprint: str | None = None
+    anchor_code_hash: str | None = None
+    occurrence_index: int = 0
+    linked_comment_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +158,7 @@ class ProcessedReviewOutput:
     body_only: tuple[ProcessedFinding, ...]
     dropped: tuple[ProcessedFinding, ...]
     review_body: str
+    suppressed: tuple[ProcessedFinding, ...] = ()
     omitted_body_only_count: int = 0
     review_body_budget_degraded: bool = False
     summary: ReviewSummary | None = None
@@ -161,15 +174,69 @@ class ProcessedReviewOutput:
 
     @property
     def buckets(self) -> tuple[tuple[ProcessedFinding, ...], ...]:
-        """All three disjoint buckets in stable output order."""
-        return (self.inline, self.body_only, self.dropped)
+        """All four disjoint buckets in stable output order."""
+        return (self.inline, self.body_only, self.suppressed, self.dropped)
+
+
+def _route_with_dedup(
+    prepared: Sequence[ProcessedFinding],
+    *,
+    diff_map: DiffMap,
+    cap: int,
+    prior_inline_comments: Sequence[PublishedInlineEntry],
+    prior_body_findings: Sequence[PublishedBodyEntry],
+) -> tuple[list[ProcessedFinding], list[ProcessedFinding], list[ProcessedFinding]]:
+    """Pass 6b (INC §3.2): suppress duplicates before cap slicing."""
+    active_candidates, suppressed = dedup_cross_run(
+        prepared,
+        diff_map=diff_map,
+        prior_inline_comments=prior_inline_comments,
+        prior_body_findings=prior_body_findings,
+    )
+    inline_candidates = sorted(
+        (item for item in active_candidates if item.bucket == "inline"), key=_quality
+    )
+    inline = [
+        replace(item, publication_action="publish_inline") for item in inline_candidates[:cap]
+    ]
+    overflow = [
+        replace(item, bucket="body_only", publication_action="publish_body")
+        for item in inline_candidates[cap:]
+    ]
+    body_only = [
+        replace(item, publication_action="publish_body")
+        for item in active_candidates
+        if item.bucket == "body_only"
+    ] + overflow
+    return inline, body_only, suppressed
 
 
 class FindingsPostProcessor:
     """Apply the documented finding-filter stages, severity threshold included, without I/O."""
 
-    def __init__(self, patterns: LintFilterPatterns) -> None:
+    def __init__(
+        self,
+        patterns: LintFilterPatterns,
+        *,
+        prior_inline_comments: tuple[PublishedInlineEntry, ...] = (),
+        prior_body_findings: tuple[PublishedBodyEntry, ...] = (),
+    ) -> None:
         self._patterns = patterns
+        self._prior_inline_comments = prior_inline_comments
+        self._prior_body_findings = prior_body_findings
+
+    def with_prior_receipts(
+        self,
+        *,
+        inline: Sequence[PublishedInlineEntry] = (),
+        body: Sequence[PublishedBodyEntry] = (),
+    ) -> FindingsPostProcessor:
+        """Return a copy seeded with prior published receipts for Pass 6b dedup."""
+        return FindingsPostProcessor(
+            self._patterns,
+            prior_inline_comments=tuple(inline),
+            prior_body_findings=tuple(body),
+        )
 
     @property
     def patterns(self) -> LintFilterPatterns:
@@ -250,31 +317,22 @@ class FindingsPostProcessor:
                 bucket = "body_only"
             prepared.append(ProcessedFinding(finding, item.position, bucket))
 
-        inline_candidates = [item for item in prepared if item.bucket == "inline"]
-        inline_candidates.sort(key=_quality)
-        inline = inline_candidates[:cap]
-        overflow = [
-            ProcessedFinding(item.finding, item.position, "body_only")
-            for item in inline_candidates[cap:]
-        ]
-        body_only = [item for item in prepared if item.bucket == "body_only"] + overflow
-
-        inline = [
+        prepared = [
             self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
-            for item in inline
+            for item in prepared
         ]
-        body_only = [
-            self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
-            for item in body_only
-        ]
-        moved_to_body = [item for item in inline if item.bucket == "body_only"]
-        inline = [item for item in inline if item.bucket == "inline"]
-        body_only.extend(moved_to_body)
+        inline, body_only, suppressed = _route_with_dedup(
+            prepared,
+            diff_map=diff_map,
+            cap=cap,
+            prior_inline_comments=self._prior_inline_comments,
+            prior_body_findings=self._prior_body_findings,
+        )
         dropped.sort(key=lambda item: item.position)
         total_below_threshold = sum(
             1 for item in dropped if item.drop_reason == "severity_threshold"
         )
-        kept = tuple(inline + body_only)
+        kept = tuple(inline + body_only + suppressed)
         technical_drop_counts: Counter[str] = Counter(
             item.drop_reason
             for item in dropped
@@ -334,6 +392,7 @@ class FindingsPostProcessor:
         return ProcessedReviewOutput(
             inline=tuple(inline),
             body_only=tuple(body_only),
+            suppressed=tuple(suppressed),
             dropped=tuple(dropped),
             review_body=review_body,
             omitted_body_only_count=omitted_body_only_count,
@@ -808,7 +867,7 @@ def finalize_stored_review_body(
     if omitted <= 0:
         return processed
 
-    kept = (*processed.inline, *processed.body_only)
+    kept = (*processed.inline, *processed.body_only, *processed.suppressed)
 
     def footer_for(count: int) -> str:
         if run_url:

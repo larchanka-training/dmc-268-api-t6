@@ -24,6 +24,10 @@ from app.modules.reviews.application.verdict import SeverityThresholdValue
 if TYPE_CHECKING:
     from app.modules.reviews.application.claim_verifier import VerificationStatus
     from app.modules.reviews.application.diff_map import DiffMap
+    from app.modules.reviews.application.finding_identity import (
+        PublishedBodyEntry,
+        PublishedInlineEntry,
+    )
     from app.modules.reviews.application.findings_post_processor import (
         ProcessedFinding,
         ProcessedReviewOutput,
@@ -56,7 +60,7 @@ DropReason = Literal[
     "insufficient_context",
     "contradicted",
 ]
-Bucket = Literal["inline", "body_only", "dropped"]
+Bucket = Literal["inline", "body_only", "suppressed", "dropped"]
 _VALID_DROP_REASONS: frozenset[str] = frozenset(get_args(DropReason))
 _LOGGER = logging.getLogger(__name__)
 
@@ -824,6 +828,9 @@ class FindingPostProcessingInput:
     context_degradation_note: str | None = None
     # Set only for a GitHub repository: the one provider whose comments link to the rules (#465).
     github_repository_full_name: str | None = None
+    # Published PR receipts loaded for cross-run dedup (INC §3.1, #321 Part 1).
+    prior_inline_comments: tuple[PublishedInlineEntry, ...] = ()
+    prior_body_findings: tuple[PublishedBodyEntry, ...] = ()
 
 
 class ReviewOutputRepository(Protocol):

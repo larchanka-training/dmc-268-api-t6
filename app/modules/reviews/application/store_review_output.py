@@ -12,6 +12,7 @@ from uuid import UUID
 
 from app.common.application.unit_of_work import UnitOfWork
 from app.modules.reviews.application.ast_symbols import SuggestionParser
+from app.modules.reviews.application.coverage_model import RunCoverage
 from app.modules.reviews.application.findings_post_processor import (
     FindingsPostProcessor,
     ProcessedFinding,
@@ -140,7 +141,9 @@ def _claimed(guard: PublishingGuard | None, worker_id: str, attempt: int) -> boo
 
 
 def hashed_findings(processed: ProcessedReviewOutput) -> tuple[HashedFinding, ...]:
-    return tuple(_hashed(item) for item in (*processed.inline, *processed.body_only))
+    return tuple(
+        _hashed(item) for item in (*processed.inline, *processed.body_only, *processed.suppressed)
+    )
 
 
 def _hashed(item: ProcessedFinding) -> HashedFinding:
@@ -218,6 +221,35 @@ def _with_rule_links(
             for item in processed.inline
         ),
     )
+
+
+def _build_postprocess_response(
+    processed: ProcessedReviewOutput,
+    *,
+    run_verdict: str | None,
+    coverage: RunCoverage,
+    severities: list[str],
+    hash_: str,
+    summary_dump: dict[str, object],
+    verified: VerifiedReviewOutput | None,
+) -> dict[str, object]:
+    return {
+        "inline": len(processed.inline),
+        "body_only": len(processed.body_only),
+        **({"suppressed": len(processed.suppressed)} if processed.suppressed else {}),
+        "omitted_body_only_count": processed.omitted_body_only_count,
+        **({"review_body_budget_degraded": True} if processed.review_body_budget_degraded else {}),
+        "dropped": [
+            {"index": item.position, "drop_reason": item.drop_reason} for item in processed.dropped
+        ],
+        "verdict": run_verdict,
+        "coverage": coverage.to_json(),
+        "severity_counts": severity_counts(severities),
+        "findings_hash": hash_,
+        # D1: keep the summary here when a large llm.review_output is truncated in run actions.
+        "summary": summary_dump,
+        **_change_summary_trace(verified, processed),
+    }
 
 
 class StoreReviewOutput:
@@ -359,7 +391,10 @@ class StoreReviewOutput:
         v2_rules_to_use = (
             effective_v2_rules if effective_v2_rules is not None else context.allowed_v2_rules
         )
-        processor = FindingsPostProcessor.from_default_patterns()
+        processor = FindingsPostProcessor.from_default_patterns().with_prior_receipts(
+            inline=context.prior_inline_comments,
+            body=context.prior_body_findings,
+        )
         processed = processor.process(
             parsed,
             diff_map=context.diff_map,
@@ -405,34 +440,22 @@ class StoreReviewOutput:
         severities = [item.severity for item in findings]
         run_verdict = coverage_verdict(severities, coverage.status)
         hash_ = findings_hash(findings)
-        postprocess_response = {
-            "inline": len(processed.inline),
-            "body_only": len(processed.body_only),
-            "omitted_body_only_count": processed.omitted_body_only_count,
-            **(
-                {"review_body_budget_degraded": True}
-                if processed.review_body_budget_degraded
-                else {}
-            ),
-            "dropped": [
-                {"index": item.position, "drop_reason": item.drop_reason}
-                for item in processed.dropped
-            ],
-            "verdict": run_verdict,
-            "coverage": coverage.to_json(),
-            "severity_counts": severity_counts(severities),
-            "findings_hash": hash_,
-            # D1: keep the summary here when a large llm.review_output is truncated in run actions.
-            "summary": parsed.summary.model_dump(),
-            **_change_summary_trace(verified, processed),
-        }
+        postprocess_response = _build_postprocess_response(
+            processed,
+            run_verdict=run_verdict,
+            coverage=coverage,
+            severities=severities,
+            hash_=hash_,
+            summary_dump=parsed.summary.model_dump(),
+            verified=verified,
+        )
         final_result = {
             **postprocess_response,
             "severity_threshold": threshold_to_use,
             "max_inline": context.repository_max_inline,
             "findings": [
                 item.finding.model_dump(mode="json")
-                for item in (*processed.inline, *processed.body_only)
+                for item in (*processed.inline, *processed.body_only, *processed.suppressed)
             ],
         }
 
