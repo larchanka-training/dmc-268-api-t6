@@ -528,10 +528,10 @@ class _Ledger(InMemoryUsageLedger):
             return Decimal("1000")
         return await super().run_cost_usd(run_id)
 
-    async def record(self, context: RunCallContext, usage: LlmUsage) -> None:
+    async def record(self, context: RunCallContext, usage: LlmUsage) -> UUID:
         if self.log is not None:
             self.log.append("ledger")
-        await super().record(context, usage)
+        return await super().record(context, usage)
 
 
 class _Trace(InMemoryLlmCallTrace):

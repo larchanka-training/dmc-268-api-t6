@@ -2276,10 +2276,10 @@ def test_cancelling_lazy_fx_after_paid_answer_records_conservative_usage_and_raw
             self.record_started = asyncio.Event()
             self.release_record = asyncio.Event()
 
-        async def record(self, context: RunCallContext, usage: LlmUsage) -> None:
+        async def record(self, context: RunCallContext, usage: LlmUsage) -> UUID:
             self.record_started.set()
             await self.release_record.wait()
-            await super().record(context, usage)
+            return await super().record(context, usage)
 
     fx = WaitingFx()
     ledger = WaitingLedger()
@@ -2324,10 +2324,10 @@ def test_cancelling_paid_usage_write_finishes_ledger_and_raw_trace_once() -> Non
             self.started = asyncio.Event()
             self.release = asyncio.Event()
 
-        async def record(self, context: RunCallContext, usage: LlmUsage) -> None:
+        async def record(self, context: RunCallContext, usage: LlmUsage) -> UUID:
             self.started.set()
             await self.release.wait()
-            await super().record(context, usage)
+            return await super().record(context, usage)
 
     paid = valid(cost=0.125, cost_currency="USD")
     expected_raw = deepcopy(paid.json())

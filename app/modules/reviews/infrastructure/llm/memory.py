@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.modules.reviews.application.llm import (
     LLM_RESULT_CACHE_TOOL,
@@ -25,8 +25,9 @@ class InMemoryUsageLedger:
             Decimal(0),
         )
 
-    async def record(self, context: RunCallContext, usage: LlmUsage) -> None:
+    async def record(self, context: RunCallContext, usage: LlmUsage) -> UUID:
         self.events.append((context, usage))
+        return uuid4()
 
 
 class InMemoryLlmCallTrace:

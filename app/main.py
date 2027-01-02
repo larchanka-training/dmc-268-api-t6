@@ -67,6 +67,7 @@ from app.common.strict_json import StrictJsonRoute
 from app.modules.auth.api.agent_router import agent_router
 from app.modules.auth.api.router import auth_router
 from app.modules.auth.application.scope import AuthScope
+from app.modules.billing.api.router import router as billing_router
 from app.modules.integrations.bitbucket.api.connections import (
     router as bitbucket_connections_router,
 )
@@ -1529,3 +1530,4 @@ app.include_router(gitlab_connections_router)
 app.include_router(gitlab_webhook_router)
 app.include_router(auth_router)
 app.include_router(agent_router)
+app.include_router(billing_router)

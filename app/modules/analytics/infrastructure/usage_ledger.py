@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from enum import StrEnum
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -46,10 +46,12 @@ class SqlAlchemyUsageLedger:
         # Through str: a driver or dialect returning float must not leak binary noise.
         return Decimal(str(total or 0))
 
-    async def record(self, context: RunCallContext, usage: LlmUsage) -> None:
+    async def record(self, context: RunCallContext, usage: LlmUsage) -> UUID:
+        event_id = uuid4()
         async with self._session_factory.begin() as session:
             session.add(
                 UsageEvent(
+                    id=event_id,
                     **{self._owner.key: context.run_id},
                     workspace_id=context.workspace_id,
                     provider=usage.provider[:50],
@@ -61,3 +63,4 @@ class SqlAlchemyUsageLedger:
                     cost_usd=usage.cost_usd,
                 )
             )
+        return event_id

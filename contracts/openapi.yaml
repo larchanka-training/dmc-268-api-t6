@@ -523,6 +523,109 @@ paths:
                   - $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: Database is not configured.
+  /api/workspaces/{workspace_id}/balance:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getWorkspaceBalance
+      tags: [billing]
+      summary: Get workspace balance
+      description: Read workspace credit balance, debt, active holds, and per-engine availability (#371).
+      x-service: portal-api
+      responses:
+        "200":
+          description: Current workspace balance snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceBalance"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Database is not configured.
+  /api/workspaces/{workspace_id}/ledger:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: limit
+        in: query
+        required: false
+        schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      - name: offset
+        in: query
+        required: false
+        schema: { type: integer, minimum: 0, default: 0 }
+    get:
+      operationId: getWorkspaceLedger
+      tags: [billing]
+      summary: List workspace credit ledger entries
+      description: Read paginated workspace credit ledger entries newest first (#371).
+      x-service: portal-api
+      responses:
+        "200":
+          description: Page of workspace ledger entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+        "503":
+          description: Database is not configured.
+  /api/workspaces/{workspace_id}/billing/summary:
+    parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: since
+        in: query
+        required: false
+        schema: { type: string, format: date-time }
+      - name: until
+        in: query
+        required: false
+        schema: { type: string, format: date-time }
+    get:
+      operationId: getWorkspaceBillingSummary
+      tags: [billing]
+      summary: Get workspace charge summary
+      description: Workspace charge totals and daily UTC breakdown from credit_ledger without repository joins (#371, ADR 0002 §11.3).
+      x-service: portal-api
+      responses:
+        "200":
+          description: Workspace charge summary for the requested period.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceChargeSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+        "503":
+          description: Database is not configured.
   /api/workspaces/{workspace_id}/bitbucket/discovery:
     parameters:
       - name: workspace_id
@@ -3918,3 +4021,131 @@ components:
           minLength: 1
           maxLength: 255
           description: Exact name of the workspace to confirm permanent deletion.
+    WorkspaceBalance:
+      type: object
+      additionalProperties: false
+      required:
+        - workspaceId
+        - billingEnforcement
+        - balanceUsd
+        - debtUsd
+        - heldUsd
+        - availableFastUsd
+        - availableDeepUsd
+      properties:
+        workspaceId:
+          type: string
+          format: uuid
+        billingEnforcement:
+          type: boolean
+        balanceUsd:
+          type: string
+        debtUsd:
+          type: string
+        heldUsd:
+          type: string
+        availableFastUsd:
+          type: string
+        availableDeepUsd:
+          type: string
+    LedgerEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - workspaceId
+        - kind
+        - amountUsd
+        - runId
+        - grantId
+        - usageEventId
+        - paymentId
+        - reason
+        - expiresAt
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspaceId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - top_up
+            - usage_debit
+            - adjustment
+            - subscription_grant
+            - promo
+            - run_settlement
+            - expiry
+            - refund
+        amountUsd:
+          type: string
+        runId:
+          type: [string, "null"]
+          format: uuid
+        grantId:
+          type: [string, "null"]
+          format: uuid
+        usageEventId:
+          type: [string, "null"]
+          format: uuid
+        paymentId:
+          type: [string, "null"]
+          format: uuid
+        reason:
+          type: [string, "null"]
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    LedgerPage:
+      type: object
+      additionalProperties: false
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LedgerEntry"
+        limit:
+          type: integer
+        offset:
+          type: integer
+    WorkspaceChargeDay:
+      type: object
+      additionalProperties: false
+      required: [day, chargedUsd]
+      properties:
+        day:
+          type: string
+          format: date
+        chargedUsd:
+          type: string
+          description: >-
+            Net USD charged on this UTC day (negative when a run debited before
+            midnight UTC and failed or reversed after midnight UTC).
+    WorkspaceChargeSummary:
+      type: object
+      additionalProperties: false
+      required: [workspaceId, since, until, totalChargedUsd, days]
+      properties:
+        workspaceId:
+          type: string
+          format: uuid
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        totalChargedUsd:
+          type: string
+        days:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkspaceChargeDay"

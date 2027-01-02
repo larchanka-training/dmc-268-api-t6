@@ -34,6 +34,15 @@ erDiagram
     FINDINGS ||--o| COMMENTS : publishes
     USAGE_EVENTS o|--o| CREDIT_LEDGER : debits
     PAYMENTS o|--o| CREDIT_LEDGER : credits
+    CREDIT_LEDGER o|--o{ CREDIT_LEDGER : adjusts
+    RUNS o|--o{ CREDIT_LEDGER : settles
+    RUNS ||--o| BALANCE_HOLDS : holds
+    WORKSPACES ||--o{ BALANCE_HOLDS : reserves
+    BALANCE_HOLDS ||--o{ BALANCE_HOLD_ALLOCATIONS : splits
+    CREDIT_LEDGER ||--o{ BALANCE_HOLD_ALLOCATIONS : locks
+    WORKSPACES ||--o{ WITHDRAWAL_ATTEMPTS : requests
+    CREDIT_LEDGER ||--o| WITHDRAWAL_ATTEMPTS : freezes
+    PAYMENTS o|--o| WITHDRAWAL_ATTEMPTS : refunds
 
     WORKSPACES {
       uuid id PK
@@ -151,8 +160,52 @@ erDiagram
       uuid workspace_id FK
       uuid usage_event_id FK
       uuid payment_id FK
+      uuid run_id FK
+      uuid grant_id FK
       enum kind
       numeric amount_usd
+      timestamptz expires_at
+      varchar idempotency_key
+      text reason
+      timestamptz created_at
+    }
+    BALANCE_HOLDS {
+      uuid run_id PK
+      uuid workspace_id FK
+      varchar plan_tier
+      varchar engine
+      numeric unit_price_usd
+      numeric engine_price_usd
+      int multiplier
+      numeric price_usd
+      numeric charged_usd
+      numeric held_usd
+      bool price_fixed
+      enum status
+      timestamptz created_at
+      timestamptz updated_at
+      timestamptz released_at
+    }
+    BALANCE_HOLD_ALLOCATIONS {
+      uuid run_id PK
+      uuid grant_id PK
+      numeric amount_usd
+      timestamptz created_at
+    }
+    WITHDRAWAL_ATTEMPTS {
+      uuid id PK
+      uuid workspace_id FK
+      uuid grant_id FK
+      uuid payment_id FK
+      numeric retained_used_usd
+      numeric refund_amount_usd
+      numeric released_hold_refund_usd
+      enum status
+      varchar failure_reason
+      int retry_count
+      timestamptz next_retry_at
+      timestamptz created_at
+      timestamptz updated_at
     }
     REPO_CONVENTIONS {
       uuid id PK
