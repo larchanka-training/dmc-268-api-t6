@@ -86,6 +86,7 @@ from app.modules.reviews.application.run_failures import (
     RunFailure,
     degraded_budget_error_code,
 )
+from app.modules.reviews.application.run_trace import REDACTED_STEP_ERROR_MESSAGE
 
 _LOGGER = logging.getLogger(__name__)
 
