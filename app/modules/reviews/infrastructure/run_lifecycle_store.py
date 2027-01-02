@@ -794,7 +794,7 @@ class SqlAlchemyRunLifecycleStore:
                     repository_uuid=repository_uuid,
                 ),
                 base_ref=run.base_ref
-                if installation.provider in {VcsProviderName.BITBUCKET, VcsProviderName.GITLAB}
+                if installation.provider == VcsProviderName.BITBUCKET
                 else None,
             )
             if active

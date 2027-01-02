@@ -392,14 +392,15 @@ class GitLabRunHttp:
         if parsed[0] != self.expected_input.head_sha.lower():
             raise RunCancelled("superseded")
         target_branch = data.get("target_branch")
-        if (
-            self.expected_input.base_ref is not None
-            and target_branch != self.expected_input.base_ref
-        ):
-            raise RunFailure(
-                "pr_base_changed",
-                f"MR target branch changed from {self.expected_input.base_ref} to {target_branch}",
-            )
+        if self.expected_input.base_ref is not None:
+            if not isinstance(target_branch, str) or not target_branch:
+                raise GitLabRunHttpError("invalid_response")
+            if target_branch != self.expected_input.base_ref:
+                raise RunFailure(
+                    "pr_base_changed",
+                    f"MR target branch changed from {self.expected_input.base_ref} "
+                    f"to {target_branch}",
+                )
         if parsed[1] != self.expected_input.base_sha.lower():
             raise RunCancelled("superseded")
 

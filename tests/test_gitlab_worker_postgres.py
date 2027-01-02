@@ -542,3 +542,58 @@ def test_public_worker_fails_a_gitlab_run_on_an_invalid_rules_md_without_llm(
                     await worker
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("start_sha", ["f" * 40, "b" * 40], ids=["moved-start", "same-start"])
+def test_public_worker_fails_a_gitlab_run_retargeted_outside_the_filter_before_claim(
+    worker_stack: tuple[tuple[str, str, UUID], str], start_sha: str
+) -> None:
+    """#237 AC2: the live target left the branch filter; the run ends pr_base_changed."""
+    database, rabbit = worker_stack
+    url, schema, _ = database
+
+    async def scenario() -> None:
+        async with asyncio.timeout(40), rig(database) as fixture:
+            seeded = await pending_run(fixture)
+            async with fixture.sessions.begin() as session:
+                await session.execute(
+                    text("UPDATE runs SET available_at=now(),created_at=now(),base_ref='main'")
+                )
+                await session.execute(text("UPDATE repositories SET branch_filter='{main}'"))
+                await session.execute(
+                    text(
+                        "INSERT INTO prompt_versions (id,key,version,content,checksum,is_active) "
+                        "VALUES (:id,'review.conventions',1,'conventions',:checksum,true)"
+                    ),
+                    {"id": uuid4(), "checksum": "c" * 64},
+                )
+            source = SourceRouter()
+            source.vcs.canonical["source_project_id"] = 17
+            source.vcs.canonical["target_branch"] = "release"
+            source.vcs.canonical["diff_refs"]["start_sha"] = start_sha
+            llm = FakeLlm()
+            async with amqp_channels(rabbit, SHORT_DELAYS) as channels:
+                await publish_run(channels, fixture.sessions, seeded.run_id)
+            worker = asyncio.create_task(
+                run_worker(
+                    WorkerSettings.from_environment(
+                        runtime_env(f"{url}?options=-csearch_path%3D{schema}", rabbit)
+                    ),
+                    delays=SHORT_DELAYS,
+                    gitlab_transport_factory=lambda: httpx.MockTransport(source.response),
+                    llm_transport=httpx.MockTransport(llm),
+                )
+            )
+            try:
+                state = await wait_for_state(
+                    fixture.sessions, seeded.run_id, "succeeded", "failed", "cancelled"
+                )
+                assert state == ("failed", 1, "pr_base_changed")
+                assert llm.tasks == []
+                assert all(request.method in {"GET", "HEAD"} for request in source.requests)
+            finally:
+                worker.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker
+
+    asyncio.run(scenario())
