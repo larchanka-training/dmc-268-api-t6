@@ -697,7 +697,13 @@ def test_failed_step_records_its_error_and_duration() -> None:
     assert records == [
         (
             "vcs.fetch_diff",
-            {"error": {"type": "RunFailure", "message": "diff_fetch_failed: GitHub answered 502"}},
+            {
+                "error": {
+                    "type": "RunFailure",
+                    "message": "diff_fetch_failed: GitHub answered 502",
+                    "code": "diff_fetch_failed",
+                }
+            },
             records[0][2],
         )
     ]

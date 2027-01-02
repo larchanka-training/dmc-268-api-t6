@@ -35,6 +35,7 @@ from app.modules.reviews.application.review_ignore import (
 )
 from app.modules.reviews.application.run_coverage import project_run_coverage
 from app.modules.reviews.application.run_failures import RunSkipped
+from app.modules.reviews.application.run_trace import REDACTED_STEP_ERROR_MESSAGE
 from app.modules.reviews.application.vcs_diff import PullRequestLocator, VcsPullRequest
 from tests.review_context_stage_support import _stored
 from tests.run_coverage_fakes import code_snapshot, empty_snapshot
@@ -308,7 +309,10 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
 
     assert result is None
     [failed_resp] = [resp for name, _, resp in trace.steps if name == "context.build"]
-    assert failed_resp["error"] == {"type": "RuntimeError", "message": "context builder boom"}
+    assert failed_resp["error"] == {
+        "type": "RuntimeError",
+        "message": REDACTED_STEP_ERROR_MESSAGE,
+    }
     assert list(failed_resp["file_omissions"].values()) == [
         {"reason": "binary", "class": "excluded"}
     ]

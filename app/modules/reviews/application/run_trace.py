@@ -109,9 +109,37 @@ class TransactionalRunTrace:
         return summary
 
 
+REDACTED_STEP_ERROR_MESSAGE = "step failed (exception details withheld)"
+
+
 @dataclass
 class TracedStep:
     response: Any = None
+
+
+def step_error_payload(exc: BaseException) -> dict[str, Any]:
+    """Build a safe ``{type, message, ...}`` error dict for ``run_actions``.
+
+    Unexpected exceptions never persist ``str(exc)`` because database or transport errors
+    can embed DSNs, credentials, or SQL exposed via ``GET /api/runs/{id}/actions/...``.
+    Domain ``PolicyError`` retains its structured ``diagnostic`` and message (RFS §9);
+    expected ``RunFailure`` retains its own message and ``code``.
+    """
+    from app.modules.reviews.application.run_failures import RunFailure
+
+    if isinstance(exc, PolicyError):
+        return {
+            "type": type(exc).__name__,
+            "message": str(exc)[:1000],
+            "diagnostic": exc.diagnostic(),
+        }
+    if isinstance(exc, RunFailure):
+        return {
+            "type": type(exc).__name__,
+            "message": str(exc)[:1000],
+            "code": exc.error_code,
+        }
+    return {"type": type(exc).__name__, "message": REDACTED_STEP_ERROR_MESSAGE}
 
 
 @asynccontextmanager
@@ -131,15 +159,11 @@ async def traced_step(
         yield step
     except BaseException as exc:
         if trace is not None:
-            error: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)[:1000]}
-            if isinstance(exc, PolicyError):
-                # RFS §9: structured fields of a policy failure (also read by RunSession, #204).
-                error["diagnostic"] = exc.diagnostic()
             await trace.record(
                 run_id,
                 tool,
                 request,
-                {"error": error},
+                {"error": step_error_payload(exc)},
                 started_at,
                 int((time.monotonic() - started) * 1000),
             )

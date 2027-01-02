@@ -29,6 +29,7 @@ from app.modules.reviews.application.run_failures import (
     RunSkipped,
     classify_failure,
 )
+from app.modules.reviews.application.run_trace import REDACTED_STEP_ERROR_MESSAGE
 from app.modules.reviews.application.vcs_diff import (
     FetchVcsReviewInput,
     PullRequestLocator,
@@ -364,7 +365,7 @@ def test_optional_context_failure_keeps_the_retarget_only_when_it_exists(
     (context,) = _contexts(trace)
     assert context["error"] == {
         "type": "RuntimeError",
-        "message": "optional context enrichment failed",
+        "message": REDACTED_STEP_ERROR_MESSAGE,
     }
     assert context["diff"]["diff_old_sha"] == "c" * 40
     assert context["coverage"]["status"] == "complete"

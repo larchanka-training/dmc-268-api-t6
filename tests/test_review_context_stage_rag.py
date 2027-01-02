@@ -46,6 +46,7 @@ from app.modules.reviews.application.review_context_stage import (
     context_summary,
 )
 from app.modules.reviews.application.run_failures import RunCancelled, RunFailure, RunSkipped
+from app.modules.reviews.application.run_trace import REDACTED_STEP_ERROR_MESSAGE
 from tests.review_context_stage_support import (
     _BASE,
     _HEAD,
@@ -333,7 +334,9 @@ def test_failed_gate_is_recorded_and_the_review_continues_without_rag(error: Exc
         "default_head_sha": None,
         "stale": None,
     }
-    assert trace.steps[2][2] == {"error": {"type": type(error).__name__, "message": str(error)}}
+    assert trace.steps[2][2] == {
+        "error": {"type": type(error).__name__, "message": REDACTED_STEP_ERROR_MESSAGE}
+    }
 
 
 @pytest.mark.parametrize("failure", ["cancel", "deadline", "policy"])
@@ -472,7 +475,9 @@ def test_a_failing_rag_slot_is_recorded_and_the_other_levels_stay() -> None:
     )
     assert [step[0] for step in trace.steps] == ["policy.load", "context.build", "context.rag"]
     assert trace.steps[2][1]["index_status"] == "ready"
-    assert trace.steps[2][2] == {"error": {"type": "RuntimeError", "message": "graph unavailable"}}
+    assert trace.steps[2][2] == {
+        "error": {"type": "RuntimeError", "message": REDACTED_STEP_ERROR_MESSAGE}
+    }
 
 
 @pytest.mark.usefixtures("capable")
