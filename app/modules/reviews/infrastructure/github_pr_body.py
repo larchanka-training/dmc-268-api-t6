@@ -29,7 +29,7 @@ def _redact_token(text: str, token: str) -> str:
     return text.replace(token, "***") if token else text
 
 
-def _message(response: httpx.Response, token: str = "") -> str:
+def _message(response: httpx.Response, token: str) -> str:
     try:
         body = response.json()
     except ValueError:

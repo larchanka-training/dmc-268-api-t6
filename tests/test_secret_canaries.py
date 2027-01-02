@@ -87,7 +87,11 @@ from app.modules.reviews.application.prompt_builder import (
     RepoConventions,
     ReviewContext,
 )
-from app.modules.reviews.application.publish_run_review import PublishRunReview
+from app.modules.reviews.application.publish_run_review import (
+    PublishError,
+    PublishRunReview,
+    ReviewSubmission,
+)
 from app.modules.reviews.application.run_failures import RunFailure
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
 from app.modules.reviews.infrastructure.github_pr_body import GitHubPullRequestBody
@@ -810,8 +814,7 @@ def test_github_vcs_error_paths_keep_installation_token_canary_out_of_sinks(
 
 
 # ---------------------------------------------------------------------------
-# 6. SEC-02 (#729): GitHub review publication & PR badge error bodies echo
-# 5. GitHub publish / PR-badge error responses echoing the installation token
+# 6. SEC-02 (#729): GitHub publish / PR-badge error responses echoing token
 # ---------------------------------------------------------------------------
 
 
@@ -894,6 +897,39 @@ def test_github_publish_error_echoing_installation_token_never_reaches_run_actio
         api_run=api_run_json,
         check_run=check_run_json,
     )
+
+
+@pytest.mark.parametrize("failing", ["reviews", "head", "post", "comments"])
+def test_each_publication_request_redacts_the_token_before_the_cut(failing: str) -> None:
+    """Every request hands its token over; a token on the 500-character cut leaves no prefix."""
+    sha, pull = "a" * 40, "/repos/octo/repo/pulls/7"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        name, answer = {
+            ("GET", f"{pull}/reviews"): ("reviews", httpx.Response(200, json=[])),
+            ("GET", pull): ("head", httpx.Response(200, json={"head": {"sha": sha}})),
+            ("POST", f"{pull}/reviews"): ("post", httpx.Response(200, json={"id": 1})),
+            ("GET", f"{pull}/reviews/1/comments"): ("comments", httpx.Response(200, json=[])),
+        }[request.method, request.url.path]
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        return httpx.Response(403, text="x" * 490 + token) if name == failing else answer
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ) as client:
+            gateway = GitHubPullRequestReviewGateway(
+                client=client,
+                token_provider=StaticGitHubInstallationAccessTokenProvider(
+                    INSTALLATION_TOKEN_CANARY
+                ),
+            )
+            submission = ReviewSubmission(17, "octo/repo", 7, sha, "COMMENT", "body", (), "f" * 64)
+            await gateway.submit_review(submission, checkpoint=provider_checkpoint)
+
+    with pytest.raises(PublishError) as caught:
+        asyncio.run(scenario())
+    assert str(caught.value) == "x" * 490 + "***"
 
 
 @pytest.mark.parametrize("body_kind", ["json_message", "raw_text"])

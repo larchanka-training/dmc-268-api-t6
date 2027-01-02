@@ -330,7 +330,7 @@ def test_publish_error_uses_shared_retry_after_parser(
         429, headers=httpx.Headers(raw_headers), json={"message": "slow down"}
     )
 
-    error = _publish_error(response)
+    error = _publish_error(response, "")
 
     assert error.kind == "retryable"
     assert error.http_status == 429
@@ -344,7 +344,7 @@ def test_publish_error_403_ignores_non_numeric_retry_after_without_raising() -> 
         json={"message": "Resource not accessible by integration"},
     )
 
-    error = _publish_error(response)
+    error = _publish_error(response, "")
 
     assert error.kind == "forbidden"
     assert error.http_status == 403

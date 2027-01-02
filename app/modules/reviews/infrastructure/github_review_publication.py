@@ -128,7 +128,7 @@ def _bearer_token(headers: dict[str, str]) -> str:
     return headers.get("Authorization", "").removeprefix("Bearer ")
 
 
-def _publish_error(response: httpx.Response, token: str = "") -> PublishError:
+def _publish_error(response: httpx.Response, token: str) -> PublishError:
     status = response.status_code
     try:
         message = _redact_token(str(response.json().get("message", "")), token)
