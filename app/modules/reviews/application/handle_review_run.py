@@ -614,11 +614,10 @@ class HandleReviewRun:
                 await uow.commit()
             if requeued and message is not None:
                 _LOGGER.warning(
-                    "Run %s attempt %s failed with %s (%s); retry in %s via the %s queue",
+                    "Run %s attempt %s failed with %s; retry in %s via the %s queue",
                     claimed.run_id,
                     claimed.attempt,
                     failure.error_code,
-                    failure.message,
                     delay,
                     key,
                 )

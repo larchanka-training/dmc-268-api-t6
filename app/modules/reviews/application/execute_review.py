@@ -510,11 +510,11 @@ class ExecuteReviewRun:
             failure = classify_failure(exc)
             if failure.error_code != LlmErrorCode.CONTEXT_OVERFLOW.value:
                 raise
+            # Omit exc_info: a provider 413/400 context-overflow error may quote prompt/diff text.
             _LOGGER.warning(
                 "Review context overflow run_id=%s code=%s; publishing incomplete coverage",
                 run_id,
                 failure.error_code,
-                exc_info=exc,
             )
             return None
         if isinstance(reply, ReviewReply):

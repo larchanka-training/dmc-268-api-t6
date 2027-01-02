@@ -1159,7 +1159,6 @@ def test_http_client_loggers_stay_quiet_at_debug() -> None:
         assert not logging.getLogger(name).isEnabledFor(logging.INFO), name
 
 
-@pytest.mark.xfail(strict=True, reason="#730: the retry warning quotes the provider error text")
 def test_secret_like_diff_line_quoted_by_the_llm_stays_out_of_worker_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
