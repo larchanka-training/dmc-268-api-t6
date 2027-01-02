@@ -4072,6 +4072,15 @@ components:
           format: uuid
         kind:
           type: string
+          enum:
+            - top_up
+            - usage_debit
+            - adjustment
+            - subscription_grant
+            - promo
+            - run_settlement
+            - expiry
+            - refund
         amountUsd:
           type: string
         runId:
@@ -4117,6 +4126,9 @@ components:
           format: date
         chargedUsd:
           type: string
+          description: >-
+            Net USD charged on this UTC day (negative when a run debited before
+            midnight UTC and failed or reversed after midnight UTC).
     WorkspaceChargeSummary:
       type: object
       additionalProperties: false

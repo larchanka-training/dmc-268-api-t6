@@ -116,24 +116,24 @@ class CreditLedger(Base):
             name="ck_credit_ledger_usage_debit",
         ),
         CheckConstraint(
-            "kind != 'subscription_grant' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
+            "kind::text != 'subscription_grant' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
             name="ck_credit_ledger_subscription_grant",
         ),
         CheckConstraint(
-            "kind != 'promo' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
+            "kind::text != 'promo' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
             name="ck_credit_ledger_promo",
         ),
         CheckConstraint(
-            "kind != 'run_settlement' OR (amount_usd < 0 AND run_id IS NOT NULL "
+            "kind::text != 'run_settlement' OR (amount_usd < 0 AND run_id IS NOT NULL "
             "AND grant_id IS NOT NULL)",
             name="ck_credit_ledger_run_settlement",
         ),
         CheckConstraint(
-            "kind != 'expiry' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
+            "kind::text != 'expiry' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
             name="ck_credit_ledger_expiry",
         ),
         CheckConstraint(
-            "kind != 'refund' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
+            "kind::text != 'refund' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
             name="ck_credit_ledger_refund",
         ),
     )

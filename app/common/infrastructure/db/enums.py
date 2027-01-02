@@ -60,14 +60,14 @@ class PaymentStatus(StrEnum):
 
 
 class LedgerKind(StrEnum):
-    SUBSCRIPTION_GRANT = "subscription_grant"
-    PROMO = "promo"
     TOP_UP = "top_up"
     USAGE_DEBIT = "usage_debit"
+    ADJUSTMENT = "adjustment"
+    SUBSCRIPTION_GRANT = "subscription_grant"
+    PROMO = "promo"
     RUN_SETTLEMENT = "run_settlement"
     EXPIRY = "expiry"
     REFUND = "refund"
-    ADJUSTMENT = "adjustment"
 
 
 class BalanceHoldStatus(StrEnum):

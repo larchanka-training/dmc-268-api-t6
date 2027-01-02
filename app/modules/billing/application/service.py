@@ -1,19 +1,21 @@
-"""DTOs and ports for workspace billing ledger, holds, jobs, and read API (#371 Part 1)."""
+"""DTOs, ports, and per-workspace maintenance use cases for billing ledger (#371 Part 1)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
-from app.common.infrastructure.db.enums import (
+from app.common.application.unit_of_work import UnitOfWork
+from app.modules.billing.domain.ledger import (
     BalanceHoldStatus,
     LedgerKind,
     WithdrawalAttemptStatus,
 )
-from app.modules.billing.domain.pricing import PlanTier
+from app.modules.billing.domain.pricing import ZERO, PlanTier, quantize_money
 
 
 @dataclass(frozen=True)
@@ -109,3 +111,52 @@ class BillingLedgerReadPort(Protocol):
     async def get_workspace_charge_summary(
         self, workspace_id: UUID, *, since: datetime, until: datetime
     ) -> WorkspaceChargeSummary: ...
+
+
+class BillingMaintenanceUnitOfWork(UnitOfWork, Protocol):
+    async def expire_workspace_grants(
+        self, workspace_id: UUID, *, now: datetime
+    ) -> ExpiryResult: ...
+
+    async def release_workspace_active_holds(self, workspace_id: UUID, *, now: datetime) -> int: ...
+
+
+class BillingMaintenanceCandidatesPort(Protocol):
+    async def list_workspaces_with_expired_grants(self, *, now: datetime) -> tuple[UUID, ...]: ...
+
+    async def list_workspaces_with_active_holds(self) -> tuple[UUID, ...]: ...
+
+
+async def expire_grants(
+    candidates: BillingMaintenanceCandidatesPort,
+    uow_factory: Callable[[], BillingMaintenanceUnitOfWork],
+    *,
+    now: datetime | None = None,
+) -> ExpiryResult:
+    """Expire free grant remainders using one short transaction per workspace (§5, §10.6)."""
+    ts = now or datetime.now(UTC)
+    expired_count = 0
+    expired_total = ZERO
+    for workspace_id in await candidates.list_workspaces_with_expired_grants(now=ts):
+        async with uow_factory() as uow:
+            result = await uow.expire_workspace_grants(workspace_id, now=ts)
+            await uow.commit()
+        expired_count += result.expired_grants
+        expired_total = quantize_money(expired_total + result.expired_usd)
+    return ExpiryResult(expired_grants=expired_count, expired_usd=expired_total)
+
+
+async def release_active_holds_for_disabled_flag(
+    candidates: BillingMaintenanceCandidatesPort,
+    uow_factory: Callable[[], BillingMaintenanceUnitOfWork],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Release active holds when enforcement turns off, one transaction per workspace (§16)."""
+    ts = now or datetime.now(UTC)
+    released = 0
+    for workspace_id in await candidates.list_workspaces_with_active_holds():
+        async with uow_factory() as uow:
+            released += await uow.release_workspace_active_holds(workspace_id, now=ts)
+            await uow.commit()
+    return released

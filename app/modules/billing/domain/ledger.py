@@ -5,10 +5,36 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
 from uuid import UUID
 
-from app.common.infrastructure.db.enums import LedgerKind
 from app.modules.billing.domain.pricing import ZERO, quantize_money
+
+
+class LedgerKind(StrEnum):
+    TOP_UP = "top_up"
+    USAGE_DEBIT = "usage_debit"
+    ADJUSTMENT = "adjustment"
+    SUBSCRIPTION_GRANT = "subscription_grant"
+    PROMO = "promo"
+    RUN_SETTLEMENT = "run_settlement"
+    EXPIRY = "expiry"
+    REFUND = "refund"
+
+
+class BalanceHoldStatus(StrEnum):
+    ACTIVE = "active"
+    RELEASED = "released"
+
+
+class WithdrawalAttemptStatus(StrEnum):
+    PENDING = "pending"
+    REFUND_FAILED = "refund_failed"
+    SUCCEEDED = "succeeded"
+    CLOSED_NO_REFUND = "closed_no_refund"
+    MANUAL_PAYOUT_REQUIRED = "manual_payout_required"
+    DISPUTED = "disputed"
+
 
 GRANT_KINDS: frozenset[LedgerKind] = frozenset(
     {LedgerKind.SUBSCRIPTION_GRANT, LedgerKind.PROMO, LedgerKind.TOP_UP}
@@ -46,6 +72,15 @@ class GrantSnapshot:
         if self.withdrawal_frozen or self.is_expired(now):
             return False
         return not (engine == "deep" and self.kind in _DEEP_EXCLUDED_KINDS)
+
+    def spendable_by_run(self, engine: str, *, now: datetime) -> Decimal:
+        """Free balance; of an expired or frozen grant only the run's own hold (ADR §5, §9)."""
+        if engine == "deep" and self.kind in _DEEP_EXCLUDED_KINDS:
+            return ZERO
+        free = self.free_for_others()
+        if self.withdrawal_frozen or self.is_expired(now):
+            return min(free, self.held_by_self_usd)
+        return free
 
     def free_for_others(self) -> Decimal:
         """Balance available for a new hold/debit without touching other runs' holds."""
@@ -91,12 +126,12 @@ def available_balance_for_engine(
     """Available balance for ``engine`` per ADR 0002 §5 and §5.2.
 
     Includes workspace debt (even on expired grants), excludes withdrawal-frozen and
-    expired grants from positive balance, and subtracts only other runs' holds on
-    grants eligible for ``engine``.
+    expired grants from positive balance (except the run's own hold), and subtracts
+    only other runs' holds on grants eligible for ``engine``.
     """
     debt = workspace_debt(grants)
     positive = sum(
-        (g.free_for_others() for g in grants if g.eligible_for(engine, now=now)),
+        (g.spendable_by_run(engine, now=now) for g in grants),
         ZERO,
     )
     return quantize_money(debt + positive)
@@ -110,7 +145,7 @@ def allocate_amount(
     now: datetime,
     prefer_grant_ids: tuple[UUID, ...] = (),
 ) -> tuple[tuple[UUID, Decimal], ...]:
-    """Allocate ``amount`` across eligible active grants in ADR §5 order.
+    """Allocate ``amount`` across eligible grants in ADR §5 order.
 
     When ``prefer_grant_ids`` is given (e.g. debiting a run's own held grants first),
     those grants are consumed before other eligible grants; zero slices are omitted.
@@ -119,14 +154,14 @@ def allocate_amount(
     if remaining <= ZERO:
         return ()
     preferred = set(prefer_grant_ids)
-    eligible = [g for g in grants if g.eligible_for(engine, now=now) and g.free_for_others() > ZERO]
+    eligible = [g for g in grants if g.spendable_by_run(engine, now=now) > ZERO]
     eligible.sort(key=lambda g: (0 if g.grant_id in preferred else 1, *grant_sort_key(g)))
 
     slices: list[tuple[UUID, Decimal]] = []
     for grant in eligible:
         if remaining <= ZERO:
             break
-        take = min(grant.free_for_others(), remaining)
+        take = min(grant.spendable_by_run(engine, now=now), remaining)
         if take > ZERO:
             slices.append((grant.grant_id, quantize_money(take)))
             remaining = quantize_money(remaining - take)
@@ -166,6 +201,7 @@ def expired_grant_debt_adjustment(
     grant_amount: Decimal,
     already_refunded_or_disputed: Decimal,
     expired_amount: Decimal,
+    already_offset: Decimal,
     event_amount: Decimal,
 ) -> tuple[Decimal, Decimal]:
     """Split a refund/dispute on an expired grant into ``(applied_event, expiry_offset)``.
@@ -179,7 +215,6 @@ def expired_grant_debt_adjustment(
     applied = quantize_money(min(max(ZERO, event_amount), cap))
     if applied <= ZERO:
         return ZERO, ZERO
-    already_offset = min(expired_amount, already_refunded_or_disputed)
     remaining_expired = quantize_money(max(ZERO, expired_amount - already_offset))
     offset = quantize_money(min(applied, remaining_expired))
     return applied, offset

@@ -27,12 +27,43 @@ _WITHDRAWAL_STATUS_ENUM = postgresql.ENUM(
     "disputed",
     name="withdrawal_attempt_status",
 )
+_OLD_KIND_CHECKS = {
+    "ck_credit_ledger_top_up": ("kind != 'top_up' OR (amount_usd > 0 AND payment_id IS NOT NULL)"),
+    "ck_credit_ledger_usage_debit": (
+        "kind != 'usage_debit' OR (amount_usd < 0 AND usage_event_id IS NOT NULL)"
+    ),
+}
+_NEW_LEDGER_CHECKS = (
+    ("ck_credit_ledger_nonzero", "amount_usd <> 0"),
+    (
+        "ck_credit_ledger_subscription_grant",
+        "kind::text != 'subscription_grant' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
+    ),
+    (
+        "ck_credit_ledger_promo",
+        "kind::text != 'promo' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
+    ),
+    (
+        "ck_credit_ledger_run_settlement",
+        "kind::text != 'run_settlement' OR (amount_usd < 0 AND run_id IS NOT NULL "
+        "AND grant_id IS NOT NULL)",
+    ),
+    (
+        "ck_credit_ledger_expiry",
+        "kind::text != 'expiry' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
+    ),
+    (
+        "ck_credit_ledger_refund",
+        "kind::text != 'refund' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
+    ),
+)
 
 
-def upgrade() -> None:
-    with op.get_context().autocommit_block():
-        for kind in _NEW_LEDGER_KINDS:
-            op.execute(sa.text(f"ALTER TYPE ledger_kind ADD VALUE IF NOT EXISTS '{kind}'"))
+def _extend_credit_ledger_columns_and_indexes() -> None:
+    # PostgreSQL 12+ supports ALTER TYPE ADD VALUE inside a transaction block as long as
+    # the new labels are not used in row writes or enum-typed CHECKs in the same tx.
+    for kind in _NEW_LEDGER_KINDS:
+        op.execute(sa.text(f"ALTER TYPE ledger_kind ADD VALUE IF NOT EXISTS '{kind}'"))
 
     op.add_column("credit_ledger", sa.Column("run_id", sa.Uuid(), nullable=True))
     op.add_column("credit_ledger", sa.Column("grant_id", sa.Uuid(), nullable=True))
@@ -61,9 +92,7 @@ def upgrade() -> None:
         postgresql_where=sa.text("idempotency_key IS NOT NULL"),
     )
     op.create_index(
-        "ix_credit_ledger_workspace_created",
-        "credit_ledger",
-        ["workspace_id", "created_at"],
+        "ix_credit_ledger_workspace_created", "credit_ledger", ["workspace_id", "created_at"]
     )
     op.create_index(
         "ix_credit_ledger_run_id",
@@ -78,34 +107,13 @@ def upgrade() -> None:
         postgresql_where=sa.text("grant_id IS NOT NULL"),
     )
 
-    op.create_check_constraint("ck_credit_ledger_nonzero", "credit_ledger", "amount_usd <> 0")
-    op.create_check_constraint(
-        "ck_credit_ledger_subscription_grant",
-        "credit_ledger",
-        "kind != 'subscription_grant' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
-    )
-    op.create_check_constraint(
-        "ck_credit_ledger_promo",
-        "credit_ledger",
-        "kind != 'promo' OR (amount_usd > 0 AND expires_at IS NOT NULL)",
-    )
-    op.create_check_constraint(
-        "ck_credit_ledger_run_settlement",
-        "credit_ledger",
-        "kind != 'run_settlement' OR (amount_usd < 0 AND run_id IS NOT NULL "
-        "AND grant_id IS NOT NULL)",
-    )
-    op.create_check_constraint(
-        "ck_credit_ledger_expiry",
-        "credit_ledger",
-        "kind != 'expiry' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
-    )
-    op.create_check_constraint(
-        "ck_credit_ledger_refund",
-        "credit_ledger",
-        "kind != 'refund' OR (amount_usd < 0 AND grant_id IS NOT NULL)",
-    )
 
+def _add_credit_ledger_checks() -> None:
+    for name, condition in _NEW_LEDGER_CHECKS:
+        op.create_check_constraint(name, "credit_ledger", condition)
+
+
+def _create_balance_holds_tables() -> None:
     op.create_table(
         "balance_holds",
         sa.Column("run_id", sa.Uuid(), nullable=False),
@@ -119,12 +127,7 @@ def upgrade() -> None:
         sa.Column("charged_usd", sa.Numeric(12, 6), server_default="0", nullable=False),
         sa.Column("held_usd", sa.Numeric(12, 6), nullable=False),
         sa.Column("price_fixed", sa.Boolean(), server_default="false", nullable=False),
-        sa.Column(
-            "status",
-            _HOLD_STATUS_ENUM,
-            server_default="active",
-            nullable=False,
-        ),
+        sa.Column("status", _HOLD_STATUS_ENUM, server_default="active", nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -151,7 +154,6 @@ def upgrade() -> None:
     op.create_index(
         "ix_balance_holds_workspace_status", "balance_holds", ["workspace_id", "status"]
     )
-
     op.create_table(
         "balance_hold_allocations",
         sa.Column("run_id", sa.Uuid(), nullable=False),
@@ -172,6 +174,8 @@ def upgrade() -> None:
         "ix_balance_hold_allocations_grant_id", "balance_hold_allocations", ["grant_id"]
     )
 
+
+def _create_withdrawal_attempts_table() -> None:
     op.create_table(
         "withdrawal_attempts",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -183,12 +187,7 @@ def upgrade() -> None:
         sa.Column(
             "released_hold_refund_usd", sa.Numeric(12, 6), server_default="0", nullable=False
         ),
-        sa.Column(
-            "status",
-            _WITHDRAWAL_STATUS_ENUM,
-            server_default="pending",
-            nullable=False,
-        ),
+        sa.Column("status", _WITHDRAWAL_STATUS_ENUM, server_default="pending", nullable=False),
         sa.Column("failure_reason", sa.String(128), nullable=True),
         sa.Column("retry_count", sa.Integer(), server_default="0", nullable=False),
         sa.Column("next_retry_at", sa.DateTime(timezone=True), nullable=True),
@@ -225,7 +224,46 @@ def upgrade() -> None:
     )
 
 
+def _refuse_if_rows_need_this_schema() -> None:
+    remaining = op.get_bind().scalar(
+        sa.text(
+            "SELECT (SELECT count(*) FROM credit_ledger WHERE kind::text NOT IN "
+            "('top_up', 'usage_debit', 'adjustment')) + (SELECT count(*) FROM (SELECT 1 FROM "
+            "credit_ledger WHERE usage_event_id IS NOT NULL GROUP BY usage_event_id "
+            "HAVING count(*) > 1) AS split)"
+        )
+    )
+    if remaining:
+        raise RuntimeError(
+            "Cannot downgrade 20270102_0083: credit_ledger has rows of the new kinds or debits "
+            "split across grants"
+        )
+
+
+def _restore_old_ledger_kind() -> None:
+    # The old CHECKs compare with the old type, so they leave before the swap and come back after.
+    for name in _OLD_KIND_CHECKS:
+        op.drop_constraint(name, "credit_ledger", type_="check")
+    op.execute("ALTER TYPE ledger_kind RENAME TO ledger_kind_old")
+    op.execute("CREATE TYPE ledger_kind AS ENUM ('top_up', 'usage_debit', 'adjustment')")
+    op.execute(
+        "ALTER TABLE credit_ledger ALTER COLUMN kind TYPE ledger_kind USING kind::text::ledger_kind"
+    )
+    op.execute("DROP TYPE ledger_kind_old")
+    for name, condition in _OLD_KIND_CHECKS.items():
+        op.create_check_constraint(name, "credit_ledger", condition)
+
+
+def upgrade() -> None:
+    _extend_credit_ledger_columns_and_indexes()
+    _add_credit_ledger_checks()
+    _create_balance_holds_tables()
+    _create_withdrawal_attempts_table()
+
+
 def downgrade() -> None:
+    _refuse_if_rows_need_this_schema()
+
     op.drop_index("ix_withdrawal_attempts_workspace_status", table_name="withdrawal_attempts")
     op.drop_index("uq_withdrawal_attempts_grant", table_name="withdrawal_attempts")
     op.drop_table("withdrawal_attempts")
@@ -238,14 +276,7 @@ def downgrade() -> None:
     op.drop_table("balance_holds")
     _HOLD_STATUS_ENUM.drop(op.get_bind(), checkfirst=True)
 
-    for name in (
-        "ck_credit_ledger_refund",
-        "ck_credit_ledger_expiry",
-        "ck_credit_ledger_run_settlement",
-        "ck_credit_ledger_promo",
-        "ck_credit_ledger_subscription_grant",
-        "ck_credit_ledger_nonzero",
-    ):
+    for name, _ in reversed(_NEW_LEDGER_CHECKS):
         op.drop_constraint(name, "credit_ledger", type_="check")
 
     op.drop_index("ix_credit_ledger_grant_id", table_name="credit_ledger")
@@ -266,3 +297,5 @@ def downgrade() -> None:
     op.drop_column("credit_ledger", "expires_at")
     op.drop_column("credit_ledger", "grant_id")
     op.drop_column("credit_ledger", "run_id")
+
+    _restore_old_ledger_kind()

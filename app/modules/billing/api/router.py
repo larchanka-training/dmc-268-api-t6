@@ -7,12 +7,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import AwareDatetime
 
 from app.bootstrap.billing import billing_enforcement_enabled, get_billing_ledger_reader
 from app.bootstrap.portal_auth import get_auth_scope
 from app.modules.auth.application.scope import AuthScope
 from app.modules.billing.application.service import BillingLedgerReadPort
-from app.modules.reviews.api.dtos import ApiDto
+from app.modules.reviews.api.dtos import ApiDto, UtcDatetime
 
 router = APIRouter(
     prefix="/api/workspaces/{workspace_id}",
@@ -41,8 +42,8 @@ class LedgerEntryDto(ApiDto):
     usage_event_id: UUID | None
     payment_id: UUID | None
     reason: str | None
-    expires_at: datetime | None
-    created_at: datetime
+    expires_at: UtcDatetime | None
+    created_at: UtcDatetime
 
 
 class LedgerPageDto(ApiDto):
@@ -58,8 +59,8 @@ class WorkspaceChargeDayDto(ApiDto):
 
 class WorkspaceChargeSummaryDto(ApiDto):
     workspace_id: UUID
-    since: datetime
-    until: datetime
+    since: UtcDatetime
+    until: UtcDatetime
     total_charged_usd: str
     days: list[WorkspaceChargeDayDto]
 
@@ -125,8 +126,8 @@ async def get_workspace_billing_summary(
     workspace_id: UUID,
     scope: Annotated[AuthScope, Depends(get_auth_scope)],
     reader: Annotated[BillingLedgerReadPort, Depends(get_billing_ledger_reader)],
-    since: Annotated[datetime | None, Query()] = None,
-    until: Annotated[datetime | None, Query()] = None,
+    since: Annotated[AwareDatetime | None, Query()] = None,
+    until: Annotated[AwareDatetime | None, Query()] = None,
 ) -> WorkspaceChargeSummaryDto:
     _require_workspace(workspace_id, scope)
     end = until if until is not None else datetime.now(UTC)

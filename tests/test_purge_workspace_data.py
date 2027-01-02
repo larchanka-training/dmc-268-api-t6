@@ -77,10 +77,13 @@ _PRESERVED_TABLES = frozenset(
         "github_user_profiles",
         "prompt_versions",
         # Financial/audit tables retained per ADR 0003 §6.
+        "balance_hold_allocations",
+        "balance_holds",
         "comments",
         "credit_ledger",
         "payments",
         "usage_events",
+        "withdrawal_attempts",
         # Webhook receipts retained 30 days by webhook-worker (ADR 0003 §6).
         "bitbucket_push_retry_candidates",
         "github_installation_removal_effects",

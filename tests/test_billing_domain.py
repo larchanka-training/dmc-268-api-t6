@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from app.bootstrap.billing import billing_enforcement_enabled, get_billing_ledger_reader
 from app.bootstrap.portal_auth import get_auth_scope
-from app.common.infrastructure.db.enums import LedgerKind
 from app.main import app
 from app.modules.auth.application.scope import AuthScope
 from app.modules.billing.application.service import (
@@ -21,6 +20,7 @@ from app.modules.billing.application.service import (
 )
 from app.modules.billing.domain.ledger import (
     GrantSnapshot,
+    LedgerKind,
     allocate_amount,
     allocate_debt_payoff,
     available_balance_for_engine,
@@ -37,6 +37,7 @@ from app.modules.billing.domain.pricing import (
 )
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+LOCAL = datetime(2027, 1, 2, 14, 0, tzinfo=timezone(timedelta(hours=2)))
 WS = UUID("10000000-0000-0000-0000-000000000001")
 OTHER_WS = UUID("10000000-0000-0000-0000-000000000002")
 G1 = UUID("20000000-0000-0000-0000-000000000001")
@@ -124,6 +125,26 @@ def test_equal_expires_at_spends_earlier_created_grant_first() -> None:
     assert slices == ((G1, Decimal("1.000000")), (G2, Decimal("0.500000")))
 
 
+def test_frozen_and_expired_grants_allow_only_runs_own_hold() -> None:
+    frozen_no_hold = _grant(G1, LedgerKind.TOP_UP, "5.00", frozen=True)
+    expired_own_hold = _grant(
+        G2, LedgerKind.TOP_UP, "1.00", balance="0.50", expires_in_days=-1, held_self="0.20"
+    )
+    frozen_own_hold = _grant(
+        G3, LedgerKind.TOP_UP, "1.00", balance="0.10", frozen=True, held_self="0.20"
+    )
+
+    assert frozen_no_hold.spendable_by_run("fast", now=NOW) == Decimal("0")
+    assert expired_own_hold.spendable_by_run("fast", now=NOW) == Decimal("0.200000")
+    assert frozen_own_hold.spendable_by_run("fast", now=NOW) == Decimal("0.100000")
+    assert available_balance_for_engine(
+        [frozen_no_hold, expired_own_hold, frozen_own_hold], "fast", now=NOW
+    ) == Decimal("0.300000")
+    assert allocate_amount(
+        [frozen_no_hold, expired_own_hold], Decimal("0.20"), "fast", now=NOW
+    ) == ((G2, Decimal("0.200000")),)
+
+
 def test_frozen_and_expired_grants_excluded_while_debt_applies_to_all_engines() -> None:
     frozen = _grant(G1, LedgerKind.TOP_UP, "5.00", frozen=True)
     expired_debt = _grant(G2, LedgerKind.TOP_UP, "5.00", balance="-2.00", expires_in_days=-1)
@@ -156,15 +177,30 @@ def test_expired_grant_refund_and_dispute_keep_negative_only_on_spent_part() -> 
         grant_amount=Decimal("10.00"),
         already_refunded_or_disputed=Decimal("0"),
         expired_amount=Decimal("6.00"),
+        already_offset=Decimal("0"),
         event_amount=Decimal("10.00"),
     )
     assert (applied, offset) == (Decimal("10.000000"), Decimal("6.000000"))
+
+    # Refund before expiry ($5, no offset yet), then $4 expired, then dispute $5 -> offset $4.
+    applied_after_pre_refund, offset_after_pre_refund = expired_grant_debt_adjustment(
+        grant_amount=Decimal("10.00"),
+        already_refunded_or_disputed=Decimal("5.00"),
+        expired_amount=Decimal("4.00"),
+        already_offset=Decimal("0"),
+        event_amount=Decimal("5.00"),
+    )
+    assert (applied_after_pre_refund, offset_after_pre_refund) == (
+        Decimal("5.000000"),
+        Decimal("4.000000"),
+    )
 
     # A second event cannot push total refunds + disputes past the grant amount.
     applied2, offset2 = expired_grant_debt_adjustment(
         grant_amount=Decimal("10.00"),
         already_refunded_or_disputed=Decimal("10.00"),
         expired_amount=Decimal("6.00"),
+        already_offset=Decimal("6.00"),
         event_amount=Decimal("2.00"),
     )
     assert (applied2, offset2) == (Decimal("0.000000"), Decimal("0.000000"))
@@ -201,8 +237,8 @@ class _FakeReader:
                 usage_event_id=None,
                 payment_id=None,
                 reason=None,
-                expires_at=NOW + timedelta(days=365),
-                created_at=NOW,
+                expires_at=LOCAL + timedelta(days=365),
+                created_at=LOCAL,
             ),
         )
 
@@ -211,14 +247,14 @@ class _FakeReader:
     ) -> WorkspaceChargeSummary:
         return WorkspaceChargeSummary(
             workspace_id=workspace_id,
-            since=since,
-            until=until,
+            since=since.astimezone(timezone(timedelta(hours=2))),
+            until=until.astimezone(timezone(timedelta(hours=2))),
             total_charged_usd=Decimal("0.400000"),
             days=(WorkspaceChargeDay(day=NOW.date(), charged_usd=Decimal("0.400000")),),
         )
 
 
-def test_billing_read_endpoints_enforce_workspace_scope_and_serialize_strings() -> None:
+def test_billing_read_endpoints_enforce_workspace_scope_utc_and_422() -> None:
     overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_auth_scope] = lambda: AuthScope(user_id=7, workspace_ids=(WS,))
     app.dependency_overrides[get_billing_ledger_reader] = lambda: _FakeReader()
@@ -233,7 +269,9 @@ def test_billing_read_endpoints_enforce_workspace_scope_and_serialize_strings() 
 
         led = client.get(f"/api/workspaces/{WS}/ledger")
         assert led.status_code == 200
-        assert led.json()["items"][0]["kind"] == "top_up"
+        item = led.json()["items"][0]
+        assert item["kind"] == "top_up"
+        assert item["createdAt"] == "2027-01-02T12:00:00Z"
 
         bad = client.get(
             f"/api/workspaces/{WS}/billing/summary",
@@ -241,9 +279,26 @@ def test_billing_read_endpoints_enforce_workspace_scope_and_serialize_strings() 
         )
         assert bad.status_code == 422
 
-        summary = client.get(f"/api/workspaces/{WS}/billing/summary")
+        naive_since = client.get(
+            f"/api/workspaces/{WS}/billing/summary",
+            params={"since": "2027-01-01T00:00:00"},
+        )
+        assert naive_since.status_code == 422
+
+        naive_until = client.get(
+            f"/api/workspaces/{WS}/billing/summary",
+            params={"until": "2027-01-02T00:00:00"},
+        )
+        assert naive_until.status_code == 422
+
+        summary = client.get(
+            f"/api/workspaces/{WS}/billing/summary",
+            params={"since": "2027-01-01T00:00:00Z", "until": "2027-01-02T00:00:00Z"},
+        )
         assert summary.status_code == 200
         assert summary.json()["totalChargedUsd"] == "0.400000"
+        assert summary.json()["since"].endswith("Z")
+        assert summary.json()["until"].endswith("Z")
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(overrides)

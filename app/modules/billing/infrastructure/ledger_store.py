@@ -3,25 +3,29 @@
 Every mutation acquires a row-level lock on ``workspaces`` so concurrent claims, gate-2
 updates, debits, settlements, debt payoffs, and hourly expirations serialize with zero
 overdraft and zero lost writes.
+
+Only ``record_call_debit`` and ``settle_run`` open and commit their own short
+transactions (the narrow exception in ADR 0002 §3.3). All other write methods accept an
+``AsyncSession`` from the caller's use case and only call ``flush()``.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Literal, cast
+from types import TracebackType
+from typing import Literal, Self, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.common.infrastructure.db.enums import (
-    BalanceHoldStatus,
-    LedgerKind,
-    WithdrawalAttemptStatus,
-)
+from app.common.infrastructure.db.enums import BalanceHoldStatus as DbBalanceHoldStatus
+from app.common.infrastructure.db.enums import LedgerKind as DbLedgerKind
+from app.common.infrastructure.db.enums import WithdrawalAttemptStatus as DbWithdrawalAttemptStatus
 from app.modules.analytics.infrastructure.models import UsageEvent
 from app.modules.billing.application.service import (
     BalanceView,
@@ -36,7 +40,11 @@ from app.modules.billing.application.service import (
 from app.modules.billing.domain.ledger import (
     DEBT_PAYOFF_ELIGIBLE_KINDS,
     GRANT_KINDS,
+    SOURCE_PRIORITY,
+    BalanceHoldStatus,
     GrantSnapshot,
+    LedgerKind,
+    WithdrawalAttemptStatus,
     allocate_amount,
     allocate_debt_payoff,
     available_balance_for_engine,
@@ -64,7 +72,8 @@ from app.modules.workspaces.infrastructure.models import Workspace
 
 RunSettlementOutcome = Literal["succeeded", "failed", "cancelled", "skipped"]
 
-_CHARGE_KINDS = (LedgerKind.USAGE_DEBIT, LedgerKind.RUN_SETTLEMENT)
+_CHARGE_DB_KINDS = (DbLedgerKind.USAGE_DEBIT, DbLedgerKind.RUN_SETTLEMENT)
+_GRANT_DB_KINDS = tuple(DbLedgerKind(k.value) for k in GRANT_KINDS)
 _REVERSAL_REASON_FAILED = "run_failed_reversal"
 _REVERSAL_REASON_FALLBACK = "engine_fallback"
 _REASON_DISPUTE = "dispute"
@@ -73,13 +82,30 @@ _REASON_EXPIRED_OFFSET = "expired_grant_offset"
 _REASON_DEBT_SETTLEMENT = "debt_settlement"
 _REASON_EXPIRY = "grant_expiry"
 _REASON_REFUND_FAILED = "refund_failed_reversal"
+_FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
 _FREEZING_WITHDRAWAL_STATUSES = (
-    WithdrawalAttemptStatus.PENDING,
-    WithdrawalAttemptStatus.REFUND_FAILED,
-    WithdrawalAttemptStatus.MANUAL_PAYOUT_REQUIRED,
-    WithdrawalAttemptStatus.SUCCEEDED,
-    WithdrawalAttemptStatus.CLOSED_NO_REFUND,
+    DbWithdrawalAttemptStatus.PENDING,
+    DbWithdrawalAttemptStatus.REFUND_FAILED,
+    DbWithdrawalAttemptStatus.MANUAL_PAYOUT_REQUIRED,
+    DbWithdrawalAttemptStatus.SUCCEEDED,
+    DbWithdrawalAttemptStatus.CLOSED_NO_REFUND,
 )
+
+
+@dataclass(frozen=True)
+class _LedgerRowSpec:
+    workspace_id: UUID
+    kind: LedgerKind
+    amount_usd: Decimal
+    idempotency_key: str
+    run_id: UUID | None = None
+    grant_id: UUID | None = None
+    usage_event_id: UUID | None = None
+    payment_id: UUID | None = None
+    expires_at: datetime | None = None
+    reason: str | None = None
+    created_at: datetime | None = None
+    row_id: UUID | None = None
 
 
 def _hold_view(row: BalanceHold) -> HoldView:
@@ -95,7 +121,7 @@ def _hold_view(row: BalanceHold) -> HoldView:
         charged_usd=quantize_money(row.charged_usd),
         held_usd=quantize_money(row.held_usd),
         price_fixed=row.price_fixed,
-        status=row.status,
+        status=BalanceHoldStatus(row.status.value),
     )
 
 
@@ -103,7 +129,7 @@ def _entry_view(row: CreditLedger) -> LedgerEntryView:
     return LedgerEntryView(
         id=row.id,
         workspace_id=row.workspace_id,
-        kind=row.kind,
+        kind=LedgerKind(row.kind.value),
         amount_usd=quantize_money(row.amount_usd),
         run_id=row.run_id,
         grant_id=row.grant_id,
@@ -124,7 +150,7 @@ def _withdrawal_view(row: WithdrawalAttempt) -> WithdrawalAttemptView:
         retained_used_usd=quantize_money(row.retained_used_usd),
         refund_amount_usd=quantize_money(row.refund_amount_usd),
         released_hold_refund_usd=quantize_money(row.released_hold_refund_usd),
-        status=row.status,
+        status=WithdrawalAttemptStatus(row.status.value),
         failure_reason=row.failure_reason,
         retry_count=row.retry_count,
         next_retry_at=row.next_retry_at,
@@ -139,41 +165,26 @@ async def _lock_workspace(session: AsyncSession, workspace_id: UUID) -> None:
         raise ValueError(f"Unknown workspace: {workspace_id}")
 
 
-async def _insert_ledger_idempotent(
-    session: AsyncSession,
-    *,
-    workspace_id: UUID,
-    kind: LedgerKind,
-    amount_usd: Decimal,
-    idempotency_key: str,
-    run_id: UUID | None = None,
-    grant_id: UUID | None = None,
-    usage_event_id: UUID | None = None,
-    payment_id: UUID | None = None,
-    expires_at: datetime | None = None,
-    reason: str | None = None,
-    created_at: datetime | None = None,
-    row_id: UUID | None = None,
-) -> UUID | None:
+async def _insert_ledger_idempotent(session: AsyncSession, entry: _LedgerRowSpec) -> UUID | None:
     """Insert one non-zero row guarded by ``idempotency_key``; returns id if inserted."""
-    quantized = quantize_money(amount_usd)
+    quantized = quantize_money(entry.amount_usd)
     if quantized == ZERO:
         return None
     values: dict[str, object] = {
-        "id": row_id or uuid4(),
-        "workspace_id": workspace_id,
-        "kind": kind,
+        "id": entry.row_id or uuid4(),
+        "workspace_id": entry.workspace_id,
+        "kind": DbLedgerKind(entry.kind.value),
         "amount_usd": quantized,
-        "idempotency_key": idempotency_key,
-        "run_id": run_id,
-        "grant_id": grant_id,
-        "usage_event_id": usage_event_id,
-        "payment_id": payment_id,
-        "expires_at": expires_at,
-        "reason": reason,
+        "idempotency_key": entry.idempotency_key,
+        "run_id": entry.run_id,
+        "grant_id": entry.grant_id,
+        "usage_event_id": entry.usage_event_id,
+        "payment_id": entry.payment_id,
+        "expires_at": entry.expires_at,
+        "reason": entry.reason,
     }
-    if created_at is not None:
-        values["created_at"] = created_at
+    if entry.created_at is not None:
+        values["created_at"] = entry.created_at
     stmt = (
         pg_insert(CreditLedger)
         .values(**values)
@@ -186,24 +197,8 @@ async def _insert_ledger_idempotent(
     return cast(UUID | None, await session.scalar(stmt))
 
 
-async def _load_grant_snapshots(
-    session: AsyncSession,
-    workspace_id: UUID,
-    *,
-    exclude_run_id: UUID | None = None,
-) -> list[GrantSnapshot]:
-    grant_rows = (
-        await session.scalars(
-            select(CreditLedger).where(
-                CreditLedger.workspace_id == workspace_id,
-                CreditLedger.kind.in_(GRANT_KINDS),
-            )
-        )
-    ).all()
-    if not grant_rows:
-        return []
-    grant_ids = [row.id for row in grant_rows]
-    delta_rows = (
+async def _load_grant_deltas(session: AsyncSession, grant_ids: list[UUID]) -> dict[UUID, Decimal]:
+    rows = (
         await session.execute(
             select(
                 CreditLedger.grant_id,
@@ -213,8 +208,15 @@ async def _load_grant_snapshots(
             .group_by(CreditLedger.grant_id)
         )
     ).all()
-    deltas = {gid: quantize_money(Decimal(str(total or 0))) for gid, total in delta_rows}
+    return {gid: quantize_money(Decimal(str(total or 0))) for gid, total in rows}
 
+
+async def _load_hold_totals(
+    session: AsyncSession,
+    workspace_id: UUID,
+    grant_ids: list[UUID],
+    exclude_run_id: UUID | None,
+) -> tuple[dict[UUID, Decimal], dict[UUID, Decimal]]:
     alloc_rows = (
         await session.execute(
             select(
@@ -225,7 +227,7 @@ async def _load_grant_snapshots(
             .join(BalanceHold, BalanceHold.run_id == BalanceHoldAllocation.run_id)
             .where(
                 BalanceHold.workspace_id == workspace_id,
-                BalanceHold.status == BalanceHoldStatus.ACTIVE,
+                BalanceHold.status == DbBalanceHoldStatus.ACTIVE,
                 BalanceHoldAllocation.grant_id.in_(grant_ids),
             )
         )
@@ -238,8 +240,13 @@ async def _load_grant_snapshots(
             held_self[gid] = quantize_money(held_self[gid] + amt)
         else:
             held_others[gid] = quantize_money(held_others[gid] + amt)
+    return held_others, held_self
 
-    frozen_ids = set(
+
+async def _load_frozen_grant_ids(
+    session: AsyncSession, workspace_id: UUID, grant_ids: list[UUID]
+) -> set[UUID]:
+    return set(
         (
             await session.scalars(
                 select(WithdrawalAttempt.grant_id).where(
@@ -250,10 +257,34 @@ async def _load_grant_snapshots(
             )
         ).all()
     )
+
+
+async def _load_grant_snapshots(
+    session: AsyncSession,
+    workspace_id: UUID,
+    *,
+    exclude_run_id: UUID | None = None,
+) -> list[GrantSnapshot]:
+    grant_rows = (
+        await session.scalars(
+            select(CreditLedger).where(
+                CreditLedger.workspace_id == workspace_id,
+                CreditLedger.kind.in_(_GRANT_DB_KINDS),
+            )
+        )
+    ).all()
+    if not grant_rows:
+        return []
+    grant_ids = [row.id for row in grant_rows]
+    deltas = await _load_grant_deltas(session, grant_ids)
+    held_others, held_self = await _load_hold_totals(
+        session, workspace_id, grant_ids, exclude_run_id
+    )
+    frozen_ids = await _load_frozen_grant_ids(session, workspace_id, grant_ids)
     return [
         GrantSnapshot(
             grant_id=row.id,
-            kind=row.kind,
+            kind=LedgerKind(row.kind.value),
             amount_usd=quantize_money(row.amount_usd),
             balance_usd=quantize_money(row.amount_usd + deltas.get(row.id, ZERO)),
             expires_at=row.expires_at,
@@ -322,17 +353,19 @@ async def _refund_grant_amount(
     idempotency_key: str,
     now: datetime,
 ) -> None:
-    """Return ``amount_usd`` to ``grant_id``; immediately expire if that grant expired (§5.1)."""
+    """Return ``amount_usd`` to ``grant_id``; immediately expire up to positive balance (§5.1)."""
     inserted = await _insert_ledger_idempotent(
         session,
-        workspace_id=workspace_id,
-        kind=LedgerKind.ADJUSTMENT,
-        amount_usd=amount_usd,
-        run_id=run_id,
-        grant_id=grant_id,
-        reason=reason,
-        idempotency_key=idempotency_key,
-        created_at=now,
+        _LedgerRowSpec(
+            workspace_id=workspace_id,
+            kind=LedgerKind.ADJUSTMENT,
+            amount_usd=amount_usd,
+            run_id=run_id,
+            grant_id=grant_id,
+            reason=reason,
+            idempotency_key=idempotency_key,
+            created_at=now,
+        ),
     )
     if inserted is None:
         return
@@ -340,16 +373,34 @@ async def _refund_grant_amount(
         select(CreditLedger.expires_at).where(CreditLedger.id == grant_id)
     )
     if expires_at is not None and expires_at <= now:
-        await _insert_ledger_idempotent(
-            session,
-            workspace_id=workspace_id,
-            kind=LedgerKind.EXPIRY,
-            amount_usd=-amount_usd,
-            grant_id=grant_id,
-            reason=_REASON_EXPIRY,
-            idempotency_key=f"expiry_after_reversal:{idempotency_key}",
-            created_at=now,
+        balance = await session.scalar(
+            select(func.sum(CreditLedger.amount_usd)).where(
+                (CreditLedger.id == grant_id) | (CreditLedger.grant_id == grant_id)
+            )
         )
+        burn = min(amount_usd, max(ZERO, Decimal(str(balance or 0))))
+        if burn > ZERO:
+            await _insert_ledger_idempotent(
+                session,
+                _LedgerRowSpec(
+                    workspace_id=workspace_id,
+                    kind=LedgerKind.EXPIRY,
+                    amount_usd=-burn,
+                    grant_id=grant_id,
+                    reason=_REASON_EXPIRY,
+                    idempotency_key=f"expiry_after_reversal:{idempotency_key}",
+                    created_at=now,
+                ),
+            )
+
+
+def _grant_row_sort_key(row: CreditLedger) -> tuple[int, datetime, datetime, UUID]:
+    return (
+        SOURCE_PRIORITY.get(LedgerKind(row.kind.value), 99),
+        row.expires_at or _FAR_FUTURE,
+        row.created_at,
+        row.id,
+    )
 
 
 async def _reverse_excess_into_grants(
@@ -361,16 +412,15 @@ async def _reverse_excess_into_grants(
     key_prefix: str,
     now: datetime,
 ) -> None:
+    """Refund excess charges in exact reverse order of ADR §5 consumption."""
     remaining = quantize_money(excess_usd)
     if remaining <= ZERO:
         return
     net_by_grant = await _run_net_by_grant(session, hold.run_id)
-    grant_ids = list(net_by_grant)
     grants = (
-        await session.scalars(select(CreditLedger).where(CreditLedger.id.in_(grant_ids)))
+        await session.scalars(select(CreditLedger).where(CreditLedger.id.in_(list(net_by_grant))))
     ).all()
-    ordered = sorted(grants, key=lambda g: (g.created_at, g.id), reverse=True)
-    for grant in ordered:
+    for grant in sorted(grants, key=_grant_row_sort_key, reverse=True):
         if remaining <= ZERO:
             break
         charged_on_grant = quantize_money(-net_by_grant[grant.id])
@@ -391,7 +441,7 @@ async def _reverse_excess_into_grants(
 
 async def _release_hold(session: AsyncSession, hold: BalanceHold, *, now: datetime) -> None:
     hold.held_usd = ZERO
-    hold.status = BalanceHoldStatus.RELEASED
+    hold.status = DbBalanceHoldStatus.RELEASED
     hold.released_at = now
     await _replace_hold_allocations(session, run_id=hold.run_id, allocations=(), now=now)
 
@@ -412,25 +462,171 @@ async def _grant_event_totals(
     offsets = ZERO
     for kind, reason, amount in rows:
         amt = quantize_money(Decimal(str(amount)))
-        if kind == LedgerKind.EXPIRY:
+        if kind == DbLedgerKind.EXPIRY:
             expired = quantize_money(expired - amt)
-        elif kind == LedgerKind.REFUND or (
-            kind == LedgerKind.ADJUSTMENT and reason in (_REASON_DISPUTE, _REASON_DISPUTE_WON)
+        elif kind == DbLedgerKind.REFUND or (
+            kind == DbLedgerKind.ADJUSTMENT
+            and reason in (_REASON_DISPUTE, _REASON_DISPUTE_WON, _REASON_REFUND_FAILED)
         ):
             refunded_or_disputed = quantize_money(refunded_or_disputed - amt)
-        elif kind == LedgerKind.ADJUSTMENT and reason == _REASON_EXPIRED_OFFSET:
+        elif kind == DbLedgerKind.ADJUSTMENT and reason == _REASON_EXPIRED_OFFSET:
             offsets = quantize_money(offsets + amt)
     return max(ZERO, expired), max(ZERO, refunded_or_disputed), max(ZERO, offsets)
 
 
+async def _settle_debt_from_grant(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    grant_id: UUID,
+    existing_grants: list[GrantSnapshot],
+    amount_usd: Decimal,
+    kind: LedgerKind,
+    now: datetime,
+) -> None:
+    payoffs = allocate_debt_payoff(existing_grants, amount_usd, incoming_kind=kind)
+    for debt_grant_id, payoff in payoffs:
+        await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
+                workspace_id=workspace_id,
+                kind=LedgerKind.ADJUSTMENT,
+                amount_usd=payoff,
+                grant_id=debt_grant_id,
+                reason=_REASON_DEBT_SETTLEMENT,
+                idempotency_key=f"debt_payoff_in:{grant_id}:{debt_grant_id}",
+                created_at=now,
+            ),
+        )
+        await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
+                workspace_id=workspace_id,
+                kind=LedgerKind.ADJUSTMENT,
+                amount_usd=-payoff,
+                grant_id=grant_id,
+                reason=_REASON_DEBT_SETTLEMENT,
+                idempotency_key=f"debt_payoff_out:{grant_id}:{debt_grant_id}",
+                created_at=now,
+            ),
+        )
+
+
+async def _apply_grant_event_with_offset(
+    session: AsyncSession,
+    *,
+    grant_id: UUID,
+    kind: LedgerKind,
+    amount_usd: Decimal,
+    idempotency_key: str,
+    reason: str | None,
+    now: datetime,
+) -> Decimal:
+    grant = await session.get(CreditLedger, grant_id)
+    if grant is None:
+        raise ValueError(f"Unknown grant: {grant_id}")
+    await _lock_workspace(session, grant.workspace_id)
+    expired, prior, offsets = await _grant_event_totals(session, grant_id)
+    is_expired = grant.expires_at is not None and grant.expires_at <= now
+    applied, offset = expired_grant_debt_adjustment(
+        grant_amount=grant.amount_usd,
+        already_refunded_or_disputed=prior,
+        expired_amount=expired if is_expired else ZERO,
+        already_offset=offsets,
+        event_amount=amount_usd,
+    )
+    if applied <= ZERO:
+        return ZERO
+    inserted = await _insert_ledger_idempotent(
+        session,
+        _LedgerRowSpec(
+            workspace_id=grant.workspace_id,
+            kind=kind,
+            amount_usd=-applied,
+            grant_id=grant_id,
+            reason=reason,
+            idempotency_key=idempotency_key,
+            created_at=now,
+        ),
+    )
+    if inserted is not None and offset > ZERO:
+        await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
+                workspace_id=grant.workspace_id,
+                kind=LedgerKind.ADJUSTMENT,
+                amount_usd=offset,
+                grant_id=grant_id,
+                reason=_REASON_EXPIRED_OFFSET,
+                idempotency_key=f"expired_offset:{idempotency_key}",
+                created_at=now,
+            ),
+        )
+    return applied
+
+
+async def _call_debit_target(
+    session: AsyncSession, hold: BalanceHold, usage_event_id: UUID
+) -> Decimal:
+    if hold.status != DbBalanceHoldStatus.ACTIVE:
+        return ZERO
+    already_for_event = await session.scalar(
+        select(func.coalesce(func.sum(CreditLedger.amount_usd), 0)).where(
+            CreditLedger.usage_event_id == usage_event_id,
+            CreditLedger.kind == DbLedgerKind.USAGE_DEBIT,
+        )
+    )
+    if Decimal(str(already_for_event or 0)) != ZERO:
+        return ZERO
+    target = call_debit_amount(hold.price_usd, hold.charged_usd)
+    return quantize_money(min(target, hold.held_usd))
+
+
+async def _debit_slices_for_call(
+    session: AsyncSession,
+    *,
+    hold: BalanceHold,
+    usage_event_id: UUID,
+    target: Decimal,
+    now: datetime,
+) -> Decimal:
+    alloc_rows = (
+        await session.scalars(
+            select(BalanceHoldAllocation).where(BalanceHoldAllocation.run_id == hold.run_id)
+        )
+    ).all()
+    prefer = tuple(row.grant_id for row in alloc_rows)
+    grants = await _load_grant_snapshots(session, hold.workspace_id, exclude_run_id=hold.run_id)
+    slices = allocate_amount(grants, target, hold.engine, now=now, prefer_grant_ids=prefer)
+    debited = ZERO
+    for grant_id, amount in slices:
+        inserted = await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
+                workspace_id=hold.workspace_id,
+                kind=LedgerKind.USAGE_DEBIT,
+                amount_usd=-amount,
+                run_id=hold.run_id,
+                grant_id=grant_id,
+                usage_event_id=usage_event_id,
+                idempotency_key=f"call_debit:{hold.run_id}:{usage_event_id}:{grant_id}",
+                created_at=now,
+            ),
+        )
+        if inserted is not None:
+            debited = quantize_money(debited + amount)
+    return debited
+
+
 class SqlAlchemyBillingLedgerStore:
-    """Billing ledger persistence, hold engine, catch-up/expiry jobs, and read queries."""
+    """Billing ledger persistence, hold engine, catch-up/expiry queries, and read API."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
     async def record_grant(
         self,
+        session: AsyncSession,
         *,
         workspace_id: UUID,
         kind: LedgerKind,
@@ -441,15 +637,15 @@ class SqlAlchemyBillingLedgerStore:
         reason: str | None = None,
         created_at: datetime | None = None,
     ) -> UUID | None:
-        """Insert a grant and settle existing negative grant balances if eligible (§5)."""
+        """Insert a grant and settle existing negative balances (flushes; caller commits)."""
         if kind not in GRANT_KINDS:
             raise ValueError(f"Unsupported grant kind: {kind!r}")
         now = created_at or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            await _lock_workspace(session, workspace_id)
-            existing_grants = await _load_grant_snapshots(session, workspace_id)
-            grant_id = await _insert_ledger_idempotent(
-                session,
+        await _lock_workspace(session, workspace_id)
+        existing_grants = await _load_grant_snapshots(session, workspace_id)
+        grant_id = await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
                 workspace_id=workspace_id,
                 kind=kind,
                 amount_usd=amount_usd,
@@ -458,36 +654,26 @@ class SqlAlchemyBillingLedgerStore:
                 reason=reason,
                 idempotency_key=idempotency_key,
                 created_at=now,
+            ),
+        )
+        if grant_id is None:
+            return None
+        if kind in DEBT_PAYOFF_ELIGIBLE_KINDS:
+            await _settle_debt_from_grant(
+                session,
+                workspace_id=workspace_id,
+                grant_id=grant_id,
+                existing_grants=existing_grants,
+                amount_usd=amount_usd,
+                kind=kind,
+                now=now,
             )
-            if grant_id is None:
-                return None
-            if kind in DEBT_PAYOFF_ELIGIBLE_KINDS:
-                payoffs = allocate_debt_payoff(existing_grants, amount_usd, incoming_kind=kind)
-                for debt_grant_id, payoff in payoffs:
-                    await _insert_ledger_idempotent(
-                        session,
-                        workspace_id=workspace_id,
-                        kind=LedgerKind.ADJUSTMENT,
-                        amount_usd=payoff,
-                        grant_id=debt_grant_id,
-                        reason=_REASON_DEBT_SETTLEMENT,
-                        idempotency_key=f"debt_payoff_in:{grant_id}:{debt_grant_id}",
-                        created_at=now,
-                    )
-                    await _insert_ledger_idempotent(
-                        session,
-                        workspace_id=workspace_id,
-                        kind=LedgerKind.ADJUSTMENT,
-                        amount_usd=-payoff,
-                        grant_id=grant_id,
-                        reason=_REASON_DEBT_SETTLEMENT,
-                        idempotency_key=f"debt_payoff_out:{grant_id}:{debt_grant_id}",
-                        created_at=now,
-                    )
-            return grant_id
+        await session.flush()
+        return grant_id
 
     async def acquire_hold(
         self,
+        session: AsyncSession,
         *,
         run_id: UUID,
         workspace_id: UUID,
@@ -495,119 +681,124 @@ class SqlAlchemyBillingLedgerStore:
         engine: str,
         now: datetime | None = None,
     ) -> HoldView | None:
-        """Gate 1: acquire one engine-price hold per run (idempotent on repeated claim)."""
+        """Gate 1: acquire one engine-price hold per run (flushes; caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            await _lock_workspace(session, workspace_id)
-            existing = await session.get(BalanceHold, run_id)
-            if existing is not None:
-                return _hold_view(existing)
-            u_price = unit_price(plan_tier)
-            e_price = engine_price(plan_tier, engine)
-            grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
-            if available_balance_for_engine(grants, engine, now=ts) < e_price:
-                return None
-            allocations = allocate_amount(grants, e_price, engine, now=ts)
-            if sum((amt for _, amt in allocations), ZERO) < e_price:
-                return None
-            hold = BalanceHold(
-                run_id=run_id,
-                workspace_id=workspace_id,
-                plan_tier=plan_tier.value,
-                engine=engine,
-                unit_price_usd=u_price,
-                engine_price_usd=e_price,
-                multiplier=1,
-                price_usd=e_price,
-                charged_usd=ZERO,
-                held_usd=e_price,
-                price_fixed=False,
-                status=BalanceHoldStatus.ACTIVE,
-                created_at=ts,
-                updated_at=ts,
-            )
-            session.add(hold)
-            await session.flush()
-            await _replace_hold_allocations(session, run_id=run_id, allocations=allocations, now=ts)
-            return _hold_view(hold)
+        await _lock_workspace(session, workspace_id)
+        existing = await session.get(BalanceHold, run_id)
+        if existing is not None:
+            return _hold_view(existing)
+        u_price = unit_price(plan_tier)
+        e_price = engine_price(plan_tier, engine)
+        grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
+        if available_balance_for_engine(grants, engine, now=ts) < e_price:
+            return None
+        allocations = allocate_amount(grants, e_price, engine, now=ts)
+        if sum((amt for _, amt in allocations), ZERO) < e_price:
+            return None
+        hold = BalanceHold(
+            run_id=run_id,
+            workspace_id=workspace_id,
+            plan_tier=plan_tier.value,
+            engine=engine,
+            unit_price_usd=u_price,
+            engine_price_usd=e_price,
+            multiplier=1,
+            price_usd=e_price,
+            charged_usd=ZERO,
+            held_usd=e_price,
+            price_fixed=False,
+            status=DbBalanceHoldStatus.ACTIVE,
+            created_at=ts,
+            updated_at=ts,
+        )
+        session.add(hold)
+        await session.flush()
+        await _replace_hold_allocations(session, run_id=run_id, allocations=allocations, now=ts)
+        await session.flush()
+        return _hold_view(hold)
 
     async def fix_run_price_and_update_hold(
         self,
+        session: AsyncSession,
         *,
         run_id: UUID,
         allowed_changed_lines: int,
         calls_model: bool,
         now: datetime | None = None,
     ) -> HoldView | None:
-        """Gate 2: fix ``P`` after diff snapshot; return ``None`` if balance is insufficient."""
+        """Gate 2: fix ``P`` after diff snapshot; return ``None`` if refused (caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            workspace_id = await session.scalar(
-                select(BalanceHold.workspace_id).where(BalanceHold.run_id == run_id)
-            )
-            if workspace_id is None:
-                raise ValueError(f"Missing hold for run: {run_id}")
-            await _lock_workspace(session, workspace_id)
-            hold = await session.get(BalanceHold, run_id)
-            assert hold is not None
-            if hold.price_fixed or hold.status == BalanceHoldStatus.RELEASED:
-                return _hold_view(hold)
-            tier = PlanTier(hold.plan_tier)
-            target_price = run_price(
-                tier, hold.engine, allowed_changed_lines, calls_model=calls_model
-            )
-            hold.multiplier = pr_multiplier(allowed_changed_lines) if calls_model else 1
-            if target_price == ZERO:
-                hold.price_usd = ZERO
-                hold.price_fixed = True
-                await _release_hold(session, hold, now=ts)
-                return _hold_view(hold)
-            grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
-            if available_balance_for_engine(grants, hold.engine, now=ts) < target_price:
-                await _release_hold(session, hold, now=ts)
-                return None
-            allocations = allocate_amount(grants, target_price, hold.engine, now=ts)
-            if sum((amt for _, amt in allocations), ZERO) < target_price:
-                await _release_hold(session, hold, now=ts)
-                return None
-            hold.price_usd = target_price
-            hold.held_usd = quantize_money(max(ZERO, target_price - hold.charged_usd))
-            hold.price_fixed = True
-            await _replace_hold_allocations(session, run_id=run_id, allocations=allocations, now=ts)
+        workspace_id = await session.scalar(
+            select(BalanceHold.workspace_id).where(BalanceHold.run_id == run_id)
+        )
+        if workspace_id is None:
+            raise ValueError(f"Missing hold for run: {run_id}")
+        await _lock_workspace(session, workspace_id)
+        hold = await session.get(BalanceHold, run_id)
+        assert hold is not None
+        if hold.price_fixed:
             return _hold_view(hold)
+        if hold.status == DbBalanceHoldStatus.RELEASED:
+            return None
+        tier = PlanTier(hold.plan_tier)
+        target_price = run_price(tier, hold.engine, allowed_changed_lines, calls_model=calls_model)
+        hold.multiplier = pr_multiplier(allowed_changed_lines) if calls_model else 1
+        if target_price == ZERO:
+            hold.price_usd = ZERO
+            hold.price_fixed = True
+            await _release_hold(session, hold, now=ts)
+            await session.flush()
+            return _hold_view(hold)
+        grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
+        if available_balance_for_engine(grants, hold.engine, now=ts) < target_price:
+            await _release_hold(session, hold, now=ts)
+            await session.flush()
+            return None
+        allocations = allocate_amount(grants, target_price, hold.engine, now=ts)
+        if sum((amt for _, amt in allocations), ZERO) < target_price:
+            await _release_hold(session, hold, now=ts)
+            await session.flush()
+            return None
+        hold.price_usd = target_price
+        hold.held_usd = quantize_money(max(ZERO, target_price - hold.charged_usd))
+        hold.price_fixed = True
+        await _replace_hold_allocations(session, run_id=run_id, allocations=allocations, now=ts)
+        await session.flush()
+        return _hold_view(hold)
 
     async def apply_engine_fallback(
         self,
+        session: AsyncSession,
         *,
         run_id: UUID,
         now: datetime | None = None,
     ) -> HoldView | None:
-        """Recalculate ``P`` to ``fast`` with the same multiplier on degradation (§3.3)."""
+        """Recalculate ``P`` to ``fast`` with the same multiplier (flushes; caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            workspace_id = await session.scalar(
-                select(BalanceHold.workspace_id).where(BalanceHold.run_id == run_id)
-            )
-            if workspace_id is None:
-                return None
-            await _lock_workspace(session, workspace_id)
-            hold = await session.get(BalanceHold, run_id)
-            assert hold is not None
-            if hold.engine == "fast":
-                return _hold_view(hold)
-            tier = PlanTier(hold.plan_tier)
-            new_e_price = engine_price(tier, "fast")
-            new_price = quantize_money(new_e_price * hold.multiplier)
-            hold.engine = "fast"
-            hold.engine_price_usd = new_e_price
-            hold.price_usd = new_price
-            new_held = quantize_money(max(ZERO, new_price - hold.charged_usd))
-            if hold.status == BalanceHoldStatus.ACTIVE:
-                hold.held_usd = new_held
-                grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
-                allocs = allocate_amount(grants, new_held, "fast", now=ts)
-                await _replace_hold_allocations(session, run_id=run_id, allocations=allocs, now=ts)
+        workspace_id = await session.scalar(
+            select(BalanceHold.workspace_id).where(BalanceHold.run_id == run_id)
+        )
+        if workspace_id is None:
+            return None
+        await _lock_workspace(session, workspace_id)
+        hold = await session.get(BalanceHold, run_id)
+        assert hold is not None
+        if hold.engine == "fast":
             return _hold_view(hold)
+        tier = PlanTier(hold.plan_tier)
+        new_e_price = engine_price(tier, "fast")
+        new_price = quantize_money(new_e_price * hold.multiplier)
+        hold.engine = "fast"
+        hold.engine_price_usd = new_e_price
+        hold.price_usd = new_price
+        new_held = quantize_money(max(ZERO, new_price - hold.charged_usd))
+        if hold.status == DbBalanceHoldStatus.ACTIVE:
+            hold.held_usd = new_held
+            grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
+            allocs = allocate_amount(grants, new_held, "fast", now=ts)
+            await _replace_hold_allocations(session, run_id=run_id, allocations=allocs, now=ts)
+        await session.flush()
+        return _hold_view(hold)
 
     async def record_call_debit(
         self,
@@ -616,7 +807,7 @@ class SqlAlchemyBillingLedgerStore:
         usage_event_id: UUID,
         now: datetime | None = None,
     ) -> Decimal:
-        """Single write point: debit 25% of ``P`` for one LLM call, capped at held amount."""
+        """Single write point: debit 25% of ``P`` for one LLM call in its own short tx (§3.3)."""
         ts = now or datetime.now(UTC)
         async with self._session_factory.begin() as session:
             workspace_id = await session.scalar(
@@ -627,43 +818,12 @@ class SqlAlchemyBillingLedgerStore:
             await _lock_workspace(session, workspace_id)
             hold = await session.get(BalanceHold, run_id)
             assert hold is not None
-            if hold.status != BalanceHoldStatus.ACTIVE:
-                return ZERO
-            already_for_event = await session.scalar(
-                select(func.coalesce(func.sum(CreditLedger.amount_usd), 0)).where(
-                    CreditLedger.usage_event_id == usage_event_id,
-                    CreditLedger.kind == LedgerKind.USAGE_DEBIT,
-                )
-            )
-            if Decimal(str(already_for_event or 0)) != ZERO:
-                return ZERO
-            target = call_debit_amount(hold.price_usd, hold.charged_usd)
-            target = quantize_money(min(target, hold.held_usd))
+            target = await _call_debit_target(session, hold, usage_event_id)
             if target <= ZERO:
                 return ZERO
-            alloc_rows = (
-                await session.scalars(
-                    select(BalanceHoldAllocation).where(BalanceHoldAllocation.run_id == run_id)
-                )
-            ).all()
-            prefer = tuple(row.grant_id for row in alloc_rows)
-            grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
-            slices = allocate_amount(grants, target, hold.engine, now=ts, prefer_grant_ids=prefer)
-            debited = ZERO
-            for grant_id, amount in slices:
-                inserted = await _insert_ledger_idempotent(
-                    session,
-                    workspace_id=workspace_id,
-                    kind=LedgerKind.USAGE_DEBIT,
-                    amount_usd=-amount,
-                    run_id=run_id,
-                    grant_id=grant_id,
-                    usage_event_id=usage_event_id,
-                    idempotency_key=f"call_debit:{run_id}:{usage_event_id}:{grant_id}",
-                    created_at=ts,
-                )
-                if inserted is not None:
-                    debited = quantize_money(debited + amount)
+            debited = await _debit_slices_for_call(
+                session, hold=hold, usage_event_id=usage_event_id, target=target, now=ts
+            )
             hold.charged_usd = quantize_money(hold.charged_usd + debited)
             hold.held_usd = quantize_money(max(ZERO, hold.price_usd - hold.charged_usd))
             await self._shrink_allocations(session, hold, now=ts)
@@ -694,7 +854,7 @@ class SqlAlchemyBillingLedgerStore:
         outcome: RunSettlementOutcome,
         now: datetime | None = None,
     ) -> Decimal:
-        """Single write point: finalize run debits/reversals/refunds and release its hold (§3.4)."""
+        """Single write point: finalize run debits/reversals/refunds in its own short tx (§3.4)."""
         ts = now or datetime.now(UTC)
         async with self._session_factory.begin() as session:
             workspace_id = await session.scalar(
@@ -753,10 +913,7 @@ class SqlAlchemyBillingLedgerStore:
             hold.charged_usd = hold.price_usd
             return
         remainder = quantize_money(hold.price_usd - hold.charged_usd)
-        if remainder <= ZERO:
-            return
-        # On a succeeded run after flag-off release, only settle if hold is still active.
-        if hold.status != BalanceHoldStatus.ACTIVE:
+        if remainder <= ZERO or hold.status != DbBalanceHoldStatus.ACTIVE:
             return
         alloc_rows = (
             await session.scalars(
@@ -770,13 +927,15 @@ class SqlAlchemyBillingLedgerStore:
         for grant_id, amount in slices:
             inserted = await _insert_ledger_idempotent(
                 session,
-                workspace_id=hold.workspace_id,
-                kind=LedgerKind.RUN_SETTLEMENT,
-                amount_usd=-amount,
-                run_id=hold.run_id,
-                grant_id=grant_id,
-                idempotency_key=f"run_settlement:{hold.run_id}:{grant_id}",
-                created_at=now,
+                _LedgerRowSpec(
+                    workspace_id=hold.workspace_id,
+                    kind=LedgerKind.RUN_SETTLEMENT,
+                    amount_usd=-amount,
+                    run_id=hold.run_id,
+                    grant_id=grant_id,
+                    idempotency_key=f"run_settlement:{hold.run_id}:{grant_id}",
+                    created_at=now,
+                ),
             )
             if inserted is not None:
                 settled = quantize_money(settled + amount)
@@ -799,129 +958,81 @@ class SqlAlchemyBillingLedgerStore:
 
     async def record_refund(
         self,
+        session: AsyncSession,
         *,
         grant_id: UUID,
         amount_usd: Decimal,
         idempotency_key: str,
         now: datetime | None = None,
     ) -> Decimal:
-        """Record a refund against ``grant_id`` (capped at grant sum, offset if expired, §5)."""
+        """Record a refund against ``grant_id`` (flushes; caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            grant = await session.get(CreditLedger, grant_id)
-            if grant is None:
-                raise ValueError(f"Unknown grant: {grant_id}")
-            await _lock_workspace(session, grant.workspace_id)
-            expired, prior, _ = await _grant_event_totals(session, grant_id)
-            is_expired = grant.expires_at is not None and grant.expires_at <= ts
-            applied, offset = expired_grant_debt_adjustment(
-                grant_amount=grant.amount_usd,
-                already_refunded_or_disputed=prior,
-                expired_amount=expired if is_expired else ZERO,
-                event_amount=amount_usd,
-            )
-            if applied <= ZERO:
-                return ZERO
-            inserted = await _insert_ledger_idempotent(
-                session,
-                workspace_id=grant.workspace_id,
-                kind=LedgerKind.REFUND,
-                amount_usd=-applied,
-                grant_id=grant_id,
-                idempotency_key=idempotency_key,
-                created_at=ts,
-            )
-            if inserted is not None and offset > ZERO:
-                await _insert_ledger_idempotent(
-                    session,
-                    workspace_id=grant.workspace_id,
-                    kind=LedgerKind.ADJUSTMENT,
-                    amount_usd=offset,
-                    grant_id=grant_id,
-                    reason=_REASON_EXPIRED_OFFSET,
-                    idempotency_key=f"expired_offset:{idempotency_key}",
-                    created_at=ts,
-                )
-            return applied
+        applied = await _apply_grant_event_with_offset(
+            session,
+            grant_id=grant_id,
+            kind=LedgerKind.REFUND,
+            amount_usd=amount_usd,
+            idempotency_key=idempotency_key,
+            reason=None,
+            now=ts,
+        )
+        await session.flush()
+        return applied
 
     async def record_dispute(
         self,
+        session: AsyncSession,
         *,
         grant_id: UUID,
         amount_usd: Decimal,
         idempotency_key: str,
         now: datetime | None = None,
     ) -> Decimal:
-        """Record a chargeback dispute against ``grant_id`` (offsets unused expiry, §5)."""
+        """Record a chargeback dispute against ``grant_id`` (flushes; caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            grant = await session.get(CreditLedger, grant_id)
-            if grant is None:
-                raise ValueError(f"Unknown grant: {grant_id}")
-            await _lock_workspace(session, grant.workspace_id)
-            expired, prior, _ = await _grant_event_totals(session, grant_id)
-            is_expired = grant.expires_at is not None and grant.expires_at <= ts
-            applied, offset = expired_grant_debt_adjustment(
-                grant_amount=grant.amount_usd,
-                already_refunded_or_disputed=prior,
-                expired_amount=expired if is_expired else ZERO,
-                event_amount=amount_usd,
-            )
-            if applied <= ZERO:
-                return ZERO
-            inserted = await _insert_ledger_idempotent(
-                session,
-                workspace_id=grant.workspace_id,
-                kind=LedgerKind.ADJUSTMENT,
-                amount_usd=-applied,
-                grant_id=grant_id,
-                reason=_REASON_DISPUTE,
-                idempotency_key=idempotency_key,
-                created_at=ts,
-            )
-            if inserted is not None and offset > ZERO:
-                await _insert_ledger_idempotent(
-                    session,
-                    workspace_id=grant.workspace_id,
-                    kind=LedgerKind.ADJUSTMENT,
-                    amount_usd=offset,
-                    grant_id=grant_id,
-                    reason=_REASON_EXPIRED_OFFSET,
-                    idempotency_key=f"expired_offset:{idempotency_key}",
-                    created_at=ts,
-                )
-            return applied
+        applied = await _apply_grant_event_with_offset(
+            session,
+            grant_id=grant_id,
+            kind=LedgerKind.ADJUSTMENT,
+            amount_usd=amount_usd,
+            idempotency_key=idempotency_key,
+            reason=_REASON_DISPUTE,
+            now=ts,
+        )
+        await session.flush()
+        return applied
 
     async def resolve_dispute_won(
         self,
+        session: AsyncSession,
         *,
         grant_id: UUID,
         dispute_idempotency_key: str,
         now: datetime | None = None,
     ) -> Decimal:
-        """Reverse both the dispute row and any paired expired-grant offset row (§5)."""
+        """Reverse dispute row and paired expired offset row (flushes; caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            grant = await session.get(CreditLedger, grant_id)
-            if grant is None:
-                raise ValueError(f"Unknown grant: {grant_id}")
-            await _lock_workspace(session, grant.workspace_id)
-            dispute_row = await session.scalar(
-                select(CreditLedger).where(
-                    CreditLedger.idempotency_key == dispute_idempotency_key,
-                    CreditLedger.grant_id == grant_id,
-                )
+        grant = await session.get(CreditLedger, grant_id)
+        if grant is None:
+            raise ValueError(f"Unknown grant: {grant_id}")
+        await _lock_workspace(session, grant.workspace_id)
+        dispute_row = await session.scalar(
+            select(CreditLedger).where(
+                CreditLedger.idempotency_key == dispute_idempotency_key,
+                CreditLedger.grant_id == grant_id,
             )
-            if dispute_row is None:
-                return ZERO
-            offset_row = await session.scalar(
-                select(CreditLedger).where(
-                    CreditLedger.idempotency_key == f"expired_offset:{dispute_idempotency_key}",
-                    CreditLedger.grant_id == grant_id,
-                )
+        )
+        if dispute_row is None:
+            return ZERO
+        offset_row = await session.scalar(
+            select(CreditLedger).where(
+                CreditLedger.idempotency_key == f"expired_offset:{dispute_idempotency_key}",
+                CreditLedger.grant_id == grant_id,
             )
-            await _insert_ledger_idempotent(
-                session,
+        )
+        await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
                 workspace_id=grant.workspace_id,
                 kind=LedgerKind.ADJUSTMENT,
                 amount_usd=-dispute_row.amount_usd,
@@ -929,10 +1040,12 @@ class SqlAlchemyBillingLedgerStore:
                 reason=_REASON_DISPUTE_WON,
                 idempotency_key=f"dispute_won:{dispute_idempotency_key}",
                 created_at=ts,
-            )
-            if offset_row is not None:
-                await _insert_ledger_idempotent(
-                    session,
+            ),
+        )
+        if offset_row is not None:
+            await _insert_ledger_idempotent(
+                session,
+                _LedgerRowSpec(
                     workspace_id=grant.workspace_id,
                     kind=LedgerKind.ADJUSTMENT,
                     amount_usd=-offset_row.amount_usd,
@@ -940,11 +1053,14 @@ class SqlAlchemyBillingLedgerStore:
                     reason=_REASON_EXPIRED_OFFSET,
                     idempotency_key=f"dispute_won_offset:{dispute_idempotency_key}",
                     created_at=ts,
-                )
-            return quantize_money(-dispute_row.amount_usd)
+                ),
+            )
+        await session.flush()
+        return quantize_money(-dispute_row.amount_usd)
 
     async def create_withdrawal_attempt(
         self,
+        session: AsyncSession,
         *,
         grant_id: UUID,
         retained_used_usd: Decimal,
@@ -953,37 +1069,38 @@ class SqlAlchemyBillingLedgerStore:
         status: WithdrawalAttemptStatus = WithdrawalAttemptStatus.PENDING,
         now: datetime | None = None,
     ) -> WithdrawalAttemptView:
-        """Persist a withdrawal attempt freezing ``grant_id`` from new holds/debits (§9)."""
+        """Persist a withdrawal attempt freezing ``grant_id`` (flushes; caller commits)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            grant = await session.get(CreditLedger, grant_id)
-            if grant is None:
-                raise ValueError(f"Unknown grant: {grant_id}")
-            await _lock_workspace(session, grant.workspace_id)
-            existing = await session.scalar(
-                select(WithdrawalAttempt).where(WithdrawalAttempt.grant_id == grant_id)
-            )
-            if existing is not None:
-                return _withdrawal_view(existing)
-            attempt = WithdrawalAttempt(
-                workspace_id=grant.workspace_id,
-                grant_id=grant_id,
-                payment_id=payment_id,
-                retained_used_usd=quantize_money(retained_used_usd),
-                refund_amount_usd=quantize_money(refund_amount_usd),
-                released_hold_refund_usd=ZERO,
-                status=status,
-                created_at=ts,
-                updated_at=ts,
-            )
-            session.add(attempt)
-            await session.flush()
-            return _withdrawal_view(attempt)
+        grant = await session.get(CreditLedger, grant_id)
+        if grant is None:
+            raise ValueError(f"Unknown grant: {grant_id}")
+        await _lock_workspace(session, grant.workspace_id)
+        existing = await session.scalar(
+            select(WithdrawalAttempt).where(WithdrawalAttempt.grant_id == grant_id)
+        )
+        if existing is not None:
+            return _withdrawal_view(existing)
+        attempt = WithdrawalAttempt(
+            workspace_id=grant.workspace_id,
+            grant_id=grant_id,
+            payment_id=payment_id,
+            retained_used_usd=quantize_money(retained_used_usd),
+            refund_amount_usd=quantize_money(refund_amount_usd),
+            released_hold_refund_usd=ZERO,
+            status=DbWithdrawalAttemptStatus(status.value),
+            created_at=ts,
+            updated_at=ts,
+        )
+        session.add(attempt)
+        await session.flush()
+        return _withdrawal_view(attempt)
 
     async def record_withdrawal_refund_failed(
         self,
+        session: AsyncSession,
         *,
         attempt_id: UUID,
+        refund_id: str,
         failed_amount_usd: Decimal,
         failure_reason: str,
         next_retry_at: datetime | None = None,
@@ -991,53 +1108,60 @@ class SqlAlchemyBillingLedgerStore:
     ) -> WithdrawalAttemptView:
         """Reverse failed withdrawal refund back into the grant while keeping it frozen (§9)."""
         ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            attempt = await session.get(WithdrawalAttempt, attempt_id)
-            if attempt is None:
-                raise ValueError(f"Unknown withdrawal attempt: {attempt_id}")
-            await _lock_workspace(session, attempt.workspace_id)
-            attempt.status = WithdrawalAttemptStatus.REFUND_FAILED
-            attempt.failure_reason = failure_reason[:128]
-            attempt.retry_count += 1
-            attempt.next_retry_at = next_retry_at
-            await _insert_ledger_idempotent(
-                session,
+        attempt = await session.get(WithdrawalAttempt, attempt_id)
+        if attempt is None:
+            raise ValueError(f"Unknown withdrawal attempt: {attempt_id}")
+        await _lock_workspace(session, attempt.workspace_id)
+        await session.refresh(attempt)
+        inserted = await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
                 workspace_id=attempt.workspace_id,
                 kind=LedgerKind.ADJUSTMENT,
                 amount_usd=failed_amount_usd,
                 grant_id=attempt.grant_id,
                 reason=_REASON_REFUND_FAILED,
-                idempotency_key=f"withdrawal_refund_failed:{attempt.id}:{attempt.retry_count}",
+                idempotency_key=f"withdrawal_refund_failed:{refund_id}",
                 created_at=ts,
-            )
+            ),
+        )
+        if inserted is None:
             return _withdrawal_view(attempt)
+        attempt.status = DbWithdrawalAttemptStatus.REFUND_FAILED
+        attempt.failure_reason = failure_reason[:128]
+        attempt.retry_count += 1
+        attempt.next_retry_at = next_retry_at
+        await session.flush()
+        return _withdrawal_view(attempt)
 
-    async def release_active_holds_for_disabled_flag(self, *, now: datetime | None = None) -> int:
-        """Release all active holds without extra settlement when flag turns off (§16)."""
-        ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            workspace_ids = (
+    async def list_workspaces_with_active_holds(self) -> tuple[UUID, ...]:
+        async with self._session_factory() as session:
+            ids = (
                 await session.scalars(
                     select(BalanceHold.workspace_id)
-                    .where(BalanceHold.status == BalanceHoldStatus.ACTIVE)
+                    .where(BalanceHold.status == DbBalanceHoldStatus.ACTIVE)
                     .distinct()
                 )
             ).all()
-            released = 0
-            for workspace_id in sorted(workspace_ids, key=str):
-                await _lock_workspace(session, workspace_id)
-                holds = (
-                    await session.scalars(
-                        select(BalanceHold).where(
-                            BalanceHold.workspace_id == workspace_id,
-                            BalanceHold.status == BalanceHoldStatus.ACTIVE,
-                        )
-                    )
-                ).all()
-                for hold in holds:
-                    await _release_hold(session, hold, now=ts)
-                    released += 1
-            return released
+        return tuple(sorted(ids, key=str))
+
+    async def release_workspace_active_holds(
+        self, session: AsyncSession, workspace_id: UUID, *, now: datetime
+    ) -> int:
+        """Release active holds for one workspace without extra settlement (caller commits)."""
+        await _lock_workspace(session, workspace_id)
+        holds = (
+            await session.scalars(
+                select(BalanceHold).where(
+                    BalanceHold.workspace_id == workspace_id,
+                    BalanceHold.status == DbBalanceHoldStatus.ACTIVE,
+                )
+            )
+        ).all()
+        for hold in holds:
+            await _release_hold(session, hold, now=now)
+        await session.flush()
+        return len(holds)
 
     async def catch_up_unsettled_runs(
         self,
@@ -1045,7 +1169,7 @@ class SqlAlchemyBillingLedgerStore:
         now: datetime | None = None,
         min_age: timedelta = timedelta(minutes=2),
     ) -> CatchUpResult:
-        """Catch up terminal runs that still have active holds older than ``min_age`` (§10.6)."""
+        """Catch up terminal runs with active holds, failed charges, or fallback excess (§10.6)."""
         ts = now or datetime.now(UTC)
         cutoff = ts - min_age
         async with self._session_factory() as session:
@@ -1054,7 +1178,9 @@ class SqlAlchemyBillingLedgerStore:
                     select(BalanceHold.run_id, Run.state)
                     .join(Run, Run.id == BalanceHold.run_id)
                     .where(
-                        BalanceHold.status == BalanceHoldStatus.ACTIVE,
+                        (BalanceHold.status == DbBalanceHoldStatus.ACTIVE)
+                        | ((Run.state == "failed") & (BalanceHold.charged_usd > 0))
+                        | (BalanceHold.charged_usd > BalanceHold.price_usd),
                         BalanceHold.updated_at <= cutoff,
                         Run.state.in_(("succeeded", "failed", "cancelled", "skipped")),
                     )
@@ -1076,46 +1202,52 @@ class SqlAlchemyBillingLedgerStore:
             settled += 1
         return CatchUpResult(inspected_runs=len(candidates), settled_runs=settled)
 
-    async def expire_grants(self, *, now: datetime | None = None) -> ExpiryResult:
-        """Hourly expiry of free remainder only; held portion expires after release (§5, §10.6)."""
-        ts = now or datetime.now(UTC)
-        async with self._session_factory.begin() as session:
-            workspace_ids = (
+    async def list_workspaces_with_expired_grants(self, *, now: datetime) -> tuple[UUID, ...]:
+        async with self._session_factory() as session:
+            ids = (
                 await session.scalars(
                     select(CreditLedger.workspace_id)
                     .where(
-                        CreditLedger.kind.in_(GRANT_KINDS),
+                        CreditLedger.kind.in_(_GRANT_DB_KINDS),
                         CreditLedger.expires_at.is_not(None),
-                        CreditLedger.expires_at <= ts,
+                        CreditLedger.expires_at <= now,
                     )
                     .distinct()
                 )
             ).all()
-            expired_count = 0
-            expired_total = ZERO
-            for workspace_id in sorted(workspace_ids, key=str):
-                await _lock_workspace(session, workspace_id)
-                grants = await _load_grant_snapshots(session, workspace_id)
-                for grant in grants:
-                    if not grant.is_expired(ts):
-                        continue
-                    free = grant.free_for_expiry()
-                    if free <= ZERO:
-                        continue
-                    inserted = await _insert_ledger_idempotent(
-                        session,
-                        workspace_id=workspace_id,
-                        kind=LedgerKind.EXPIRY,
-                        amount_usd=-free,
-                        grant_id=grant.grant_id,
-                        reason=_REASON_EXPIRY,
-                        idempotency_key=f"grant_expiry:{grant.grant_id}:{ts.isoformat()}",
-                        created_at=ts,
-                    )
-                    if inserted is not None:
-                        expired_count += 1
-                        expired_total = quantize_money(expired_total + free)
-            return ExpiryResult(expired_grants=expired_count, expired_usd=expired_total)
+        return tuple(sorted(ids, key=str))
+
+    async def expire_workspace_grants(
+        self, session: AsyncSession, workspace_id: UUID, *, now: datetime
+    ) -> ExpiryResult:
+        """Expire free grant remainders for one workspace (flushes; caller commits)."""
+        await _lock_workspace(session, workspace_id)
+        grants = await _load_grant_snapshots(session, workspace_id)
+        expired_count = 0
+        expired_total = ZERO
+        for grant in grants:
+            if not grant.is_expired(now):
+                continue
+            free = grant.free_for_expiry()
+            if free <= ZERO:
+                continue
+            inserted = await _insert_ledger_idempotent(
+                session,
+                _LedgerRowSpec(
+                    workspace_id=workspace_id,
+                    kind=LedgerKind.EXPIRY,
+                    amount_usd=-free,
+                    grant_id=grant.grant_id,
+                    reason=_REASON_EXPIRY,
+                    idempotency_key=f"grant_expiry:{grant.grant_id}:{now.isoformat()}",
+                    created_at=now,
+                ),
+            )
+            if inserted is not None:
+                expired_count += 1
+                expired_total = quantize_money(expired_total + free)
+        await session.flush()
+        return ExpiryResult(expired_grants=expired_count, expired_usd=expired_total)
 
     async def get_balance(self, workspace_id: UUID, *, now: datetime | None = None) -> BalanceView:
         ts = now or datetime.now(UTC)
@@ -1128,7 +1260,7 @@ class SqlAlchemyBillingLedgerStore:
             held_sum = await session.scalar(
                 select(func.coalesce(func.sum(BalanceHold.held_usd), 0)).where(
                     BalanceHold.workspace_id == workspace_id,
-                    BalanceHold.status == BalanceHoldStatus.ACTIVE,
+                    BalanceHold.status == DbBalanceHoldStatus.ACTIVE,
                 )
             )
             grants = await _load_grant_snapshots(session, workspace_id)
@@ -1174,9 +1306,9 @@ class SqlAlchemyBillingLedgerStore:
                         CreditLedger.created_at >= since,
                         CreditLedger.created_at < until,
                         (
-                            CreditLedger.kind.in_(_CHARGE_KINDS)
+                            CreditLedger.kind.in_(_CHARGE_DB_KINDS)
                             | (
-                                (CreditLedger.kind == LedgerKind.ADJUSTMENT)
+                                (CreditLedger.kind == DbLedgerKind.ADJUSTMENT)
                                 & CreditLedger.reason.in_(
                                     (_REVERSAL_REASON_FAILED, _REVERSAL_REASON_FALLBACK)
                                 )
@@ -1202,3 +1334,54 @@ class SqlAlchemyBillingLedgerStore:
             total_charged_usd=total,
             days=days,
         )
+
+
+class SqlAlchemyBillingMaintenanceUnitOfWork:
+    """Per-workspace transaction wrapper for billing grant expiry and hold release."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        store: SqlAlchemyBillingLedgerStore,
+    ) -> None:
+        self._session_factory = session_factory
+        self._store = store
+        self._session: AsyncSession | None = None
+
+    async def __aenter__(self) -> Self:
+        self._session = self._session_factory()
+        await self._session.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if self._session is None:
+            return
+        try:
+            if exc_type is not None:
+                await self._session.rollback()
+        finally:
+            await self._session.__aexit__(exc_type, exc, traceback)
+            self._session = None
+
+    async def expire_workspace_grants(self, workspace_id: UUID, *, now: datetime) -> ExpiryResult:
+        assert self._session is not None
+        return await self._store.expire_workspace_grants(self._session, workspace_id, now=now)
+
+    async def release_workspace_active_holds(self, workspace_id: UUID, *, now: datetime) -> int:
+        assert self._session is not None
+        return await self._store.release_workspace_active_holds(
+            self._session, workspace_id, now=now
+        )
+
+    async def commit(self) -> None:
+        assert self._session is not None
+        await self._session.commit()
+
+    async def rollback(self) -> None:
+        assert self._session is not None
+        await self._session.rollback()
