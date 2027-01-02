@@ -233,6 +233,18 @@ def _raising_client(_: FakeSimulationModels) -> Provider:
     return provider
 
 
+def _context_overflow_413(_: FakeSimulationModels) -> Provider:
+    """HTTP 413 echoing both pasted code and rules in the provider error body."""
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            413,
+            json={"error": {"message": f"too long: {_CODE_SECRET} {_RULES_SECRET}"}},
+        )
+
+    return provider
+
+
 @dataclass
 class Playground:
     """One simulation of ``_POSTED`` and everything it leaves behind in the worker and the API."""
@@ -289,6 +301,7 @@ def playground(
         (_quoting_rule, "llm_invalid_output", 0.00004),
         (_quoting_ids, "verification_invalid_output", 0.00006),
         (_raising_client, "internal_error", 0.0),
+        (_context_overflow_413, "llm_context_overflow", 0.0),
     ],
     ids=[
         "refused-verification",
@@ -296,6 +309,7 @@ def playground(
         "quoting-rule",
         "quoting-ids",
         "raising-client",
+        "context-overflow-413",
     ],
 )
 def test_a_failed_simulation_keeps_its_cost_and_leaks_neither_code_nor_rules(
