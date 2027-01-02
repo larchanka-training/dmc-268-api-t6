@@ -584,6 +584,8 @@ def test_worker_settings_passes_github_app_bot_login_to_review_gateway() -> None
 
     assert result.review_id == 43
     assert posts == 1
+
+
 @pytest.mark.parametrize(
     ("exc_factory", "expected_unknown"),
     [

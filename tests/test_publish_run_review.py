@@ -1051,4 +1051,5 @@ def test_comments_timeout_after_201_succeeds_with_one_post(retry_reviews_mode: s
 
     assert posts == 1
     assert store.state == "succeeded"
+    assert store.error_code is None
     assert store.completed == [(55, (), ())]
