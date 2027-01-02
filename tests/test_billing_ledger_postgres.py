@@ -957,3 +957,65 @@ def test_billing_expiry_preserves_held_portion_until_release(portal_env: Env) ->
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_billing_catch_up_refunds_fallback_excess_after_flag_off(portal_env: Env) -> None:
+    """A deep run that fell back to fast before flag-off gets the charge above fast ``P`` back."""
+
+    async def scenario() -> None:
+        engine = portal_env.engine()
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        store = SqlAlchemyBillingLedgerStore(sessions)
+        try:
+            pay = await _seed_payment(sessions, Decimal("5.000000"))
+            await _tx(
+                sessions,
+                store.record_grant,
+                workspace_id=WS_A,
+                kind=LedgerKind.TOP_UP,
+                amount_usd=Decimal("5.000000"),
+                payment_id=pay,
+                expires_at=NOW + timedelta(days=365),
+                idempotency_key="fb-top",
+                created_at=NOW,
+            )
+            run_id = await _extra_run(sessions)
+            await _tx(
+                sessions,
+                store.acquire_hold,
+                run_id=run_id,
+                workspace_id=WS_A,
+                plan_tier=PlanTier.PAYG,
+                engine="deep",
+                now=NOW,
+            )
+            await _tx(
+                sessions,
+                store.fix_run_price_and_update_hold,
+                run_id=run_id,
+                allowed_changed_lines=100,
+                calls_model=True,
+                now=NOW,
+            )
+            usage_id = await _usage_event(sessions, run_id)
+            debited = await store.record_call_debit(run_id=run_id, usage_event_id=usage_id, now=NOW)
+            hold = await _tx(sessions, store.apply_engine_fallback, run_id=run_id, now=NOW)
+            assert hold is not None and debited > hold.price_usd
+            await release_active_holds_for_disabled_flag(
+                store, _uow_factory(sessions, store), now=NOW
+            )
+            async with sessions.begin() as session:
+                await session.execute(
+                    text("UPDATE runs SET state='succeeded' WHERE id=:id"), {"id": run_id}
+                )
+                await session.execute(
+                    text("UPDATE balance_holds SET updated_at=:ts WHERE run_id=:id"),
+                    {"id": run_id, "ts": NOW},
+                )
+            res = await store.catch_up_unsettled_runs(now=NOW + timedelta(minutes=5))
+            assert res.settled_runs == 1
+            assert await _ledger_sum(sessions) == Decimal("5.000000") - hold.price_usd
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
