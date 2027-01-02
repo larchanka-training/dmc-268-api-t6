@@ -240,6 +240,7 @@ async def _record_publication_receipts(
             item.publication_action = "publish_body"
     posted_inline = [item for item in inline if item.id not in moved]
     if len(comment_ids) == len(posted_inline):
+        # GitHub returns review comments in submission order.
         for finding, comment_id in zip(posted_inline, comment_ids, strict=True):
             await session.execute(
                 insert(Comment)

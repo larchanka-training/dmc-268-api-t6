@@ -41,6 +41,11 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
+    op.execute(
+        "UPDATE findings SET publication_action = "
+        "CASE WHEN drop_reason IS NOT NULL THEN 'dropped' ELSE 'publish_body' END "
+        "WHERE NOT inline_comment"
+    )
     op.create_foreign_key(
         "fk_findings_linked_comment_id",
         "findings",

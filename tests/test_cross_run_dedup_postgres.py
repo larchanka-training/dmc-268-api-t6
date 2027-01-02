@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -11,13 +12,18 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
+from app.modules.reviews.application.queue_messages import ReviewPublishPointer
 from app.modules.reviews.application.review_output import ReviewFinding, ReviewOutput, ReviewSummary
-from app.modules.reviews.application.store_review_output import hashed_findings
+from app.modules.reviews.application.store_review_output import StoreReviewOutput, hashed_findings
 from app.modules.reviews.application.verdict import findings_hash
-from app.modules.reviews.infrastructure.models import Comment, Finding
+from app.modules.reviews.infrastructure.models import Comment, FinalReviewResult, Finding
+from app.modules.reviews.infrastructure.review_output_unit_of_work import (
+    SqlAlchemyReviewOutputUnitOfWork,
+)
 from app.modules.reviews.infrastructure.run_lifecycle_store import SqlAlchemyRunLifecycleStore
 from app.modules.reviews.infrastructure.run_repository import SqlAlchemyReviewOutputRepository
-from tests.portal_postgres import PR_OPEN, RUN_ATTEMPTED, Env
+from tests.portal_postgres import PR_NEW, PR_OPEN, RUN_ATTEMPTED, Env
+from tests.verifier_pipeline_fakes import NullSuggestionParser
 
 pytest_plugins = ("tests.portal_postgres",)
 pytestmark = pytest.mark.integration
@@ -233,3 +239,164 @@ def test_cross_run_dedup_suppresses_inline_and_body_duplicates_across_three_runs
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+type Sessions = async_sessionmaker[AsyncSession]
+
+
+class _Queue:
+    async def publish_review(self, pointer: ReviewPublishPointer) -> None:
+        """The pointer is not under test."""
+
+
+async def _store(
+    sessions: Sessions, run_id: UUID, *found: tuple[int, str, str]
+) -> tuple[list[dict[str, object]], list[Finding]]:
+    """The worker's own step for ``(line, severity, title)``: inline part of the POST and rows."""
+    async with sessions.begin() as session:
+        await session.execute(
+            text("UPDATE runs SET worker_id = 'worker' WHERE id = :id"), {"id": run_id}
+        )
+    answer: dict[str, object] = {
+        "findings": [
+            {
+                "path": "app/f.py",
+                "line": line,
+                "start_line": None,
+                "severity": severity,
+                "confidence": 0.95,
+                "category": "security",
+                "title": title,
+                "body": "Do not use eval.",
+                "suggestion": None,
+                "rule_name": None,
+            }
+            for line, severity, title in found
+        ],
+        "summary": {"problem": "Issue found.", "done_well": "Small diff.", "effort": "small"},
+    }
+    assert await StoreReviewOutput(
+        lambda: SqlAlchemyReviewOutputUnitOfWork(sessions),
+        _Queue(),
+        worker_id="worker",
+        expected_attempt=1,
+        run_url=lambda _: None,
+        parser=NullSuggestionParser(),
+    ).execute(run_id, answer)
+    async with sessions() as session:
+        saved = await session.get(FinalReviewResult, run_id)
+        rows = (
+            await session.scalars(
+                select(Finding).where(Finding.run_id == run_id).order_by(Finding.line_start)
+            )
+        ).all()
+    assert saved is not None
+    # A suppressed finding still counts: in the saved result and in the verdict of the body.
+    assert sum(saved.result["severity_counts"].values()) == len(found)
+    assert len(saved.result["findings"]) == len(found)
+    assert "**Verdict:** blocking" in saved.publication_plan["review_body"]
+    return saved.publication_plan["findings"], list(rows)
+
+
+def _run(env: Env, scenario: Callable[[Sessions], Awaitable[None]]) -> None:
+    async def main() -> None:
+        engine = env.engine()
+        try:
+            await scenario(async_sessionmaker(engine, expire_on_commit=False))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(main())
+
+
+async def _first_run(sessions: Sessions, comment_ids: tuple[int, ...] = (5001,)) -> UUID:
+    run_id = await _seed_run(sessions, head_sha="1" * 40, patch=_PATCH_RUN1)
+    await _finalize_and_publish(
+        sessions, run_id=run_id, inline_line=2, review_id=101, comment_ids=comment_ids, now=NOW
+    )
+    return run_id
+
+
+_EVAL = (4, "high", "Unsafe eval")
+_NOTE = (1, "low", "Comment says nothing")
+
+
+def test_second_run_posts_only_the_new_finding(portal_env: Env) -> None:
+    async def scenario(sessions: Sessions) -> None:
+        await _first_run(sessions)
+        second = await _seed_run(sessions, head_sha="2" * 40, patch=_PATCH_RUN2, additions=3)
+        posted, (note, eval_) = await _store(sessions, second, _EVAL, _NOTE)
+        async with sessions() as session:
+            comment_id = await session.scalar(
+                select(Comment.id).where(Comment.github_comment_id == 5001)
+            )
+        assert [item["finding_id"] for item in posted] == [str(note.id)]
+        assert eval_.publication_action == "suppressed_duplicate"
+        assert eval_.linked_comment_id == comment_id
+
+    _run(portal_env, scenario)
+
+
+def test_comments_of_another_pull_request_suppress_nothing(portal_env: Env) -> None:
+    async def scenario(sessions: Sessions) -> None:
+        first = await _first_run(sessions)
+        async with sessions.begin() as session:
+            await session.execute(
+                text("UPDATE runs SET code_change_id = :pr WHERE id = :id"),
+                {"pr": PR_NEW, "id": first},
+            )
+        second = await _seed_run(sessions, head_sha="2" * 40, patch=_PATCH_RUN2, additions=3)
+        posted, _ = await _store(sessions, second, _EVAL, _NOTE)
+        assert len(posted) == 2
+
+    _run(portal_env, scenario)
+
+
+def test_two_equal_defects_keep_their_own_threads(portal_env: Env) -> None:
+    """Equal code and title differ only by ``occurrence_index``."""
+    patch = "@@ -1,1 +1,3 @@\n def f():\n+    return eval(x)\n+    return eval(x)\n"
+    found = ((2, "high", "Unsafe eval"), (3, "high", "Unsafe eval"))
+
+    async def scenario(sessions: Sessions) -> None:
+        first = await _seed_run(sessions, head_sha="1" * 40, patch=patch, additions=2)
+        posted, rows = await _store(sessions, first, *found)
+        assert [item["finding_id"] for item in posted] == [str(row.id) for row in rows]
+        async with sessions.begin() as session:
+            await SqlAlchemyRunLifecycleStore(session).complete_publication(
+                first, review_id=101, comment_ids=(5001, 5002), findings_hash="0" * 64, now=NOW
+            )
+        second = await _seed_run(sessions, head_sha="2" * 40, patch=patch, additions=2)
+        posted, rows = await _store(sessions, second, *found)
+        async with sessions() as session:
+            threads = [
+                await session.scalar(
+                    select(Comment.github_comment_id).where(Comment.id == row.linked_comment_id)
+                )
+                for row in rows
+            ]
+        assert (posted, threads) == ([], [5001, 5002])
+
+    _run(portal_env, scenario)
+
+
+def test_finding_moved_to_the_body_is_not_repeated(portal_env: Env) -> None:
+    async def scenario(sessions: Sessions) -> None:
+        patch = _PATCH_RUN1
+        first = await _seed_run(sessions, head_sha="1" * 40, patch=patch)
+        _, (moved,) = await _store(sessions, first, (2, "high", "Unsafe eval"))
+        async with sessions.begin() as session:
+            await SqlAlchemyRunLifecycleStore(session).complete_publication(
+                first,
+                review_id=101,
+                comment_ids=(),
+                findings_hash="0" * 64,
+                moved_to_body_finding_ids=(moved.id,),
+                now=NOW,
+            )
+        second = await _seed_run(sessions, head_sha="2" * 40, patch=_PATCH_RUN2, additions=3)
+        posted, (_, eval_) = await _store(sessions, second, _EVAL, _NOTE)
+        assert len(posted) == 1
+        assert eval_.publication_action == "suppressed_duplicate"
+        assert eval_.linked_comment_id is None
+
+    _run(portal_env, scenario)

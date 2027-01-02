@@ -246,11 +246,8 @@ def _hash_candidates(
     hashes: list[str | None] = []
     for idx, item in enumerate(candidates):
         start, end = _candidate_range(item)
-        code_hash = (
-            anchor_code_hash_from_hunks(diff_map, item.finding.path, start, end)
-            if item.bucket == "inline"
-            else None
-        )
+        # Every bucket: low confidence moves a finding to the body, its code stays the same.
+        code_hash = anchor_code_hash_from_hunks(diff_map, item.finding.path, start, end)
         key = _base_key(
             file_path=item.finding.path,
             side="RIGHT",

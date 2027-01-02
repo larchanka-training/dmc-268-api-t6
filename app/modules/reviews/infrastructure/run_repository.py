@@ -1497,6 +1497,9 @@ def _final_finding_records(processed: ProcessedReviewOutput) -> tuple[ProcessedF
 
 async def _load_context_coverage_row(session: AsyncSession, run_id: UUID) -> Any:
     """Latest ``context.build`` row containing ``coverage`` (prefers external body)."""
+    # A referenced JSON null deserializes as None, like an absent body. Keep
+    # that same precedence while testing key presence inside PostgreSQL, so
+    # prompt-only actions never send their potentially large bodies here.
     response = case(
         (func.jsonb_typeof(RunActionResponseBody.body) == "null", RunAction.response),
         else_=func.coalesce(RunActionResponseBody.body, RunAction.response),

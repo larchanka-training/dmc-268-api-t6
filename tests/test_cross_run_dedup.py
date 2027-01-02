@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import pytest
+
 from app.modules.reviews.application.check_runs import (
     CheckRunReport,
     CheckRunTarget,
@@ -28,7 +30,11 @@ from app.modules.reviews.application.finding_identity import (
     normalize_anchor_code,
     normalize_claim,
 )
-from app.modules.reviews.application.findings_post_processor import FindingsPostProcessor
+from app.modules.reviews.application.findings_post_processor import (
+    FindingsPostProcessor,
+    ProcessedFinding,
+    ProcessedReviewOutput,
+)
 from app.modules.reviews.application.review_output import ReviewFinding, ReviewOutput, ReviewSummary
 from app.modules.reviews.application.run_coverage import CoverageStatus, RunCoverage
 
@@ -232,7 +238,7 @@ def test_body_only_duplicate_is_omitted_from_review_body_and_check_run_shows_cou
         line_start=10,
         line_end=None,
         occurrence_index=0,
-        anchor_code_hash=None,
+        anchor_code_hash=anchor_code_hash_from_hunks(dm, "app/auth.py", 10, None),
         title="Low confidence finding",
         category="security",
         severity="high",
@@ -269,3 +275,78 @@ def test_body_only_duplicate_is_omitted_from_review_body_and_check_run_shows_cou
         )
     )
     assert "подавлено дубликатов: 1" in view.summary
+
+
+def _prior_inline(item: ProcessedFinding) -> PublishedInlineEntry:
+    return PublishedInlineEntry(
+        comment_id=COMMENT_ID,
+        finding_fingerprint=item.finding_fingerprint,
+        file_path=item.finding.path,
+        side="RIGHT",
+        rule_name=item.finding.rule_name,
+        line_start=item.finding.line,
+        line_end=None,
+        occurrence_index=item.occurrence_index,
+        anchor_code_hash=item.anchor_code_hash,
+        title=item.finding.title,
+        category=item.finding.category,
+        severity=item.finding.severity,
+        thread_status="ACTIVE",
+        created_at=NOW,
+    )
+
+
+def _prior_body(item: ProcessedFinding) -> PublishedBodyEntry:
+    return PublishedBodyEntry(
+        finding_id=uuid4(),
+        finding_fingerprint=item.finding_fingerprint,
+        file_path=item.finding.path,
+        side="RIGHT",
+        rule_name=item.finding.rule_name,
+        line_start=item.finding.line,
+        line_end=None,
+        occurrence_index=item.occurrence_index,
+        anchor_code_hash=item.anchor_code_hash,
+        title=item.finding.title,
+        category=item.finding.category,
+        severity=item.finding.severity,
+    )
+
+
+def _process(
+    finding: ReviewFinding, diff_map: DiffMap, previous: ProcessedReviewOutput | None = None
+) -> ProcessedReviewOutput:
+    return (
+        FindingsPostProcessor.from_default_patterns()
+        .with_prior_receipts(
+            inline=[_prior_inline(item) for item in previous.inline] if previous else (),
+            body=[_prior_body(item) for item in previous.body_only] if previous else (),
+        )
+        .process(
+            _output(finding),
+            diff_map=diff_map,
+            checked_paths=frozenset({"app/auth.py"}),
+            rule_names=frozenset({".review/rules.md"}),
+            allowed_v2_rules=frozenset({".review/rules.md"}),
+            coverage=RunCoverage(CoverageStatus.COMPLETE, 1, head_sha="b" * 40),
+        )
+    )
+
+
+@pytest.mark.parametrize(("first", "second"), [(0.7, 0.55), (0.55, 0.7)])
+def test_confidence_around_the_threshold_does_not_repeat_a_finding(
+    first: float, second: float
+) -> None:
+    """0.6 decides between a comment and the body, not whether it is the same finding."""
+    diff_map = _diff_map()
+    previous = _process(_inline_finding(confidence=first), diff_map)
+    out = _process(_inline_finding(confidence=second), diff_map, previous)
+    assert (out.inline, out.body_only) == ((), ())
+    assert len(out.suppressed) == 1
+
+
+def test_body_finding_on_other_code_is_new() -> None:
+    previous = _process(_inline_finding(confidence=0.5), _diff_map())
+    fixed = _diff_map(line=90, code="    return exec(other_input)")
+    out = _process(_inline_finding(line=90, confidence=0.5), fixed, previous)
+    assert [item.finding.line for item in out.body_only] == [90]
