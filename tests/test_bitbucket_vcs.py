@@ -1358,3 +1358,92 @@ def test_diffstat_pagination_counts_every_file_before_review(encoded: bool) -> N
             assert requested_pages == [1, 2]
 
     asyncio.run(scenario())
+
+
+def test_bitbucket_submodule_keeps_160000_header_and_classifies_unsupported_change() -> None:
+    """Bitbucket gitlink patches keep their header so StoreDiffSnapshot preserves mode 160000."""
+    from uuid import UUID
+
+    from app.modules.reviews.application.diff_map import VcsProviderName, build_diff_map
+    from app.modules.reviews.application.file_omissions import classify_run_diff
+    from app.modules.reviews.application.get_run_diff import DiffSnapshot, _normalize_snapshot
+    from app.modules.reviews.application.review_context_stage import vcs_file_from_snapshot
+    from app.modules.reviews.application.run_coverage import project_run_coverage
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"{PREFIX}/pullrequests/7":
+            return httpx.Response(200, json=_pr())
+        if request.url.path == f"{PREFIX}/diffstat/{HEAD}..{BASE}":
+            return httpx.Response(
+                200,
+                json={
+                    "size": 1,
+                    "page": 1,
+                    "pagelen": 100,
+                    "values": [
+                        {
+                            "status": "modified",
+                            "lines_added": 1,
+                            "lines_removed": 1,
+                            "old": {"path": "vendor/lib"},
+                            "new": {"path": "vendor/lib"},
+                        }
+                    ],
+                },
+            )
+        if request.url.path == f"{PREFIX}/diff/{HEAD}..{BASE}":
+            return httpx.Response(
+                200,
+                text=(
+                    "diff --git a/vendor/lib b/vendor/lib\n"
+                    "index 1111111..2222222 160000\n"
+                    "--- a/vendor/lib\n+++ b/vendor/lib\n"
+                    f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}\n"
+                ),
+            )
+        raise AssertionError(request.url.path)
+
+    async def scenario() -> None:
+        async def checkpoint() -> None:
+            return None
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            vcs = HttpBitbucketVcsProvider(
+                http=BitbucketRunHttp(client, Credentials(), TARGET), locator=_locator()
+            )
+            review = await FetchVcsReviewInput(vcs, checkpoint=checkpoint).execute(
+                _locator(), HEAD, BASE
+            )
+        vcs_file = review.files[0]
+        assert vcs_file.patch is not None
+        assert vcs_file.patch.startswith("diff --git a/vendor/lib b/vendor/lib\n")
+        assert " 160000\n" in vcs_file.patch
+        snap = _normalize_snapshot(
+            DiffSnapshot(
+                vcs_file.filename,
+                vcs_file.patch,
+                vcs_file.blob_sha,
+                vcs_file.status,
+                vcs_file.previous_filename,
+                vcs_file.additions,
+                vcs_file.deletions,
+                vcs_file.changes,
+            )
+        )
+        diff_map = build_diff_map(
+            review.pull_request,
+            (vcs_file_from_snapshot(snap),),
+            provider=VcsProviderName.BITBUCKET,
+            repository_id=UUID("00000000-0000-0000-0000-000000000002"),
+            diff_old_sha=review.pull_request.base_sha,
+        )
+        classification = classify_run_diff(
+            [snap], diff_map, run_id="00000000-0000-0000-0000-000000000001"
+        )
+        coverage = project_run_coverage([snap], diff_map)
+        assert list(classification.to_wire().values()) == [
+            {"reason": "unsupported_change", "class": "technical"}
+        ]
+        assert coverage.reviewed_files == 0
+
+    asyncio.run(scenario())

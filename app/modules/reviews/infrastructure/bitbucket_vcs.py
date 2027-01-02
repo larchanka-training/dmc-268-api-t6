@@ -196,6 +196,11 @@ def _git_marker_matches(line: str, prefix: str, expected: str) -> bool:
         return False
 
 
+def _keep_gitlink_mode(text: str, prelude: list[str], patch: str) -> str:
+    """Only a header with mode ``160000`` tells a gitlink from a text file with the same line."""
+    return text if any(line.endswith(" 160000") for line in prelude) else patch
+
+
 class HttpBitbucketVcsProvider:
     """The locator and UUID-bound credential are fixed for one Run attempt."""
 
@@ -684,7 +689,7 @@ class HttpBitbucketVcsProvider:
         removed = sum(row.kind == "removed" for hunk in hunks for row in hunk.rows)
         if added != stat.additions or removed != stat.deletions:
             return None, OmissionReason.MISSING_PATCH
-        return patch, None
+        return _keep_gitlink_mode(text, prelude, patch), None
 
     async def get_diff(
         self, pull_request: VcsPullRequest, *, checkpoint: RunProviderCheckpoint
