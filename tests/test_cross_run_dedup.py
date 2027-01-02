@@ -157,7 +157,9 @@ def test_shifted_inline_duplicate_is_suppressed_without_burning_cap_or_dropping_
     )
     # Run 2 shifts the exact same line from 10 to 25 and adds a second unique finding at line 26.
     dm2 = _diff_map(line=25)
-    processor = FindingsPostProcessor.from_default_patterns()
+    processor = FindingsPostProcessor.from_default_patterns().with_prior_receipts(
+        inline=(prior_inline,)
+    )
     out = processor.process(
         _output(
             _inline_finding(line=25),
@@ -169,7 +171,6 @@ def test_shifted_inline_duplicate_is_suppressed_without_burning_cap_or_dropping_
         allowed_v2_rules=frozenset({".review/rules.md"}),
         repository_max_inline=1,
         coverage=RunCoverage(CoverageStatus.COMPLETE, 1, head_sha="b" * 40),
-        prior_inline_comments=(prior_inline,),
     )
     # Suppressed dupe does not consume the cap=1 slot, so the new finding gets inline.
     assert [item.finding.title for item in out.inline] == ["Unused safe call"]
@@ -205,13 +206,16 @@ def test_resolved_by_bot_and_not_found_threads_allow_republication() -> None:
             thread_status=status,
             created_at=NOW,
         )
-        out = FindingsPostProcessor.from_default_patterns().process(
-            _output(_inline_finding(line=10)),
-            diff_map=dm,
-            checked_paths=frozenset({"app/auth.py"}),
-            rule_names=frozenset({".review/rules.md"}),
-            coverage=RunCoverage(CoverageStatus.COMPLETE, 1, head_sha="b" * 40),
-            prior_inline_comments=(prior,),
+        out = (
+            FindingsPostProcessor.from_default_patterns()
+            .with_prior_receipts(inline=(prior,))
+            .process(
+                _output(_inline_finding(line=10)),
+                diff_map=dm,
+                checked_paths=frozenset({"app/auth.py"}),
+                rule_names=frozenset({".review/rules.md"}),
+                coverage=RunCoverage(CoverageStatus.COMPLETE, 1, head_sha="b" * 40),
+            )
         )
         assert len(out.inline) == 1
         assert out.suppressed == ()
@@ -233,14 +237,17 @@ def test_body_only_duplicate_is_omitted_from_review_body_and_check_run_shows_cou
         category="security",
         severity="high",
     )
-    out = FindingsPostProcessor.from_default_patterns().process(
-        _output(_inline_finding(line=10, title="Low confidence finding", confidence=0.3)),
-        diff_map=dm,
-        checked_paths=frozenset({"app/auth.py"}),
-        rule_names=frozenset({".review/rules.md"}),
-        allowed_v2_rules=frozenset({".review/rules.md"}),
-        coverage=RunCoverage(CoverageStatus.COMPLETE, 1, head_sha="b" * 40),
-        prior_body_findings=(prior_body,),
+    out = (
+        FindingsPostProcessor.from_default_patterns()
+        .with_prior_receipts(body=(prior_body,))
+        .process(
+            _output(_inline_finding(line=10, title="Low confidence finding", confidence=0.3)),
+            diff_map=dm,
+            checked_paths=frozenset({"app/auth.py"}),
+            rule_names=frozenset({".review/rules.md"}),
+            allowed_v2_rules=frozenset({".review/rules.md"}),
+            coverage=RunCoverage(CoverageStatus.COMPLETE, 1, head_sha="b" * 40),
+        )
     )
     assert out.inline == ()
     assert out.body_only == ()

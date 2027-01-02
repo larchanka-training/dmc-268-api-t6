@@ -178,11 +178,65 @@ class ProcessedReviewOutput:
         return (self.inline, self.body_only, self.suppressed, self.dropped)
 
 
+def _route_with_dedup(
+    prepared: Sequence[ProcessedFinding],
+    *,
+    diff_map: DiffMap,
+    cap: int,
+    prior_inline_comments: Sequence[PublishedInlineEntry],
+    prior_body_findings: Sequence[PublishedBodyEntry],
+) -> tuple[list[ProcessedFinding], list[ProcessedFinding], list[ProcessedFinding]]:
+    """Pass 6b (INC §3.2): suppress duplicates before cap slicing."""
+    active_candidates, suppressed = dedup_cross_run(
+        prepared,
+        diff_map=diff_map,
+        prior_inline_comments=prior_inline_comments,
+        prior_body_findings=prior_body_findings,
+    )
+    inline_candidates = sorted(
+        (item for item in active_candidates if item.bucket == "inline"), key=_quality
+    )
+    inline = [
+        replace(item, publication_action="publish_inline") for item in inline_candidates[:cap]
+    ]
+    overflow = [
+        replace(item, bucket="body_only", publication_action="publish_body")
+        for item in inline_candidates[cap:]
+    ]
+    body_only = [
+        replace(item, publication_action="publish_body")
+        for item in active_candidates
+        if item.bucket == "body_only"
+    ] + overflow
+    return inline, body_only, suppressed
+
+
 class FindingsPostProcessor:
     """Apply the documented finding-filter stages, severity threshold included, without I/O."""
 
-    def __init__(self, patterns: LintFilterPatterns) -> None:
+    def __init__(
+        self,
+        patterns: LintFilterPatterns,
+        *,
+        prior_inline_comments: tuple[PublishedInlineEntry, ...] = (),
+        prior_body_findings: tuple[PublishedBodyEntry, ...] = (),
+    ) -> None:
         self._patterns = patterns
+        self._prior_inline_comments = prior_inline_comments
+        self._prior_body_findings = prior_body_findings
+
+    def with_prior_receipts(
+        self,
+        *,
+        inline: Sequence[PublishedInlineEntry] = (),
+        body: Sequence[PublishedBodyEntry] = (),
+    ) -> FindingsPostProcessor:
+        """Return a copy seeded with prior published receipts for Pass 6b dedup."""
+        return FindingsPostProcessor(
+            self._patterns,
+            prior_inline_comments=tuple(inline),
+            prior_body_findings=tuple(body),
+        )
 
     @property
     def patterns(self) -> LintFilterPatterns:
@@ -212,8 +266,6 @@ class FindingsPostProcessor:
         summary_reason: str | None = None,
         context_degradation_note: str | None = None,
         change_summary: tuple[str, ...] = (),
-        prior_inline_comments: Sequence[PublishedInlineEntry] = (),
-        prior_body_findings: Sequence[PublishedBodyEntry] = (),
     ) -> ProcessedReviewOutput:
         """Classify every finding once in the documented stage order.
 
@@ -269,28 +321,13 @@ class FindingsPostProcessor:
             self.repair_attribution(item, rule_names, allowed_v2_rules=allowed_v2_rules)
             for item in prepared
         ]
-        # Pass 6b (INC §3.2): deduplicate against prior PR receipts before cap slicing so
-        # suppressed duplicates never burn inline comment slots.
-        active_candidates, suppressed = dedup_cross_run(
+        inline, body_only, suppressed = _route_with_dedup(
             prepared,
             diff_map=diff_map,
-            prior_inline_comments=prior_inline_comments,
-            prior_body_findings=prior_body_findings,
+            cap=cap,
+            prior_inline_comments=self._prior_inline_comments,
+            prior_body_findings=self._prior_body_findings,
         )
-        inline_candidates = [item for item in active_candidates if item.bucket == "inline"]
-        inline_candidates.sort(key=_quality)
-        inline = [
-            replace(item, publication_action="publish_inline") for item in inline_candidates[:cap]
-        ]
-        overflow = [
-            replace(item, bucket="body_only", publication_action="publish_body")
-            for item in inline_candidates[cap:]
-        ]
-        body_only = [
-            replace(item, publication_action="publish_body")
-            for item in active_candidates
-            if item.bucket == "body_only"
-        ] + overflow
         dropped.sort(key=lambda item: item.position)
         total_below_threshold = sum(
             1 for item in dropped if item.drop_reason == "severity_threshold"

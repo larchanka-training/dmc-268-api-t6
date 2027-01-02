@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.modules.reviews.application.diff_map import DiffFile, DiffMap, RowKind
@@ -21,7 +21,6 @@ from app.modules.reviews.application.diff_map import DiffFile, DiffMap, RowKind
 if TYPE_CHECKING:
     from app.modules.reviews.application.findings_post_processor import ProcessedFinding
 
-PublicationAction = Literal["publish_inline", "publish_body", "suppressed_duplicate", "dropped"]
 ACTIVE_SUPPRESSING_STATUSES: frozenset[str] = frozenset(
     {"ACTIVE", "PERSISTING", "HUMAN_DISCUSSION", "RESOLVED_BY_USER"}
 )

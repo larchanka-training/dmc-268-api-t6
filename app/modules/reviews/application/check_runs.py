@@ -226,6 +226,44 @@ def _succeeded_conclusion(verdict: Verdict | None, review_event: ReviewEvent | N
     return "success"
 
 
+def _succeeded_check_run_view(report: CheckRunReport, link: str) -> CheckRunView:
+    explanation = (
+        ""
+        if report.saved_summary is None
+        else (f"\n{report.saved_summary['problem']}\n{report.saved_summary['done_well']}")
+    )
+    if report.summary_only:
+        return CheckRunView(
+            "completed",
+            "neutral",
+            "AI-ревью: только сводка",
+            f"{summary_only_line(report.summary_reason)}{explanation}{link}",
+            details_url=report.run_url,
+        )
+    counts = severity_count_phrase(report.severity_counts)
+    below = (
+        f"\nниже порога severity: {report.below_threshold_count}"
+        if report.below_threshold_count
+        else ""
+    )
+    title = report.verdict or (
+        "нет доступных для анализа изменений"
+        if report.coverage_status == "none"
+        else "проверка неполная"
+    )
+    suppressed = (
+        f", подавлено дубликатов: {report.suppressed_count}" if report.suppressed_count else ""
+    )
+    return CheckRunView(
+        "completed",
+        _succeeded_conclusion(report.verdict, report.review_event),
+        f"AI-ревью: {title}",
+        f"{counts}\ninline: {report.inline_count}, в теле ревью: {report.body_count}"
+        f"{suppressed}{explanation}{below}{link}",
+        details_url=report.run_url,
+    )
+
+
 def check_run_view(report: CheckRunReport) -> CheckRunView:
     link = f"\n\n{report.run_url}" if report.run_url else ""
     if report.state in {"queued", "running", "publishing"}:
@@ -237,41 +275,7 @@ def check_run_view(report: CheckRunReport) -> CheckRunView:
             details_url=report.run_url,
         )
     if report.state == "succeeded":
-        explanation = (
-            ""
-            if report.saved_summary is None
-            else (f"\n{report.saved_summary['problem']}\n{report.saved_summary['done_well']}")
-        )
-        if report.summary_only:
-            return CheckRunView(
-                "completed",
-                "neutral",
-                "AI-ревью: только сводка",
-                f"{summary_only_line(report.summary_reason)}{explanation}{link}",
-                details_url=report.run_url,
-            )
-        counts = severity_count_phrase(report.severity_counts)
-        below = (
-            f"\nниже порога severity: {report.below_threshold_count}"
-            if report.below_threshold_count
-            else ""
-        )
-        title = report.verdict or (
-            "нет доступных для анализа изменений"
-            if report.coverage_status == "none"
-            else "проверка неполная"
-        )
-        suppressed = (
-            f", подавлено дубликатов: {report.suppressed_count}" if report.suppressed_count else ""
-        )
-        return CheckRunView(
-            "completed",
-            _succeeded_conclusion(report.verdict, report.review_event),
-            f"AI-ревью: {title}",
-            f"{counts}\ninline: {report.inline_count}, в теле ревью: {report.body_count}"
-            f"{suppressed}{explanation}{below}{link}",
-            details_url=report.run_url,
-        )
+        return _succeeded_check_run_view(report, link)
     reason = failure_reason(report.error_code, report.error_detail)
     if report.state == "failed":
         summary = (

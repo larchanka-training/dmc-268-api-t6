@@ -1105,7 +1105,6 @@ class SqlAlchemyReviewOutputRepository:
                     Run.head_sha,
                     Repository.full_name,
                     ProviderInstallation.provider,
-                    Run.code_change_id,
                 )
                 .select_from(Run)
                 .join(RuleVersion, RuleVersion.id == Run.rule_version_id)
@@ -1129,7 +1128,6 @@ class SqlAlchemyReviewOutputRepository:
             head_sha,
             full_name,
             provider,
-            code_change_id,
         ) = row
         if max_comments is None and severity_threshold is None:
             max_comments, severity_threshold = live_cap, live_threshold
@@ -1145,33 +1143,7 @@ class SqlAlchemyReviewOutputRepository:
             .scalars()
             .all()
         ]
-        # A referenced JSON null deserializes as None, like an absent body. Keep
-        # that same precedence while testing key presence inside PostgreSQL, so
-        # prompt-only actions never send their potentially large bodies here.
-        response = case(
-            (func.jsonb_typeof(RunActionResponseBody.body) == "null", RunAction.response),
-            else_=func.coalesce(RunActionResponseBody.body, RunAction.response),
-        )
-        context_row = (
-            await self._session.execute(
-                select(RunAction.request, RunAction.response, RunActionResponseBody.body)
-                .outerjoin(
-                    RunActionResponseBody,
-                    and_(
-                        RunActionResponseBody.run_id == RunAction.run_id,
-                        cast(RunActionResponseBody.id, String) == RunAction.response_ref,
-                    ),
-                )
-                .where(
-                    RunAction.run_id == run_id,
-                    RunAction.tool == "context.build",
-                    func.jsonb_typeof(response) == "object",
-                    response.op("?")("coverage"),
-                )
-                .order_by(RunAction.index.desc())
-                .limit(1)
-            )
-        ).one_or_none()
+        context_row = await _load_context_coverage_row(self._session, run_id)
         request: object = None
         response_value: object = None
         if context_row is not None:
@@ -1197,16 +1169,7 @@ class SqlAlchemyReviewOutputRepository:
         rule_names = frozenset(rule["name"] for rule in rules if isinstance(rule.get("name"), str))
         # This legacy adapter has no verified manifest: a snapshot row alone cannot
         # authorize v2 attribution. The verified publication path supplies its own allowlist.
-        prior_inline = (
-            await _load_prior_inline_comments(self._session, code_change_id)
-            if provider == "github"
-            else ()
-        )
-        prior_body = (
-            await _load_prior_body_findings(self._session, code_change_id)
-            if provider == "github"
-            else ()
-        )
+        prior_inline, prior_body = await _load_prior_receipts(self._session, run_id, provider)
         return FindingPostProcessingInput(
             diff_map=diff_map,
             checked_paths=checked_paths,
@@ -1254,12 +1217,7 @@ class SqlAlchemyReviewOutputRepository:
                 raise ValueError("final review result changed on replay")
             return
 
-        records = (
-            *processed.inline,
-            *processed.body_only,
-            *processed.suppressed,
-            *processed.dropped,
-        )
+        records = _final_finding_records(processed)
         rows = [_to_finding(run_id, item) for item in records]
         self._session.add_all(rows)
         await self._session.flush()
@@ -1405,12 +1363,7 @@ class SqlAlchemyReviewOutputRepository:
                 duration_ms=0,
             )
         if run.review_body is None:
-            records = (
-                *processed.inline,
-                *processed.body_only,
-                *processed.suppressed,
-                *processed.dropped,
-            )
+            records = _final_finding_records(processed)
             finding_rows = [_to_finding(run_id, item) for item in records]
             self._session.add_all(finding_rows)
             run.review_body = processed.review_body
@@ -1536,6 +1489,51 @@ class SqlAlchemyReviewOutputRepository:
         )
         await self._session.flush()
         await notify_run_state(self._session, run_id, RunState.PUBLISHING)
+
+
+def _final_finding_records(processed: ProcessedReviewOutput) -> tuple[ProcessedFinding, ...]:
+    return (*processed.inline, *processed.body_only, *processed.suppressed, *processed.dropped)
+
+
+async def _load_context_coverage_row(session: AsyncSession, run_id: UUID) -> Any:
+    """Latest ``context.build`` row containing ``coverage`` (prefers external body)."""
+    response = case(
+        (func.jsonb_typeof(RunActionResponseBody.body) == "null", RunAction.response),
+        else_=func.coalesce(RunActionResponseBody.body, RunAction.response),
+    )
+    return (
+        await session.execute(
+            select(RunAction.request, RunAction.response, RunActionResponseBody.body)
+            .outerjoin(
+                RunActionResponseBody,
+                and_(
+                    RunActionResponseBody.run_id == RunAction.run_id,
+                    cast(RunActionResponseBody.id, String) == RunAction.response_ref,
+                ),
+            )
+            .where(
+                RunAction.run_id == run_id,
+                RunAction.tool == "context.build",
+                func.jsonb_typeof(response) == "object",
+                response.op("?")("coverage"),
+            )
+            .order_by(RunAction.index.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+
+
+async def _load_prior_receipts(
+    session: AsyncSession, run_id: UUID, provider: str
+) -> tuple[tuple[PublishedInlineEntry, ...], tuple[PublishedBodyEntry, ...]]:
+    if provider != "github":
+        return (), ()
+    code_change_id = await session.scalar(select(Run.code_change_id).where(Run.id == run_id))
+    if code_change_id is None:
+        return (), ()
+    inline = await _load_prior_inline_comments(session, code_change_id)
+    body = await _load_prior_body_findings(session, code_change_id)
+    return inline, body
 
 
 async def _load_prior_inline_comments(

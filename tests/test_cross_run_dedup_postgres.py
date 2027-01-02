@@ -125,16 +125,21 @@ async def _finalize_and_publish(
             ],
             summary=ReviewSummary(problem="Problem.", done_well="Done.", effort="medium"),
         )
-        processed = FindingsPostProcessor.from_default_patterns().process(
-            output,
-            diff_map=ctx.diff_map,
-            checked_paths=ctx.checked_paths,
-            rule_names=ctx.rule_names,
-            repository_max_inline=ctx.repository_max_inline,
-            severity_threshold=ctx.severity_threshold,
-            coverage=ctx.coverage,
-            prior_inline_comments=ctx.prior_inline_comments,
-            prior_body_findings=ctx.prior_body_findings,
+        processed = (
+            FindingsPostProcessor.from_default_patterns()
+            .with_prior_receipts(
+                inline=ctx.prior_inline_comments,
+                body=ctx.prior_body_findings,
+            )
+            .process(
+                output,
+                diff_map=ctx.diff_map,
+                checked_paths=ctx.checked_paths,
+                rule_names=ctx.rule_names,
+                repository_max_inline=ctx.repository_max_inline,
+                severity_threshold=ctx.severity_threshold,
+                coverage=ctx.coverage,
+            )
         )
         digest = findings_hash(hashed_findings(processed))
         await repo.finalize_review(
