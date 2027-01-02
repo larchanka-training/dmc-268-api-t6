@@ -478,6 +478,10 @@ class HttpGitLabVcsProvider:
                     raise _UnknownLineCounts(new, cause="unreadable") from None
                 additions = sum(row.kind == "added" for hunk in hunks for row in hunk.rows)
                 deletions = sum(row.kind == "removed" for hunk in hunks for row in hunk.rows)
+        if patch is not None and "160000" in (data.get("a_mode"), data.get("b_mode")):
+            # Only the header tells a gitlink from a text file with the same line.
+            mode = {"added": "new file", "removed": "deleted file"}.get(status, "new") + " mode"
+            patch = f"diff --git a/{old} b/{new}\n{mode} 160000\n--- a/{old}\n+++ b/{new}\n{patch}"
         return VcsFile(
             new,
             status,

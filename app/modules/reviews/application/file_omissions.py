@@ -174,42 +174,35 @@ def empty_addition_candidate(snapshot: DiffSnapshot) -> bool:
     return is_empty_addition_candidate(replace(snapshot_vcs_file(snapshot), patch=patch))
 
 
-_SUBMODULE_OID = r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})"
-_GITLINK_HEADER_RE = re.compile(
-    r"(?m)^(?:new file mode 160000|deleted file mode 160000|old mode 160000|new mode 160000"
-    r"|index [0-9a-fA-F]+\.\.[0-9a-fA-F]+ 160000)$"
+_HEADER_MODE_RE = re.compile(
+    r"(?m)^(?:(?:new file|deleted file|old|new) mode|index [0-9a-f]+\.\.[0-9a-f]+) (\d{6})$"
 )
-_SUBPROJECT_MODIFIED_RE = re.compile(
-    rf"^@@ -1(?:,1)? \+1(?:,1)? @@\n-Subproject commit {_SUBMODULE_OID}"
-    rf"\n\+Subproject commit {_SUBMODULE_OID}$"
-)
-_SUBPROJECT_ADDED_RE = re.compile(rf"^@@ -0,0 \+1(?:,1)? @@\n\+Subproject commit {_SUBMODULE_OID}$")
-_SUBPROJECT_REMOVED_RE = re.compile(
-    rf"^@@ -1(?:,1)? \+0,0 @@\n-Subproject commit {_SUBMODULE_OID}$"
-)
-
-
-def _matches_subproject_hunk(snapshot: DiffSnapshot, hunk: str) -> bool:
-    counts = (snapshot.additions, snapshot.deletions, snapshot.changes)
-    if snapshot.status == "added":
-        return counts == (1, 0, 1) and _SUBPROJECT_ADDED_RE.match(hunk) is not None
-    if snapshot.status == "removed":
-        return counts == (0, 1, 1) and _SUBPROJECT_REMOVED_RE.match(hunk) is not None
-    return counts == (1, 1, 2) and _SUBPROJECT_MODIFIED_RE.match(hunk) is not None
+_OID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
+_SUBPROJECT_RES: dict[str, re.Pattern[str]] = {
+    "added": re.compile(rf"@@ -0,0 \+1(?:,1)? @@\n\+Subproject commit (?P<oid>{_OID})"),
+    "removed": re.compile(rf"@@ -1(?:,1)? \+0,0 @@\n-Subproject commit (?P<oid>{_OID})"),
+    "modified": re.compile(
+        rf"@@ -1(?:,1)? \+1(?:,1)? @@\n-Subproject commit {_OID}\n"
+        rf"\+Subproject commit (?P<oid>{_OID})"
+    ),
+}
 
 
 def proven_submodule_change(snapshot: DiffSnapshot) -> bool:
-    """Recognize gitlink/submodule updates across raw git headers and GitHub patches (#236)."""
+    """Recognize a gitlink by mode ``160000`` or by its commit being the file's blob sha.
+
+    GitHub and GitLab report the submodule commit as the blob id, which no regular file
+    with the same text can have. A stored patch without a mode carries only that proof.
+    """
     if snapshot.patch is None or snapshot.unknown_line_counts:
         return False
-    patch = snapshot.patch.replace("\r\n", "\n").rstrip("\n")
-    if patch.startswith("diff --git "):
-        hunk_start = patch.find("\n@@ ")
-        header = patch if hunk_start < 0 else patch[:hunk_start]
-        if _GITLINK_HEADER_RE.search(header) is None:
-            return False
-        return hunk_start < 0 or _matches_subproject_hunk(snapshot, patch[hunk_start + 1 :])
-    return _matches_subproject_hunk(snapshot, patch)
+    header, _, _ = snapshot.patch.partition("\n@@ ")
+    if modes := _HEADER_MODE_RE.findall(header):
+        return "160000" in modes
+    hunk = (snapshot_vcs_file(snapshot).patch or "").replace("\r\n", "\n").rstrip("\n")
+    pattern = _SUBPROJECT_RES.get(snapshot.status)
+    match = pattern.fullmatch(hunk) if pattern else None
+    return match is not None and match["oid"] == snapshot.blob_sha
 
 
 def proven_metadata_only(snapshot: DiffSnapshot) -> bool:

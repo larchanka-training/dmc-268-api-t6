@@ -319,11 +319,12 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "patch", "additions", "deletions", "changes", "expect_omitted"),
+    ("status", "patch", "blob_sha", "additions", "deletions", "changes", "expect_omitted"),
     [
         (
             "modified",
             f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}",
+            "2" * 40,
             1,
             1,
             2,
@@ -332,6 +333,7 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
         (
             "added",
             f"@@ -0,0 +1 @@\n+Subproject commit {'2' * 40}",
+            "2" * 40,
             1,
             0,
             1,
@@ -340,10 +342,20 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
         (
             "removed",
             f"@@ -1 +0,0 @@\n-Subproject commit {'1' * 40}",
+            "1" * 40,
             0,
             1,
             1,
             True,
+        ),
+        (
+            "modified",
+            f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}",
+            "9" * 40,
+            1,
+            1,
+            2,
+            False,
         ),
         (
             "modified",
@@ -353,6 +365,7 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
                 "--- a/vendor/lib\n+++ b/vendor/lib\n"
                 f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}"
             ),
+            "2" * 40,
             1,
             1,
             2,
@@ -360,7 +373,8 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
         ),
         (
             "added",
-            ("diff --git a/vendor/lib b/vendor/lib\nnew file mode 160000\nindex 0000000..2222222"),
+            "diff --git a/vendor/lib b/vendor/lib\nnew file mode 160000\nindex 0000000..2222222",
+            "2" * 40,
             0,
             0,
             0,
@@ -374,6 +388,7 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
                 "--- a/notes.txt\n+++ b/notes.txt\n"
                 f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}"
             ),
+            "2" * 40,
             1,
             1,
             2,
@@ -384,6 +399,7 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
         "github-modified-submodule",
         "github-added-submodule",
         "github-removed-submodule",
+        "regular-file-matching-text-different-blob-sha",
         "git-header-160000-modified",
         "git-header-160000-no-hunk",
         "regular-file-100644-not-submodule",
@@ -392,29 +408,26 @@ def test_file_omissions_saved_when_optional_context_build_fails() -> None:
 def test_submodule_gitlink_classifies_as_unsupported_change_and_not_reviewed(
     status: str,
     patch: str,
+    blob_sha: str,
     additions: int,
     deletions: int,
     changes: int,
     expect_omitted: bool,
 ) -> None:
-    """Gitlink/submodule updates become unsupported_change/technical and leave reviewed_files=0."""
-    hunk_start = patch.find("\n@@ ")
-    review_patch = (
-        None
-        if patch.startswith("diff --git ") and hunk_start < 0
-        else (patch[hunk_start + 1 :] if hunk_start >= 0 else patch)
-    )
-    snap = DiffSnapshot(
+    """Gitlink/submodule updates after StoreDiffSnapshot normalize to unsupported_change."""
+    from app.modules.reviews.application.get_run_diff import _normalize_snapshot
+
+    raw = DiffSnapshot(
         "vendor/lib",
         patch,
-        "2" * 40 if status != "removed" else None,
+        blob_sha,
         status,  # type: ignore[arg-type]
         None,
         additions,
         deletions,
         changes,
-        review_patch=review_patch,
     )
+    snap = _normalize_snapshot(raw)
     diff_map = _diff_map([snap])
     classification = classify_run_diff([snap], diff_map, run_id=str(RUN_ID))
     coverage = project_run_coverage([snap], diff_map)

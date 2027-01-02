@@ -684,6 +684,8 @@ class HttpBitbucketVcsProvider:
         removed = sum(row.kind == "removed" for hunk in hunks for row in hunk.rows)
         if added != stat.additions or removed != stat.deletions:
             return None, OmissionReason.MISSING_PATCH
+        if any(line.endswith(" 160000") for line in prelude):
+            return text, None  # The header keeps the mode of a gitlink.
         return patch, None
 
     async def get_diff(

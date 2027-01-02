@@ -1010,3 +1010,91 @@ def test_positive_version_does_not_require_terminal_history_after_valid_matching
         assert pages == ([1] if positive == "full_without_headers" else [1, 2, 3, 4, 5])
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("status", "a_mode", "b_mode", "diff"),
+    [
+        (
+            "removed",
+            "160000",
+            "0",
+            f"@@ -1 +0,0 @@\n-Subproject commit {'1' * 40}\n",
+        ),
+        (
+            "modified",
+            "160000",
+            "160000",
+            f"@@ -1 +1 @@\n-Subproject commit {'1' * 40}\n+Subproject commit {'2' * 40}\n",
+        ),
+    ],
+    ids=["removed-gitlink", "modified-gitlink"],
+)
+def test_gitlab_submodule_keeps_160000_header_and_classifies_unsupported_change(
+    status: str, a_mode: str, b_mode: str, diff: str
+) -> None:
+    """GitLab gitlink diffs keep mode 160000 so omission classification catches deletions too."""
+    from uuid import UUID
+
+    from app.modules.reviews.application.file_omissions import classify_run_diff
+    from app.modules.reviews.application.get_run_diff import DiffSnapshot, _normalize_snapshot
+    from app.modules.reviews.application.review_context_stage import vcs_file_from_snapshot
+    from app.modules.reviews.application.run_coverage import project_run_coverage
+
+    async def scenario() -> None:
+        router = Router()
+        router.canonical["changes_count"] = "1"
+        router.files = [
+            {
+                "old_path": "vendor/lib",
+                "new_path": "vendor/lib",
+                "a_mode": a_mode,
+                "b_mode": b_mode,
+                "new_file": status == "added",
+                "deleted_file": status == "removed",
+                "renamed_file": False,
+                "diff": diff,
+            }
+        ]
+        async with GitLabRunHttp(
+            credentials=Credentials(),
+            origin_policy=POLICY,
+            transport=httpx.MockTransport(router.response),
+        ) as http:
+            vcs = HttpGitLabVcsProvider(http=http)
+            result = await FetchVcsReviewInput(vcs, checkpoint=checkpoint).execute(
+                INPUT.locator, INPUT.head_sha, INPUT.base_sha
+            )
+        vcs_file = result.files[0]
+        assert vcs_file.patch is not None
+        assert vcs_file.patch.startswith("diff --git a/vendor/lib b/vendor/lib\n")
+        assert " 160000\n" in vcs_file.patch
+        snap = _normalize_snapshot(
+            DiffSnapshot(
+                vcs_file.filename,
+                vcs_file.patch,
+                vcs_file.blob_sha,
+                vcs_file.status,
+                vcs_file.previous_filename,
+                vcs_file.additions,
+                vcs_file.deletions,
+                vcs_file.changes,
+            )
+        )
+        diff_map = build_diff_map(
+            result.pull_request,
+            (vcs_file_from_snapshot(snap),),
+            provider=VcsProviderName.GITLAB,
+            repository_id=UUID("00000000-0000-0000-0000-000000000002"),
+            diff_old_sha=result.pull_request.base_sha,
+        )
+        classification = classify_run_diff(
+            [snap], diff_map, run_id="00000000-0000-0000-0000-000000000001"
+        )
+        coverage = project_run_coverage([snap], diff_map)
+        assert list(classification.to_wire().values()) == [
+            {"reason": "unsupported_change", "class": "technical"}
+        ]
+        assert coverage.reviewed_files == 0
+
+    asyncio.run(scenario())
