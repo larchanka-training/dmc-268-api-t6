@@ -151,6 +151,16 @@ def _flag(data: dict[str, JsonValue], name: str, *, required: bool = False) -> b
     return value
 
 
+def _keep_gitlink_mode(
+    data: dict[str, JsonValue], old: str, new: str, status: FileStatus, patch: str | None
+) -> str | None:
+    """Only a header with mode ``160000`` tells a gitlink from a text file with the same line."""
+    if patch is None or "160000" not in (data.get("a_mode"), data.get("b_mode")):
+        return patch
+    mode = {"added": "new file", "removed": "deleted file"}.get(status, "new") + " mode"
+    return f"diff --git a/{old} b/{new}\n{mode} 160000\n--- a/{old}\n+++ b/{new}\n{patch}"
+
+
 class HttpGitLabVcsProvider:
     """Public VcsMetadataProvider and MergeBaseProvider backed by one owned run HTTP.
 
@@ -478,10 +488,6 @@ class HttpGitLabVcsProvider:
                     raise _UnknownLineCounts(new, cause="unreadable") from None
                 additions = sum(row.kind == "added" for hunk in hunks for row in hunk.rows)
                 deletions = sum(row.kind == "removed" for hunk in hunks for row in hunk.rows)
-        if patch is not None and "160000" in (data.get("a_mode"), data.get("b_mode")):
-            # Only the header tells a gitlink from a text file with the same line.
-            mode = {"added": "new file", "removed": "deleted file"}.get(status, "new") + " mode"
-            patch = f"diff --git a/{old} b/{new}\n{mode} 160000\n--- a/{old}\n+++ b/{new}\n{patch}"
         return VcsFile(
             new,
             status,
@@ -490,7 +496,7 @@ class HttpGitLabVcsProvider:
             additions,
             deletions,
             additions + deletions,
-            patch,
+            _keep_gitlink_mode(data, old, new, status, patch),
             omission_reason=reason,
             unknown_line_counts=unknown_line_counts,
         )
