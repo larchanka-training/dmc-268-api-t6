@@ -25,7 +25,11 @@ def _check_run_scalar(statement: object) -> bool | int | None:
 
 
 def _finding(*, inline: bool) -> SimpleNamespace:
-    return SimpleNamespace(inline_comment=inline, severity=FindingSeverity.MEDIUM)
+    return SimpleNamespace(
+        inline_comment=inline,
+        severity=FindingSeverity.MEDIUM,
+        publication_action="publish_inline" if inline else "publish_body",
+    )
 
 
 def test_check_run_report_body_count_is_non_inline_findings() -> None:

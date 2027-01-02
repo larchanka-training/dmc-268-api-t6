@@ -51,6 +51,10 @@ from app.modules.reviews.application.diff_map import (
     VcsProviderName,
     vcs_provider_name,
 )
+from app.modules.reviews.application.finding_identity import (
+    PublishedBodyEntry,
+    PublishedInlineEntry,
+)
 from app.modules.reviews.application.findings_post_processor import (
     ProcessedFinding,
     ProcessedReviewOutput,
@@ -104,6 +108,7 @@ from app.modules.reviews.infrastructure.bitbucket_run_origin import (
 from app.modules.reviews.infrastructure.models import (
     CodeChange,
     CodeChangeDiff,
+    Comment,
     ContextManifest,
     FinalReviewResult,
     Finding,
@@ -1100,6 +1105,7 @@ class SqlAlchemyReviewOutputRepository:
                     Run.head_sha,
                     Repository.full_name,
                     ProviderInstallation.provider,
+                    Run.code_change_id,
                 )
                 .select_from(Run)
                 .join(RuleVersion, RuleVersion.id == Run.rule_version_id)
@@ -1123,6 +1129,7 @@ class SqlAlchemyReviewOutputRepository:
             head_sha,
             full_name,
             provider,
+            code_change_id,
         ) = row
         if max_comments is None and severity_threshold is None:
             max_comments, severity_threshold = live_cap, live_threshold
@@ -1190,6 +1197,16 @@ class SqlAlchemyReviewOutputRepository:
         rule_names = frozenset(rule["name"] for rule in rules if isinstance(rule.get("name"), str))
         # This legacy adapter has no verified manifest: a snapshot row alone cannot
         # authorize v2 attribution. The verified publication path supplies its own allowlist.
+        prior_inline = (
+            await _load_prior_inline_comments(self._session, code_change_id)
+            if provider == "github"
+            else ()
+        )
+        prior_body = (
+            await _load_prior_body_findings(self._session, code_change_id)
+            if provider == "github"
+            else ()
+        )
         return FindingPostProcessingInput(
             diff_map=diff_map,
             checked_paths=checked_paths,
@@ -1204,6 +1221,8 @@ class SqlAlchemyReviewOutputRepository:
             summary_reason=summary_only_reason_of(response_value),
             context_degradation_note=context_degradation_note_from_response(response_value),
             github_repository_full_name=full_name if provider == "github" else None,
+            prior_inline_comments=prior_inline,
+            prior_body_findings=prior_body,
         )
 
     async def finalize_review(
@@ -1235,7 +1254,12 @@ class SqlAlchemyReviewOutputRepository:
                 raise ValueError("final review result changed on replay")
             return
 
-        records = (*processed.inline, *processed.body_only, *processed.dropped)
+        records = (
+            *processed.inline,
+            *processed.body_only,
+            *processed.suppressed,
+            *processed.dropped,
+        )
         rows = [_to_finding(run_id, item) for item in records]
         self._session.add_all(rows)
         await self._session.flush()
@@ -1381,7 +1405,12 @@ class SqlAlchemyReviewOutputRepository:
                 duration_ms=0,
             )
         if run.review_body is None:
-            records = (*processed.inline, *processed.body_only, *processed.dropped)
+            records = (
+                *processed.inline,
+                *processed.body_only,
+                *processed.suppressed,
+                *processed.dropped,
+            )
             finding_rows = [_to_finding(run_id, item) for item in records]
             self._session.add_all(finding_rows)
             run.review_body = processed.review_body
@@ -1509,6 +1538,118 @@ class SqlAlchemyReviewOutputRepository:
         await notify_run_state(self._session, run_id, RunState.PUBLISHING)
 
 
+async def _load_prior_inline_comments(
+    session: AsyncSession, code_change_id: UUID
+) -> tuple[PublishedInlineEntry, ...]:
+    """Load published inline comments for cross-run dedup, newest first (INC §3.1)."""
+    rows = (
+        await session.execute(
+            select(
+                Comment.id,
+                Finding.finding_fingerprint,
+                Finding.file_path,
+                Finding.side,
+                Finding.rule_name,
+                Finding.line_start,
+                Finding.line_end,
+                Finding.occurrence_index,
+                Finding.anchor_code_hash,
+                Finding.title,
+                Finding.category,
+                Finding.severity,
+                Comment.thread_status,
+                Comment.created_at,
+            )
+            .select_from(Comment)
+            .join(Finding, Comment.finding_id == Finding.id)
+            .join(Run, Finding.run_id == Run.id)
+            .where(Run.code_change_id == code_change_id)
+            .order_by(Comment.created_at.desc())
+        )
+    ).all()
+    return tuple(
+        PublishedInlineEntry(
+            comment_id=row.id,
+            finding_fingerprint=row.finding_fingerprint,
+            file_path=row.file_path,
+            side=row.side.value,
+            rule_name=row.rule_name,
+            line_start=row.line_start,
+            line_end=row.line_end,
+            occurrence_index=row.occurrence_index,
+            anchor_code_hash=row.anchor_code_hash,
+            title=row.title,
+            category=row.category.value,
+            severity=row.severity.value,
+            thread_status=row.thread_status,
+            created_at=row.created_at,
+        )
+        for row in rows
+    )
+
+
+async def _load_prior_body_findings(
+    session: AsyncSession, code_change_id: UUID
+) -> tuple[PublishedBodyEntry, ...]:
+    """Load body-only findings from the latest published run of the PR (INC §3.1)."""
+    published_exists = (
+        select(1).where(Finding.run_id == Run.id, Finding.published.is_(True)).exists()
+    )
+    latest_run_id = await session.scalar(
+        select(Run.id)
+        .where(Run.code_change_id == code_change_id, published_exists)
+        .order_by(Run.finished_at.desc().nulls_last(), Run.created_at.desc())
+        .limit(1)
+    )
+    if latest_run_id is None:
+        return ()
+    rows = (
+        await session.scalars(
+            select(Finding).where(
+                Finding.run_id == latest_run_id,
+                Finding.published.is_(True),
+                Finding.drop_reason.is_(None),
+                or_(
+                    Finding.publication_action == "publish_body",
+                    and_(
+                        Finding.publication_action == "suppressed_duplicate",
+                        Finding.linked_comment_id.is_(None),
+                    ),
+                ),
+            )
+        )
+    ).all()
+    return tuple(
+        PublishedBodyEntry(
+            finding_id=item.id,
+            finding_fingerprint=item.finding_fingerprint,
+            file_path=item.file_path,
+            side=item.side.value,
+            rule_name=item.rule_name,
+            line_start=item.line_start,
+            line_end=item.line_end,
+            occurrence_index=item.occurrence_index,
+            anchor_code_hash=item.anchor_code_hash,
+            title=item.title,
+            category=item.category.value,
+            severity=item.severity.value,
+        )
+        for item in rows
+    )
+
+
+def _publication_action(item: ProcessedFinding) -> str:
+    if item.publication_action is not None:
+        return item.publication_action
+    if item.bucket == "inline":
+        return "publish_inline"
+    if item.bucket == "body_only":
+        return "publish_body"
+    if item.bucket == "suppressed":
+        return "suppressed_duplicate"
+    return "dropped"
+
+
 def _to_finding(run_id: UUID, item: ProcessedFinding) -> Finding:
     """Map new-version review anchors to the existing findings table."""
     from app.common.infrastructure.db.enums import FindingCategory, FindingSeverity, FindingSide
@@ -1529,6 +1670,11 @@ def _to_finding(run_id: UUID, item: ProcessedFinding) -> Finding:
         rule_link=item.rule_link,
         published=False,
         inline_comment=item.bucket == "inline",
+        finding_fingerprint=item.finding_fingerprint,
+        anchor_code_hash=item.anchor_code_hash,
+        occurrence_index=item.occurrence_index,
+        linked_comment_id=item.linked_comment_id,
+        publication_action=_publication_action(item),
         drop_reason=item.drop_reason,
     )
 

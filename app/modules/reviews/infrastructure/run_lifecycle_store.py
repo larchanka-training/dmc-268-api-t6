@@ -617,8 +617,11 @@ class SqlAlchemyRunLifecycleStore:
                 {run_id: severities},
             )
         )[run_id]
-        inline = sum(1 for item in findings if item.inline_comment)
-        body_count = len(findings) - inline
+        inline = sum(1 for item in findings if item.publication_action == "publish_inline")
+        body_count = sum(1 for item in findings if item.publication_action == "publish_body")
+        suppressed_count = sum(
+            1 for item in findings if item.publication_action == "suppressed_duplicate"
+        )
         verdict = None if summary_only else result.verdict
         return CheckRunReport(
             target,
@@ -630,6 +633,7 @@ class SqlAlchemyRunLifecycleStore:
             severity_counts=severity_counts(severities),
             inline_count=inline,
             body_count=body_count,
+            suppressed_count=suppressed_count,
             below_threshold_count=below_threshold or 0,
             summary_only=bool(summary_only),
             summary_reason=summary_only_reason_of(context_summary),
@@ -874,6 +878,7 @@ class SqlAlchemyRunLifecycleStore:
         for item in inline:
             if item.id in moved:
                 item.inline_comment = False
+                item.publication_action = "publish_body"
         posted_inline = [item for item in inline if item.id not in moved]
         if len(comment_ids) == len(posted_inline):
             # GitHub returns review comments in submission order.
@@ -888,6 +893,23 @@ class SqlAlchemyRunLifecycleStore:
                     )
                     .on_conflict_do_nothing()
                 )
+        linked_ids = tuple(
+            dict.fromkeys(
+                item.linked_comment_id
+                for item in publishable
+                if item.publication_action == "suppressed_duplicate"
+                and item.linked_comment_id is not None
+            )
+        )
+        if linked_ids:
+            await self._session.execute(
+                update(Comment)
+                .where(
+                    Comment.id.in_(linked_ids),
+                    Comment.thread_status.in_(("ACTIVE", "PERSISTING")),
+                )
+                .values(thread_status="PERSISTING", last_seen_run_id=run_id)
+            )
         for item in publishable:
             item.published = True
         reason = cancellation_reason(

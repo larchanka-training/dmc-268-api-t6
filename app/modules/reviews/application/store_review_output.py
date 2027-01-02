@@ -140,7 +140,9 @@ def _claimed(guard: PublishingGuard | None, worker_id: str, attempt: int) -> boo
 
 
 def hashed_findings(processed: ProcessedReviewOutput) -> tuple[HashedFinding, ...]:
-    return tuple(_hashed(item) for item in (*processed.inline, *processed.body_only))
+    return tuple(
+        _hashed(item) for item in (*processed.inline, *processed.body_only, *processed.suppressed)
+    )
 
 
 def _hashed(item: ProcessedFinding) -> HashedFinding:
@@ -380,6 +382,8 @@ class StoreReviewOutput:
             summary_reason=context.summary_reason,
             context_degradation_note=context.context_degradation_note,
             change_summary=verified.change_summary if verified is not None else (),
+            prior_inline_comments=context.prior_inline_comments,
+            prior_body_findings=context.prior_body_findings,
         )
         coverage = processed.coverage
         if processed.summary is None:
@@ -408,6 +412,7 @@ class StoreReviewOutput:
         postprocess_response = {
             "inline": len(processed.inline),
             "body_only": len(processed.body_only),
+            **({"suppressed": len(processed.suppressed)} if processed.suppressed else {}),
             "omitted_body_only_count": processed.omitted_body_only_count,
             **(
                 {"review_body_budget_degraded": True}
@@ -432,7 +437,7 @@ class StoreReviewOutput:
             "max_inline": context.repository_max_inline,
             "findings": [
                 item.finding.model_dump(mode="json")
-                for item in (*processed.inline, *processed.body_only)
+                for item in (*processed.inline, *processed.body_only, *processed.suppressed)
             ],
         }
 

@@ -437,7 +437,14 @@ class Finding(Base):
             "line_end IS NULL OR line_end >= line_start", name="ck_findings_line_range"
         ),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_findings_confidence_range"),
+        CheckConstraint(
+            "publication_action IN ('publish_inline', 'publish_body', "
+            "'suppressed_duplicate', 'dropped')",
+            name="ck_findings_publication_action",
+        ),
         Index("ix_findings_run_id", "run_id"),
+        Index("ix_findings_fingerprint", "finding_fingerprint"),
+        Index("ix_findings_linked_comment_id", "linked_comment_id"),
         Index(
             "ix_findings_published_run_id",
             "run_id",
@@ -471,19 +478,40 @@ class Finding(Base):
     inline_comment: Mapped[bool] = mapped_column(
         BOOLEAN, nullable=False, server_default=text("false")
     )
+    finding_fingerprint: Mapped[str | None] = mapped_column(CHAR(64))
+    anchor_code_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    occurrence_index: Mapped[int] = mapped_column(INTEGER, nullable=False, server_default=text("0"))
+    linked_comment_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("comments.id", name="fk_findings_linked_comment_id", use_alter=True)
+    )
+    publication_action: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'publish_inline'")
+    )
     drop_reason: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = timestamp_column()
 
 
 class Comment(Base):
     __tablename__ = "comments"
-    __table_args__ = (UniqueConstraint("github_comment_id"),)
+    __table_args__ = (
+        UniqueConstraint("github_comment_id"),
+        CheckConstraint(
+            "thread_status IN ('ACTIVE', 'PERSISTING', 'HUMAN_DISCUSSION', "
+            "'RESOLVED_BY_USER', 'RESOLVED_BY_BOT', 'NOT_FOUND')",
+            name="ck_comments_thread_status",
+        ),
+        Index("ix_comments_thread_status", "thread_status"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     finding_id: Mapped[UUID] = mapped_column(ForeignKey("findings.id"), nullable=False, unique=True)
     github_review_id: Mapped[int] = mapped_column(BIGINT, nullable=False)
     github_comment_id: Mapped[int] = mapped_column(BIGINT, nullable=False)
     findings_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    thread_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'ACTIVE'")
+    )
+    last_seen_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id"))
     created_at: Mapped[datetime] = timestamp_column()
 
 

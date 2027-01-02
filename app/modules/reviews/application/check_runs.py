@@ -165,6 +165,7 @@ class CheckRunReport:
     severity_counts: dict[str, int] = field(default_factory=dict)
     inline_count: int = 0
     body_count: int = 0
+    suppressed_count: int = 0
     # Findings stored with ``drop_reason = severity_threshold`` (PIPELINE_SPEC §7, §9).
     below_threshold_count: int = 0
     summary_only: bool = False
@@ -260,12 +261,15 @@ def check_run_view(report: CheckRunReport) -> CheckRunView:
             if report.coverage_status == "none"
             else "проверка неполная"
         )
+        suppressed = (
+            f", подавлено дубликатов: {report.suppressed_count}" if report.suppressed_count else ""
+        )
         return CheckRunView(
             "completed",
             _succeeded_conclusion(report.verdict, report.review_event),
             f"AI-ревью: {title}",
             f"{counts}\ninline: {report.inline_count}, в теле ревью: {report.body_count}"
-            f"{explanation}{below}{link}",
+            f"{suppressed}{explanation}{below}{link}",
             details_url=report.run_url,
         )
     reason = failure_reason(report.error_code, report.error_detail)
