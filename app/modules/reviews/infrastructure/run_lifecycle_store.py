@@ -200,6 +200,29 @@ def _count_publication_actions(findings: Sequence[Finding]) -> tuple[int, int, i
     return inline, body, suppressed
 
 
+async def _mark_persisting_threads(
+    session: AsyncSession, run_id: UUID, publishable: Sequence[Finding]
+) -> None:
+    linked_ids = tuple(
+        dict.fromkeys(
+            item.linked_comment_id
+            for item in publishable
+            if item.publication_action == "suppressed_duplicate"
+            and item.linked_comment_id is not None
+        )
+    )
+    if not linked_ids:
+        return
+    await session.execute(
+        update(Comment)
+        .where(
+            Comment.id.in_(linked_ids),
+            Comment.thread_status.in_(("ACTIVE", "PERSISTING")),
+        )
+        .values(thread_status="PERSISTING", last_seen_run_id=run_id)
+    )
+
+
 async def _record_publication_receipts(
     session: AsyncSession,
     *,
@@ -228,23 +251,7 @@ async def _record_publication_receipts(
                 )
                 .on_conflict_do_nothing()
             )
-    linked_ids = tuple(
-        dict.fromkeys(
-            item.linked_comment_id
-            for item in publishable
-            if item.publication_action == "suppressed_duplicate"
-            and item.linked_comment_id is not None
-        )
-    )
-    if linked_ids:
-        await session.execute(
-            update(Comment)
-            .where(
-                Comment.id.in_(linked_ids),
-                Comment.thread_status.in_(("ACTIVE", "PERSISTING")),
-            )
-            .values(thread_status="PERSISTING", last_seen_run_id=run_id)
-        )
+    await _mark_persisting_threads(session, run_id, publishable)
     for item in publishable:
         item.published = True
 
