@@ -60,6 +60,25 @@ class PaymentStatus(StrEnum):
 
 
 class LedgerKind(StrEnum):
+    SUBSCRIPTION_GRANT = "subscription_grant"
+    PROMO = "promo"
     TOP_UP = "top_up"
     USAGE_DEBIT = "usage_debit"
+    RUN_SETTLEMENT = "run_settlement"
+    EXPIRY = "expiry"
+    REFUND = "refund"
     ADJUSTMENT = "adjustment"
+
+
+class BalanceHoldStatus(StrEnum):
+    ACTIVE = "active"
+    RELEASED = "released"
+
+
+class WithdrawalAttemptStatus(StrEnum):
+    PENDING = "pending"
+    REFUND_FAILED = "refund_failed"
+    SUCCEEDED = "succeeded"
+    CLOSED_NO_REFUND = "closed_no_refund"
+    MANUAL_PAYOUT_REQUIRED = "manual_payout_required"
+    DISPUTED = "disputed"
