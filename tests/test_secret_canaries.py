@@ -87,7 +87,11 @@ from app.modules.reviews.application.prompt_builder import (
     RepoConventions,
     ReviewContext,
 )
-from app.modules.reviews.application.publish_run_review import PublishRunReview
+from app.modules.reviews.application.publish_run_review import (
+    PublishError,
+    PublishRunReview,
+    ReviewSubmission,
+)
 from app.modules.reviews.application.run_failures import RunFailure
 from app.modules.reviews.application.vcs_diff import PullRequestLocator
 from app.modules.reviews.infrastructure.github_pr_body import GitHubPullRequestBody
@@ -810,18 +814,10 @@ def test_github_vcs_error_paths_keep_installation_token_canary_out_of_sinks(
 
 
 # ---------------------------------------------------------------------------
-# 6. SEC-02 (#729): GitHub review publication & PR badge error bodies echo
-#    token into run_actions and runs.error_message (strict xfail until fixed)
+# 6. SEC-02 (#729): GitHub publish / PR-badge error responses echoing token
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#729: github_review_publication._publish_error copies raw GitHub error body without "
-        "redacting installation token into run_actions and runs.error_message"
-    ),
-)
 @pytest.mark.parametrize("body_kind", ["json_message", "json_errors", "raw_text"])
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500])
 def test_github_publish_error_echoing_installation_token_never_reaches_run_actions_or_error_message(
@@ -903,13 +899,39 @@ def test_github_publish_error_echoing_installation_token_never_reaches_run_actio
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#729: github_pr_body._message copies raw GitHub error body without redacting "
-        "installation token into run_actions"
-    ),
-)
+@pytest.mark.parametrize("failing", ["reviews", "head", "post", "comments"])
+def test_each_publication_request_redacts_the_token_before_the_cut(failing: str) -> None:
+    """Every request hands its token over; a token on the 500-character cut leaves no prefix."""
+    sha, pull = "a" * 40, "/repos/octo/repo/pulls/7"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        name, answer = {
+            ("GET", f"{pull}/reviews"): ("reviews", httpx.Response(200, json=[])),
+            ("GET", pull): ("head", httpx.Response(200, json={"head": {"sha": sha}})),
+            ("POST", f"{pull}/reviews"): ("post", httpx.Response(200, json={"id": 1})),
+            ("GET", f"{pull}/reviews/1/comments"): ("comments", httpx.Response(200, json=[])),
+        }[request.method, request.url.path]
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        return httpx.Response(403, text="x" * 490 + token) if name == failing else answer
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url="https://api.github.test", transport=httpx.MockTransport(respond)
+        ) as client:
+            gateway = GitHubPullRequestReviewGateway(
+                client=client,
+                token_provider=StaticGitHubInstallationAccessTokenProvider(
+                    INSTALLATION_TOKEN_CANARY
+                ),
+            )
+            submission = ReviewSubmission(17, "octo/repo", 7, sha, "COMMENT", "body", (), "f" * 64)
+            await gateway.submit_review(submission, checkpoint=provider_checkpoint)
+
+    with pytest.raises(PublishError) as caught:
+        asyncio.run(scenario())
+    assert str(caught.value) == "x" * 490 + "***"
+
+
 @pytest.mark.parametrize("body_kind", ["json_message", "raw_text"])
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500])
 def test_github_pr_badge_error_echoing_installation_token_never_reaches_run_actions(
@@ -1188,3 +1210,25 @@ def test_secret_like_diff_line_quoted_by_the_llm_stays_out_of_worker_logs(
     formatter = JsonFormatter("worker")
     logs = "\n".join(formatter.format(record) for record in caplog.records)
     _assert_no_canaries((DIFF_SECRET_LINE_CANARY,), logs=logs)
+
+
+def test_unexpected_exception_keeps_only_type_in_error_message_and_worker_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unexpected exception text must not reach runs.error_message or worker WARNING logs."""
+    canary = f"secret={INSTALLATION_TOKEN_CANARY} diff={DIFF_SECRET_LINE_CANARY}"
+
+    async def pipeline(_claimed: object) -> bool:
+        raise RuntimeError(canary)
+
+    run_store = FakeRun()
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(handler(run_store, pipeline).execute(WORKER_RUN))
+    assert "RuntimeError" in caplog.text
+    formatter = JsonFormatter("worker")
+    logs = "\n".join(formatter.format(record) for record in caplog.records)
+    _assert_no_canaries(
+        (INSTALLATION_TOKEN_CANARY, DIFF_SECRET_LINE_CANARY),
+        logs=logs,
+        error_message=run_store.error_message or "",
+    )
