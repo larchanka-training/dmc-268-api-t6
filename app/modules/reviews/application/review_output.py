@@ -656,6 +656,9 @@ _LIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _TICKS_RE = re.compile(r"(?<!\\)\\*(`+)")
+_LEADING_SLASH_RE = re.compile(r"^([ \t]*)/")
+_BLOCK_PREFIX_RE = re.compile(r"^(?:[ \t>*+-]|\d+[.)])*")
+_GITLAB_COLON_RE = re.compile(r":(?:\s|$)")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
 
@@ -668,8 +671,22 @@ def _neutralize(text: str) -> str:
     )
 
 
+def _neutralize_gitlab_blocks(line: str) -> str:
+    """Break ``>>>`` and ``: text``: GitLab alone reads them as blocks, which end our fences."""
+    return _BLOCK_PREFIX_RE.sub(
+        lambda m: (
+            re.sub(r">(?=>)", "> ", m[0])
+            + (_ZERO_WIDTH_SPACE if _GITLAB_COLON_RE.match(line, m.end()) else "")
+        ),
+        line,
+        count=1,
+    )
+
+
 def _neutralize_line(line: str) -> str:
     """Keep the code spans of one line; escape a backtick run that opens none."""
+    line = _neutralize_gitlab_blocks(line)
+    line = _LEADING_SLASH_RE.sub(rf"\1{_ZERO_WIDTH_SPACE}/", line)
     out: list[str] = []
     pos = 0
     while run := _TICKS_RE.search(line, pos):
