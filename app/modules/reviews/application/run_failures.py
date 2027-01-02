@@ -224,7 +224,8 @@ def classify_failure(exc: BaseException) -> RunFailure:
                 seconds = min(retry_after_s, RETRY_AFTER_CEILING.total_seconds())
                 return RunFailure(code, str(exc), retry_after=timedelta(seconds=seconds))
         return RunFailure(code, str(exc))
-    return RunFailure("internal_error", f"{type(exc).__name__}: {exc}")
+    # Only the type leaves classify_failure: unexpected exception text may carry secrets or code.
+    return RunFailure("internal_error", type(exc).__name__)
 
 
 @dataclass(frozen=True)

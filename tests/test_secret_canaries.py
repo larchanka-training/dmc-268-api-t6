@@ -811,17 +811,10 @@ def test_github_vcs_error_paths_keep_installation_token_canary_out_of_sinks(
 
 # ---------------------------------------------------------------------------
 # 6. SEC-02 (#729): GitHub review publication & PR badge error bodies echo
-#    token into run_actions and runs.error_message (strict xfail until fixed)
+# 5. GitHub publish / PR-badge error responses echoing the installation token
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#729: github_review_publication._publish_error copies raw GitHub error body without "
-        "redacting installation token into run_actions and runs.error_message"
-    ),
-)
 @pytest.mark.parametrize("body_kind", ["json_message", "json_errors", "raw_text"])
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500])
 def test_github_publish_error_echoing_installation_token_never_reaches_run_actions_or_error_message(
@@ -903,13 +896,6 @@ def test_github_publish_error_echoing_installation_token_never_reaches_run_actio
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#729: github_pr_body._message copies raw GitHub error body without redacting "
-        "installation token into run_actions"
-    ),
-)
 @pytest.mark.parametrize("body_kind", ["json_message", "raw_text"])
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500])
 def test_github_pr_badge_error_echoing_installation_token_never_reaches_run_actions(
@@ -1188,3 +1174,25 @@ def test_secret_like_diff_line_quoted_by_the_llm_stays_out_of_worker_logs(
     formatter = JsonFormatter("worker")
     logs = "\n".join(formatter.format(record) for record in caplog.records)
     _assert_no_canaries((DIFF_SECRET_LINE_CANARY,), logs=logs)
+
+
+def test_unexpected_exception_keeps_only_type_in_error_message_and_worker_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unexpected exception text must not reach runs.error_message or worker WARNING logs."""
+    canary = f"secret={INSTALLATION_TOKEN_CANARY} diff={DIFF_SECRET_LINE_CANARY}"
+
+    async def pipeline(_claimed: object) -> bool:
+        raise RuntimeError(canary)
+
+    run_store = FakeRun()
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(handler(run_store, pipeline).execute(WORKER_RUN))
+    assert "RuntimeError" in caplog.text
+    formatter = JsonFormatter("worker")
+    logs = "\n".join(formatter.format(record) for record in caplog.records)
+    _assert_no_canaries(
+        (INSTALLATION_TOKEN_CANARY, DIFF_SECRET_LINE_CANARY),
+        logs=logs,
+        error_message=run_store.error_message or "",
+    )

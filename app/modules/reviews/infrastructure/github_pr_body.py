@@ -25,13 +25,17 @@ def _headers(token: str) -> dict[str, str]:
     }
 
 
-def _message(response: httpx.Response) -> str:
+def _redact_token(text: str, token: str) -> str:
+    return text.replace(token, "***") if token else text
+
+
+def _message(response: httpx.Response, token: str = "") -> str:
     try:
         body = response.json()
     except ValueError:
-        return response.text[:500]
+        return _redact_token(response.text, token)[:500]
     if isinstance(body, dict):
-        return str(body.get("message", ""))[:500]
+        return _redact_token(str(body.get("message", "")), token)[:500]
     return ""
 
 
@@ -84,5 +88,5 @@ class GitHubPullRequestBody:
                 exc.response.status_code, "GitHub installation token is unavailable"
             ) from exc
         if response.status_code >= 400:
-            raise PullRequestBodyError(response.status_code, _message(response))
+            raise PullRequestBodyError(response.status_code, _message(response, token))
         return response

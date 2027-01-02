@@ -405,13 +405,6 @@ def test_e2e_diff_fetch_error_keeps_all_six_secret_canaries_out_of_all_sinks(
     assert state == "failed"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#729: github_review_publication._publish_error stores unredacted GitHub error body "
-        "in run_actions and runs.error_message"
-    ),
-)
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500])
 def test_e2e_publish_error_keeps_all_six_secret_canaries_out_of_all_sinks(
     stack: Stack,

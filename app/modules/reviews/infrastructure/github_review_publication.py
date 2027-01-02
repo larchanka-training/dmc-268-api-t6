@@ -120,13 +120,21 @@ class GitHubCheckRunGateway:
         return None
 
 
-def _publish_error(response: httpx.Response) -> PublishError:
+def _redact_token(text: str, token: str) -> str:
+    return text.replace(token, "***") if token else text
+
+
+def _bearer_token(headers: dict[str, str]) -> str:
+    return headers.get("Authorization", "").removeprefix("Bearer ")
+
+
+def _publish_error(response: httpx.Response, token: str = "") -> PublishError:
     status = response.status_code
     try:
-        message = str(response.json().get("message", ""))
-        errors = str(response.json().get("errors", ""))
+        message = _redact_token(str(response.json().get("message", "")), token)
+        errors = _redact_token(str(response.json().get("errors", "")), token)
     except ValueError:
-        message, errors = response.text[:500], ""
+        message, errors = _redact_token(response.text, token)[:500], ""
     detail = f"{message} {errors}".strip()
     delay = parse_retry_after(
         response.headers.get("Retry-After"), date=response.headers.get("Date")
@@ -245,7 +253,7 @@ class GitHubPullRequestReviewGateway:
         await checkpoint()
         response = await self._client.get(prefix, headers=headers, timeout=_REQUEST_TIMEOUT)
         if response.is_error:
-            raise _publish_error(response)
+            raise _publish_error(response, _bearer_token(headers))
         head = response.json().get("head", {}).get("sha")
         if head != commit_sha:
             raise PublishError("stale_commit", f"pull request head moved to {head}")
@@ -285,7 +293,7 @@ class GitHubPullRequestReviewGateway:
                 "retryable", f"GitHub request failed: {exc}", outcome_unknown=ambiguous
             ) from exc
         if response.is_error:
-            error = _publish_error(response)
+            error = _publish_error(response, _bearer_token(headers))
             error.outcome_unknown = response.status_code >= 500
             raise error
         return int(response.json()["id"])
@@ -307,7 +315,7 @@ class GitHubPullRequestReviewGateway:
                 timeout=_REQUEST_TIMEOUT,
             )
             if response.is_error:
-                raise _publish_error(response)
+                raise _publish_error(response, _bearer_token(headers))
             items = response.json()
             for item in items:
                 if _matches_submission(
@@ -339,7 +347,7 @@ class GitHubPullRequestReviewGateway:
             timeout=_REQUEST_TIMEOUT,
         )
         if response.is_error:
-            raise _publish_error(response)
+            raise _publish_error(response, _bearer_token(headers))
         payload = response.json()
         comment_ids = tuple(int(item["id"]) for item in payload)
         posted: frozenset[UUID] | None = None
