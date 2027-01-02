@@ -68,11 +68,6 @@ class GrantSnapshot:
     def is_expired(self, now: datetime) -> bool:
         return self.expires_at is not None and self.expires_at <= now
 
-    def eligible_for(self, engine: str, *, now: datetime) -> bool:
-        if self.withdrawal_frozen or self.is_expired(now):
-            return False
-        return not (engine == "deep" and self.kind in _DEEP_EXCLUDED_KINDS)
-
     def spendable_by_run(self, engine: str, *, now: datetime) -> Decimal:
         """Free balance; of an expired or frozen grant only the run's own hold (ADR §5, §9)."""
         if engine == "deep" and self.kind in _DEEP_EXCLUDED_KINDS:

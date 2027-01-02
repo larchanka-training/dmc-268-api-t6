@@ -113,7 +113,7 @@ def _add_credit_ledger_checks() -> None:
         op.create_check_constraint(name, "credit_ledger", condition)
 
 
-def _create_balance_holds_tables() -> None:
+def _create_balance_holds_table() -> None:
     op.create_table(
         "balance_holds",
         sa.Column("run_id", sa.Uuid(), nullable=False),
@@ -154,6 +154,9 @@ def _create_balance_holds_tables() -> None:
     op.create_index(
         "ix_balance_holds_workspace_status", "balance_holds", ["workspace_id", "status"]
     )
+
+
+def _create_balance_hold_allocations_table() -> None:
     op.create_table(
         "balance_hold_allocations",
         sa.Column("run_id", sa.Uuid(), nullable=False),
@@ -257,7 +260,8 @@ def _restore_old_ledger_kind() -> None:
 def upgrade() -> None:
     _extend_credit_ledger_columns_and_indexes()
     _add_credit_ledger_checks()
-    _create_balance_holds_tables()
+    _create_balance_holds_table()
+    _create_balance_hold_allocations_table()
     _create_withdrawal_attempts_table()
 
 

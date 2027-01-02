@@ -342,6 +342,41 @@ async def _run_net_by_grant(session: AsyncSession, run_id: UUID) -> dict[UUID, D
     }
 
 
+async def _burn_expired_grant_balance(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    grant_id: UUID,
+    amount_usd: Decimal,
+    idempotency_key: str,
+    now: datetime,
+) -> None:
+    expires_at = await session.scalar(
+        select(CreditLedger.expires_at).where(CreditLedger.id == grant_id)
+    )
+    if expires_at is None or expires_at > now:
+        return
+    balance = await session.scalar(
+        select(func.sum(CreditLedger.amount_usd)).where(
+            (CreditLedger.id == grant_id) | (CreditLedger.grant_id == grant_id)
+        )
+    )
+    burn = min(amount_usd, max(ZERO, Decimal(str(balance or 0))))
+    if burn > ZERO:
+        await _insert_ledger_idempotent(
+            session,
+            _LedgerRowSpec(
+                workspace_id=workspace_id,
+                kind=LedgerKind.EXPIRY,
+                amount_usd=-burn,
+                grant_id=grant_id,
+                reason=_REASON_EXPIRY,
+                idempotency_key=f"expiry_after_reversal:{idempotency_key}",
+                created_at=now,
+            ),
+        )
+
+
 async def _refund_grant_amount(
     session: AsyncSession,
     *,
@@ -367,31 +402,15 @@ async def _refund_grant_amount(
             created_at=now,
         ),
     )
-    if inserted is None:
-        return
-    expires_at = await session.scalar(
-        select(CreditLedger.expires_at).where(CreditLedger.id == grant_id)
-    )
-    if expires_at is not None and expires_at <= now:
-        balance = await session.scalar(
-            select(func.sum(CreditLedger.amount_usd)).where(
-                (CreditLedger.id == grant_id) | (CreditLedger.grant_id == grant_id)
-            )
+    if inserted is not None:
+        await _burn_expired_grant_balance(
+            session,
+            workspace_id=workspace_id,
+            grant_id=grant_id,
+            amount_usd=amount_usd,
+            idempotency_key=idempotency_key,
+            now=now,
         )
-        burn = min(amount_usd, max(ZERO, Decimal(str(balance or 0))))
-        if burn > ZERO:
-            await _insert_ledger_idempotent(
-                session,
-                _LedgerRowSpec(
-                    workspace_id=workspace_id,
-                    kind=LedgerKind.EXPIRY,
-                    amount_usd=-burn,
-                    grant_id=grant_id,
-                    reason=_REASON_EXPIRY,
-                    idempotency_key=f"expiry_after_reversal:{idempotency_key}",
-                    created_at=now,
-                ),
-            )
 
 
 def _grant_row_sort_key(row: CreditLedger) -> tuple[int, datetime, datetime, UUID]:
@@ -512,6 +531,31 @@ async def _settle_debt_from_grant(
         )
 
 
+async def _insert_expired_offset(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    grant_id: UUID,
+    amount_usd: Decimal,
+    idempotency_key: str,
+    now: datetime,
+) -> None:
+    if amount_usd == ZERO:
+        return
+    await _insert_ledger_idempotent(
+        session,
+        _LedgerRowSpec(
+            workspace_id=workspace_id,
+            kind=LedgerKind.ADJUSTMENT,
+            amount_usd=amount_usd,
+            grant_id=grant_id,
+            reason=_REASON_EXPIRED_OFFSET,
+            idempotency_key=idempotency_key,
+            created_at=now,
+        ),
+    )
+
+
 async def _apply_grant_event_with_offset(
     session: AsyncSession,
     *,
@@ -550,17 +594,13 @@ async def _apply_grant_event_with_offset(
         ),
     )
     if inserted is not None and offset > ZERO:
-        await _insert_ledger_idempotent(
+        await _insert_expired_offset(
             session,
-            _LedgerRowSpec(
-                workspace_id=grant.workspace_id,
-                kind=LedgerKind.ADJUSTMENT,
-                amount_usd=offset,
-                grant_id=grant_id,
-                reason=_REASON_EXPIRED_OFFSET,
-                idempotency_key=f"expired_offset:{idempotency_key}",
-                created_at=now,
-            ),
+            workspace_id=grant.workspace_id,
+            grant_id=grant_id,
+            amount_usd=offset,
+            idempotency_key=f"expired_offset:{idempotency_key}",
+            now=now,
         )
     return applied
 
@@ -616,6 +656,39 @@ async def _debit_slices_for_call(
         if inserted is not None:
             debited = quantize_money(debited + amount)
     return debited
+
+
+async def _insert_dispute_won_rows(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    grant_id: UUID,
+    dispute_key: str,
+    dispute_amount: Decimal,
+    offset_amount: Decimal | None,
+    now: datetime,
+) -> None:
+    await _insert_ledger_idempotent(
+        session,
+        _LedgerRowSpec(
+            workspace_id=workspace_id,
+            kind=LedgerKind.ADJUSTMENT,
+            amount_usd=-dispute_amount,
+            grant_id=grant_id,
+            reason=_REASON_DISPUTE_WON,
+            idempotency_key=f"dispute_won:{dispute_key}",
+            created_at=now,
+        ),
+    )
+    if offset_amount is not None:
+        await _insert_expired_offset(
+            session,
+            workspace_id=workspace_id,
+            grant_id=grant_id,
+            amount_usd=-offset_amount,
+            idempotency_key=f"dispute_won_offset:{dispute_key}",
+            now=now,
+        )
 
 
 class SqlAlchemyBillingLedgerStore:
@@ -743,26 +816,37 @@ class SqlAlchemyBillingLedgerStore:
         tier = PlanTier(hold.plan_tier)
         target_price = run_price(tier, hold.engine, allowed_changed_lines, calls_model=calls_model)
         hold.multiplier = pr_multiplier(allowed_changed_lines) if calls_model else 1
+        return await self._apply_target_hold_price(session, hold, target_price, now=ts)
+
+    async def _apply_target_hold_price(
+        self,
+        session: AsyncSession,
+        hold: BalanceHold,
+        target_price: Decimal,
+        *,
+        now: datetime,
+    ) -> HoldView | None:
         if target_price == ZERO:
             hold.price_usd = ZERO
             hold.price_fixed = True
-            await _release_hold(session, hold, now=ts)
+            await _release_hold(session, hold, now=now)
             await session.flush()
             return _hold_view(hold)
-        grants = await _load_grant_snapshots(session, workspace_id, exclude_run_id=run_id)
-        if available_balance_for_engine(grants, hold.engine, now=ts) < target_price:
-            await _release_hold(session, hold, now=ts)
-            await session.flush()
-            return None
-        allocations = allocate_amount(grants, target_price, hold.engine, now=ts)
-        if sum((amt for _, amt in allocations), ZERO) < target_price:
-            await _release_hold(session, hold, now=ts)
+        grants = await _load_grant_snapshots(session, hold.workspace_id, exclude_run_id=hold.run_id)
+        allocations = allocate_amount(grants, target_price, hold.engine, now=now)
+        if (
+            available_balance_for_engine(grants, hold.engine, now=now) < target_price
+            or sum((amt for _, amt in allocations), ZERO) < target_price
+        ):
+            await _release_hold(session, hold, now=now)
             await session.flush()
             return None
         hold.price_usd = target_price
         hold.held_usd = quantize_money(max(ZERO, target_price - hold.charged_usd))
         hold.price_fixed = True
-        await _replace_hold_allocations(session, run_id=run_id, allocations=allocations, now=ts)
+        await _replace_hold_allocations(
+            session, run_id=hold.run_id, allocations=allocations, now=now
+        )
         await session.flush()
         return _hold_view(hold)
 
@@ -1016,45 +1100,30 @@ class SqlAlchemyBillingLedgerStore:
         if grant is None:
             raise ValueError(f"Unknown grant: {grant_id}")
         await _lock_workspace(session, grant.workspace_id)
-        dispute_row = await session.scalar(
-            select(CreditLedger).where(
-                CreditLedger.idempotency_key == dispute_idempotency_key,
-                CreditLedger.grant_id == grant_id,
+        rows = (
+            await session.scalars(
+                select(CreditLedger).where(
+                    CreditLedger.grant_id == grant_id,
+                    CreditLedger.idempotency_key.in_(
+                        (dispute_idempotency_key, f"expired_offset:{dispute_idempotency_key}")
+                    ),
+                )
             )
-        )
+        ).all()
+        by_key = {row.idempotency_key: row for row in rows}
+        dispute_row = by_key.get(dispute_idempotency_key)
         if dispute_row is None:
             return ZERO
-        offset_row = await session.scalar(
-            select(CreditLedger).where(
-                CreditLedger.idempotency_key == f"expired_offset:{dispute_idempotency_key}",
-                CreditLedger.grant_id == grant_id,
-            )
-        )
-        await _insert_ledger_idempotent(
+        offset_row = by_key.get(f"expired_offset:{dispute_idempotency_key}")
+        await _insert_dispute_won_rows(
             session,
-            _LedgerRowSpec(
-                workspace_id=grant.workspace_id,
-                kind=LedgerKind.ADJUSTMENT,
-                amount_usd=-dispute_row.amount_usd,
-                grant_id=grant_id,
-                reason=_REASON_DISPUTE_WON,
-                idempotency_key=f"dispute_won:{dispute_idempotency_key}",
-                created_at=ts,
-            ),
+            workspace_id=grant.workspace_id,
+            grant_id=grant_id,
+            dispute_key=dispute_idempotency_key,
+            dispute_amount=dispute_row.amount_usd,
+            offset_amount=None if offset_row is None else offset_row.amount_usd,
+            now=ts,
         )
-        if offset_row is not None:
-            await _insert_ledger_idempotent(
-                session,
-                _LedgerRowSpec(
-                    workspace_id=grant.workspace_id,
-                    kind=LedgerKind.ADJUSTMENT,
-                    amount_usd=-offset_row.amount_usd,
-                    grant_id=grant_id,
-                    reason=_REASON_EXPIRED_OFFSET,
-                    idempotency_key=f"dispute_won_offset:{dispute_idempotency_key}",
-                    created_at=ts,
-                ),
-            )
         await session.flush()
         return quantize_money(-dispute_row.amount_usd)
 
