@@ -894,10 +894,6 @@ def test_chaos_publish_budget_exhaustion_fails_with_spec_error_code(
     assert sum(1 for tool, _, _ in actions if tool == "github.publish_review") == 4
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#732: publication_outcome_unknown is not implemented yet (PIPELINE_SPEC §5.2, §6)",
-)
 def test_chaos_publish_ambiguous_timeout_exhaustion_reports_publication_outcome_unknown(
     stack: Stack, monkeypatch: pytest.MonkeyPatch
 ) -> None:

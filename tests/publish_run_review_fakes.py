@@ -19,6 +19,7 @@ from app.modules.reviews.application.publish_run_review import (
     PublishContext,
     PublishError,
     PublishRunReview,
+    PullRequestReviewGateway,
     ReviewSubmission,
     SubmittedReview,
 )
@@ -98,6 +99,7 @@ class Store:
     context: PublishContext
     state: str = "publishing"
     error_code: str | None = None
+    error_message: str | None = None
     open_units: int = 0
     fail_complete_once: bool = False
     completed: list[tuple[int, tuple[int, ...], tuple[UUID, ...]]] = field(default_factory=list)
@@ -145,7 +147,7 @@ class Store:
         expected_publication: PublishContext | None = None,
     ) -> bool:
         assert from_state == "publishing"
-        self.state, self.error_code = state, error_code
+        self.state, self.error_code, self.error_message = state, error_code, error_message
         return True
 
     async def provider_origin_active(self, run_id: UUID) -> bool:
@@ -281,7 +283,7 @@ class DescriptionBadges:
 
 def run(
     store: Store,
-    reviews: Reviews | None,
+    reviews: PullRequestReviewGateway | None,
     sleeps: list[float] | None = None,
     gitlab: GitLabReviews | None = None,
     pointer: ReviewPublishPointer = POINTER,

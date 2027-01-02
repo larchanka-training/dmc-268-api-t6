@@ -50,6 +50,7 @@ _ERROR_TEXTS = {
     "bitbucket_engine_unsupported": "Выбранный движок ревью не поддерживается Bitbucket.",
     **CONTEXT_DEGRADATION_BASE_TEXTS,
     "github_publish_failed": "GitHub не принял ревью.",
+    "publication_outcome_unknown": "Не удалось подтвердить, опубликовано ли ревью в GitHub.",
     "pr_base_changed": (
         "Целевая ветка PR изменилась после запуска ревью. Перезапустите ревью из UI."
     ),

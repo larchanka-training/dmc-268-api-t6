@@ -161,7 +161,8 @@ def test_retirement_during_token_stops_next_http_request_with_live_positive_cont
                 if posts == 1 and stage in ("retry", "coordinates"):
                     await change("coordinates")
                     return httpx.Response(
-                        503 if stage == "retry" else 422, json={"message": "line invalid"}
+                        429 if stage == "retry" else 422,
+                        json={"message": "rate limited" if stage == "retry" else "line invalid"},
                     )
                 return httpx.Response(201, json={"id": 55})
             if path.endswith("/comments"):
