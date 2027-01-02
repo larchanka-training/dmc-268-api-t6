@@ -99,6 +99,7 @@ modules hold only `infrastructure/` code and `app/entrypoints/` does not exist y
 - `.agents/agents/` — agent definitions.
 - `.agents/templates/` — code/test templates with proof blocks.
 - `docs/BACKEND_ARCHITECTURE.md` — Clean Architecture layout in full.
+- `docs/ARCHITECTURE.md` — one-page overview of the current pipeline from webhook to published review.
 - `docs/SYSTEM_DESIGN.md` — product architecture (this repo, `main`).
 - `docs/READING_MAP.md` — which section of the three large specs to open for a task.
 - [docs/TEST_PLAN.md](docs/TEST_PLAN.md) — canonical API/UI test strategy and benchmark methodology.
